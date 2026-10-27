@@ -73,10 +73,12 @@ rail travel under a survey-derived **AABB path constraint** expanded from its en
 product radius, planner padding, and lane side clearance. `MoveItMotionPort` applies
 `setPathConstraints` for that plan only and **never** retries unconstrained on failure. Box numbers
 are logged for later max-Z comparison; claiming a shorter/lower path still needs benchmark traces.
-`just demo` drives the sensor acceptance fixture by default (three lanes wanting one product
-each, one product per class in the tray). The labelled ground-truth opt-in `just demo gt:=true`
-uses `dense_restock_products.yaml` instead: six partially stocked front lanes and three
-independently ordered, dense-but-not-full back grids. The 25 back-tray products cover the 13 transfers needed
+`just demo` drives the showcase scene (generated, labelled cans and bottles: a stocked shelf and a
+back room of packed one-SKU blocks; eleven transfers fill the shelf). `just demo sensor:=true`
+drives the sensor acceptance fixture (three lanes wanting one product each, one product per class
+in the tray). `just demo gt:=true` uses `dense_restock_products.yaml`: six partially stocked front
+lanes and three independently ordered, dense-but-not-full back grids. The 25 back-tray products
+cover the 13 transfers needed
 by the configured lane targets; the surplus provides slack.
 
 ## This project

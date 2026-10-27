@@ -7,7 +7,7 @@ type Props = {
 };
 
 export default function WorkcellViewer({
-  caption = 'Gravity-fed shelf, six lanes, stock tray, and overhead camera.',
+  caption = 'Gravity-fed shelf with six lanes, stock tray, and overhead camera, stocked with the labelled products of the showcase demo.',
   height,
 }: Props) {
   return <GlbViewer kind="workcell" caption={caption} height={height} />;

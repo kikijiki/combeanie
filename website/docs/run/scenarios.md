@@ -88,7 +88,7 @@ coordinator admission readiness, not a usable object/lane pair: inspect the worl
 projector evidence too. A plain baseline starts the wrist producers but neither the autonomous
 campaign nor the coordinated tray-survey action. `tray_survey:=true` enables `/survey_tray` and
 its viewpoint server; `autonomous_campaign:=true` enables both and drives the evidence cycle.
-`just demo` supplies the acceptance fixture and campaign. An unaddressed manual restock goal
+`just demo` supplies a scene (the showcase by default) and the campaign. An unaddressed manual restock goal
 can correctly refuse selection before those surveys have supplied evidence.
 
 Use one behavior at a time. Do not send manual survey goals while a campaign or restock goal

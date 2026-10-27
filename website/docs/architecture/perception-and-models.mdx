@@ -83,6 +83,26 @@ within 0.035 m and every other instance is at least 0.020 m farther away. Otherw
 dropped. Naming a product from its label is the job of the identity channel, described in
 [Registry and identity](/docs/perception/registry-and-identity).
 
+## Perception models and the robot's body are separate questions
+
+**Perception.** Every model the perception stack uses is pretrained and generic: it is used as
+published, and nothing is trained, fine-tuned, distilled or adapted online. The shipped
+camera backend is classical colour-and-depth. The identity channel uses a pretrained embedding
+(SigLIP 2 base) only to shortlist candidates and, optionally, a pretrained text reader
+(Florence-2 base). A product becomes known by being **registered by reference views**, eight
+views around it plus its label text and, if it has one, a GTIN, not by training on it. At run
+time `/identify_object` climbs a ladder: barcode (optional, via `barcode_enabled`, and only for a
+product with a GTIN), label text, another look with guidance on which side to show, and finally
+needs human. It reports and never guesses; see
+[Registry and identity](/docs/perception/registry-and-identity).
+
+**Embodiment.** How the arm and gripper move is a different question, and the perception stack does
+not answer it. Motion here is MoveIt planning under the deterministic task state machine, and
+no learned policy commands joints. Adapting a model to this robot's own body (its kinematics,
+gripper or dynamics) would be a separate piece of work with its own validation, outside perception.
+Perception only supplies observations with uncertainty, which world state validates; the optional
+reasoner may only choose among enumerated recovery primitives.
+
 ## Obstacle boxes
 
 `obstacle_perception` (default **on**) starts `depth_obstacle_node` and makes the projector

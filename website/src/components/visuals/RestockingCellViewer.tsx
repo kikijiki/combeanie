@@ -8,7 +8,7 @@ type Props = {
 };
 
 export default function RestockingCellViewer({
-  caption = 'Combined restocking cell: robot on the rail with the surveyed workcell pose.',
+  caption = 'Restocking cell as in the showcase demo: robot on the rail reaching to the shelf, labelled products on the lanes, packed back room on the stock tray.',
   height,
   eager,
 }: Props) {

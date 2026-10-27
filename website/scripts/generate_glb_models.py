@@ -6,8 +6,10 @@
 The robot is expanded with Xacro and its visual geometry loaded, including the UR10e Collada
 meshes from ``ur_description``. Run after ``just build`` from a ROS environment providing
 ``xacro`` and ``ur_description``. The workcell comes from surveyed YAML. The workcell and
-combined exports also include the dense-demo products, using catalog geometry at the scenario
-spawn poses. Writes:
+combined exports also include the showcase scene's products (``showcase_products.yaml``: the
+stocked shelf and the packed back room), using catalog geometry at the scenario spawn poses, the
+generated label strips wrapped round each product and the showcase materials on the workcell.
+Each SKU is one shared mesh and one downscaled JPEG, instanced at every spawn pose. Writes:
 
   website/static/models/robot.glb
   website/static/models/workcell.glb
@@ -21,6 +23,7 @@ Usage (from the repository root after ``just build``):
 from __future__ import annotations
 
 import argparse
+import io
 import math
 from pathlib import Path
 import subprocess
@@ -28,6 +31,7 @@ from urllib.parse import unquote, urlparse
 import xml.etree.ElementTree as ET
 
 import numpy as np
+from PIL import Image
 import trimesh
 import yaml
 
@@ -75,6 +79,34 @@ def _paint_rgba(mesh: trimesh.Trimesh, rgba: list[float]) -> trimesh.Trimesh:
     mesh = mesh.copy()
     mesh.visual.face_colors = (np.asarray(rgba, dtype=np.float64) * 255).astype(np.uint8)
     return mesh
+
+
+def _pbr(rule: dict) -> trimesh.visual.material.PBRMaterial:
+    """A glTF material from one showcase_materials.yaml rule (diffuse is the base colour)."""
+    rgba = [float(v) for v in rule["diffuse"]]
+    return trimesh.visual.material.PBRMaterial(
+        baseColorFactor=[int(round(v * 255)) for v in rgba],
+        roughnessFactor=float(rule.get("roughness", 0.5)),
+        metallicFactor=float(rule.get("metalness", 0.0)),
+        alphaMode="BLEND" if rgba[3] < 1.0 else "OPAQUE",
+        doubleSided=rgba[3] < 1.0,
+    )
+
+
+# Visual-name aliases: the scene names a node ``overhead_camera`` where the description's visual
+# is ``camera_visual``.
+MATERIAL_ALIASES = {"overhead_camera": "camera_visual"}
+
+
+def apply_showcase_materials(scene: trimesh.Scene, rules: list[dict]) -> None:
+    """Restyle workcell nodes with the first matching rule (first rule first)."""
+    for node in list(scene.graph.nodes_geometry):
+        name = MATERIAL_ALIASES.get(node, node)
+        for rule in rules:
+            if rule["match"] in name:
+                geom = scene.geometry[scene.graph[node][1]]
+                geom.visual = trimesh.visual.TextureVisuals(material=_pbr(rule))
+                break
 
 
 def _T(xyz=(0.0, 0.0, 0.0), rpy=(0.0, 0.0, 0.0)) -> np.ndarray:
@@ -427,29 +459,107 @@ def load_product_shapes(path: Path) -> dict[str, tuple[float, ...]]:
     return shapes
 
 
+LABEL_WIDTH_PX = 640
+CAP_RGBA = [0.86, 0.87, 0.89, 1.0]
+
+
+def _label_image(path: Path) -> Image.Image:
+    """The label strip downscaled to LABEL_WIDTH_PX and held as JPEG (the glTF keeps the codec)."""
+    image = Image.open(path).convert("RGB")
+    height = round(image.height * LABEL_WIDTH_PX / image.width)
+    buffer = io.BytesIO()
+    image.resize((LABEL_WIDTH_PX, height), Image.LANCZOS).save(buffer, "JPEG", quality=82)
+    return Image.open(io.BytesIO(buffer.getvalue()))
+
+
+def _labelled_cylinder(radius: float, height: float, image: Image.Image, sections: int = 48):
+    """A label-wrapped lateral surface plus plain caps, as two meshes in the product frame.
+
+    u runs once round the circumference, counter-clockwise seen from above, and v up the axis,
+    so the strip reads upright from outside; its centre (u = 0.5) faces the product's local +Y,
+    which is toward the robot for a product shelved at yaw pi.
+    """
+    angles = 2.0 * math.pi * np.arange(sections + 1) / sections
+    # Seam at the back (local -Y), strip centre at +Y.
+    theta = angles - math.pi / 2.0 - math.pi
+    x, y = radius * np.cos(theta), radius * np.sin(theta)
+    lo, hi = -height / 2.0, height / 2.0
+    vertices = np.concatenate(
+        [np.column_stack([x, y, np.full_like(x, lo)]), np.column_stack([x, y, np.full_like(x, hi)])]
+    )
+    uv = np.concatenate(
+        [
+            np.column_stack([np.arange(sections + 1) / sections, np.zeros(sections + 1)]),
+            np.column_stack([np.arange(sections + 1) / sections, np.ones(sections + 1)]),
+        ]
+    )
+    n = sections + 1
+    faces = []
+    for i in range(sections):
+        faces.append([i, i + 1, n + i + 1])
+        faces.append([i, n + i + 1, n + i])
+    side = trimesh.Trimesh(vertices=vertices, faces=np.asarray(faces), process=False)
+    side.visual = trimesh.visual.TextureVisuals(
+        uv=uv,
+        material=trimesh.visual.material.PBRMaterial(
+            baseColorTexture=image, roughnessFactor=0.55, metallicFactor=0.0
+        ),
+    )
+    caps = trimesh.creation.cylinder(radius=radius, height=height, sections=sections)
+    keep = np.abs(caps.face_normals[:, 2]) > 0.5
+    caps.update_faces(keep)
+    caps.remove_unreferenced_vertices()
+    caps = _paint_rgba(caps, CAP_RGBA)
+    return side, caps
+
+
 def add_scenario_products(
     scene: trimesh.Scene,
     scenario: dict,
     shapes: dict[str, tuple[float, ...]],
+    label_dir: Path | None = None,
 ) -> None:
-    """Add products in shelf-local coordinates to a workcell scene."""
+    """Add products in shelf-local coordinates to a workcell scene.
+
+    A product with a ``label_texture`` that exists under ``label_dir`` is a label-wrapped cylinder;
+    all products of one SKU share one mesh and one texture.
+    """
     workcell_pose = tuple(float(value) for value in scenario["workcell_pose"])
     world_from_workcell = _T(workcell_pose[:3], workcell_pose[3:])
     workcell_from_world = np.linalg.inv(world_from_workcell)
+    shared: dict[str, tuple[str, ...]] = {}
+    images: dict[str, Image.Image] = {}
     for product in scenario["products"]:
-        dims = shapes[product["geometry_key"]]
-        spawn_pose = tuple(float(value) for value in product["spawn_pose"])
-        if len(dims) == 3:
-            body = trimesh.creation.box(extents=dims)
-        else:
-            body = trimesh.creation.cylinder(radius=dims[0], height=dims[1], sections=32)
-        mesh = _paint_rgba(body, product["rgba"])
-        _add(
-            scene,
-            f"product_{product['model_name']}",
-            mesh,
-            workcell_from_world @ _T(spawn_pose[:3], spawn_pose[3:]),
+        key = product["geometry_key"]
+        dims = shapes[key]
+        texture = product.get("label_texture")
+        textured = (
+            label_dir is not None and len(dims) == 2 and texture and (label_dir / texture).is_file()
         )
+        if key not in shared:
+            if textured:
+                if texture not in images:
+                    images[texture] = _label_image(label_dir / texture)
+                side, caps = _labelled_cylinder(dims[0], dims[1], images[texture])
+                shared[key] = (f"sku_{key}", f"sku_{key}_caps")
+                scene.geometry[f"sku_{key}"] = side
+                scene.geometry[f"sku_{key}_caps"] = caps
+            else:
+                if len(dims) == 3:
+                    body = trimesh.creation.box(extents=dims)
+                else:
+                    body = trimesh.creation.cylinder(radius=dims[0], height=dims[1], sections=32)
+                scene.geometry[f"sku_{key}"] = _paint_rgba(body, product["rgba"])
+                shared[key] = (f"sku_{key}",)
+        spawn_pose = tuple(float(value) for value in product["spawn_pose"])
+        matrix = workcell_from_world @ _T(spawn_pose[:3], spawn_pose[3:])
+        for part in shared[key]:
+            scene.graph.update(
+                frame_to=f"product_{product['model_name']}{part[len('sku_' + key):]}",
+                frame_from=scene.graph.base_frame,
+                matrix=matrix,
+                geometry=part,
+            )
 
 
 def _node_matrix(scene: trimesh.Scene, node_name: str) -> np.ndarray:
@@ -459,17 +569,37 @@ def _node_matrix(scene: trimesh.Scene, node_name: str) -> np.ndarray:
         return np.eye(4)
 
 
+def robot_from_combined_glb(path: Path) -> trimesh.Scene:
+    """The ``robot__*`` nodes of a combined cell GLB, as a robot scene."""
+    source = trimesh.load(path, force="scene")
+    out = _empty_scene()
+    for node in source.graph.nodes_geometry:
+        if node.startswith("robot__"):
+            matrix, geom_name = source.graph[node]
+            _add(out, node[len("robot__") :], source.geometry[geom_name].copy(), np.asarray(matrix))
+    return out
+
+
 def merge_scenes(
     robot: trimesh.Scene,
     workcell: trimesh.Scene,
     workcell_pose: tuple[float, ...],
 ) -> trimesh.Scene:
+    """Combine both scenes under prefixed node names, keeping instanced geometry shared."""
     out = _empty_scene()
     tw_wc = _T(workcell_pose[:3], workcell_pose[3:])
-    for name, geom in robot.geometry.items():
-        _add(out, f"robot__{name}", geom.copy(), _node_matrix(robot, name))
-    for name, geom in workcell.geometry.items():
-        _add(out, f"workcell__{name}", geom.copy(), tw_wc @ _node_matrix(workcell, name))
+    for prefix, source, base in (("robot", robot, np.eye(4)), ("workcell", workcell, tw_wc)):
+        for node in source.graph.nodes_geometry:
+            matrix, geom_name = source.graph[node]
+            if f"{prefix}__{geom_name}" not in out.geometry:
+                # Not copied: a copy re-encodes the label JPEGs as PNG, and the sources are spent.
+                out.geometry[f"{prefix}__{geom_name}"] = source.geometry[geom_name]
+            out.graph.update(
+                frame_to=f"{prefix}__{node}",
+                frame_from=out.graph.base_frame,
+                matrix=base @ np.asarray(matrix),
+                geometry=f"{prefix}__{geom_name}",
+            )
     return out
 
 
@@ -491,7 +621,10 @@ def export_glb(scene: trimesh.Scene, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     data = scene.export(file_type="glb")
     path.write_bytes(data)
-    print(f"wrote {path} ({path.stat().st_size} bytes, {len(scene.geometry)} meshes)")
+    print(
+        f"wrote {path} ({path.stat().st_size} bytes, {len(scene.geometry)} meshes, "
+        f"{len(scene.graph.nodes_geometry)} nodes)"
+    )
 
 
 def main() -> int:
@@ -551,31 +684,62 @@ def main() -> int:
         / "src"
         / "restocker_gazebo"
         / "config"
-        / "dense_restock_products.yaml",
+        / "showcase_products.yaml",
+    )
+    parser.add_argument(
+        "--label-dir",
+        type=Path,
+        default=repo / "ros_ws" / "src" / "restocker_gazebo" / "materials" / "textures",
+        help="Directory of the generated label strips the scenario's label_texture names",
+    )
+    parser.add_argument(
+        "--scene-materials",
+        type=Path,
+        default=repo
+        / "ros_ws"
+        / "src"
+        / "restocker_gazebo"
+        / "config"
+        / "showcase_materials.yaml",
+    )
+    parser.add_argument(
+        "--robot-from-glb",
+        type=Path,
+        help="Take the robot meshes (robot__* nodes) from this combined GLB instead of expanding "
+        "the xacro; robot.glb is then not rewritten",
     )
     args = parser.parse_args()
 
     geometry = yaml.safe_load(args.workcell_yaml.read_text())
     scenario = yaml.safe_load(args.scenario_yaml.read_text())
     product_shapes = load_product_shapes(args.product_catalog)
-    gripper = load_gripper(args.gripper_yaml) if args.gripper_yaml.is_file() else GRIPPER_DEFAULT
-    open_m = gripper["open_target_m"]
-    home_joints = {**POSE_HOME, "left_finger_joint": open_m, "right_finger_joint": open_m}
-    reach_joints = {**POSE_REACH_LANE, "left_finger_joint": open_m, "right_finger_joint": open_m}
+    out = args.out_dir
+    if args.robot_from_glb:
+        # No ROS workspace: keep the robot meshes already in the combined cell (same reach pose).
+        robot_reach = robot_from_combined_glb(args.robot_from_glb)
+        robot = None
+    else:
+        gripper = (
+            load_gripper(args.gripper_yaml) if args.gripper_yaml.is_file() else GRIPPER_DEFAULT
+        )
+        open_m = gripper["open_target_m"]
+        home_joints = {**POSE_HOME, "left_finger_joint": open_m, "right_finger_joint": open_m}
+        reach_joints = {**POSE_REACH_LANE, "left_finger_joint": open_m, "right_finger_joint": open_m}
 
-    robot_description = expand_robot_xacro(args.robot_xacro)
-    robot_home = build_robot_scene(robot_description, home_joints)
-    robot_reach = build_robot_scene(robot_description, reach_joints)
+        robot_description = expand_robot_xacro(args.robot_xacro)
+        robot_home = build_robot_scene(robot_description, home_joints)
+        robot_reach = build_robot_scene(robot_description, reach_joints)
 
-    # robot.glb carries both poses as name-prefixed meshes (home__*, reach__*).
-    robot = _empty_scene()
-    for name, geom in robot_home.geometry.items():
-        _add(robot, f"home__{name}", geom.copy(), _node_matrix(robot_home, name))
-    for name, geom in robot_reach.geometry.items():
-        _add(robot, f"reach__{name}", geom.copy(), _node_matrix(robot_reach, name))
+        # robot.glb carries both poses as name-prefixed meshes (home__*, reach__*).
+        robot = _empty_scene()
+        for name, geom in robot_home.geometry.items():
+            _add(robot, f"home__{name}", geom.copy(), _node_matrix(robot_home, name))
+        for name, geom in robot_reach.geometry.items():
+            _add(robot, f"reach__{name}", geom.copy(), _node_matrix(robot_reach, name))
 
     workcell = build_workcell_scene(geometry)
-    add_scenario_products(workcell, scenario, product_shapes)
+    apply_showcase_materials(workcell, yaml.safe_load(args.scene_materials.read_text())["workcell"])
+    add_scenario_products(workcell, scenario, product_shapes, args.label_dir)
     # Combined cell uses the reach pose so the arm reads as working in the cell.
     combined = merge_scenes(
         robot_reach,
@@ -583,8 +747,8 @@ def main() -> int:
         tuple(float(value) for value in scenario["workcell_pose"]),
     )
 
-    out = args.out_dir
-    export_glb(robot, out / "robot.glb")
+    if robot is not None:
+        export_glb(robot, out / "robot.glb")
     export_glb(workcell, out / "workcell.glb")
     export_glb(combined, out / "restocking_cell.glb")
     return 0

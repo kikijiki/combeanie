@@ -72,7 +72,10 @@ just build
 scripts/with_workspace.bash python website/scripts/generate_glb_models.py
 ```
 
-The generator reads surveyed workcell geometry, the product collision catalog, and
-`dense_restock_products.yaml`. It writes `robot.glb`, `workcell.glb`, and `restocking_cell.glb`;
-the latter two include all partial-front and dense-back scenario cylinders at their spawn poses.
+The generator reads surveyed workcell geometry, the product collision catalog,
+`showcase_products.yaml`, `showcase_materials.yaml` and the label strips under the gazebo package's
+`materials/textures`. It writes `robot.glb`, `workcell.glb`, and `restocking_cell.glb`; the latter two
+carry the showcase products at their spawn poses (one shared mesh and one downscaled JPEG label per
+SKU, instanced). Without a built workspace, `--robot-from-glb website/static/models/restocking_cell.glb`
+reuses the robot meshes already in the combined cell and rewrites only the two cell files.
 Keep `website/static/models/LICENSE-UR10e.md` with the exported UR10e assets.

@@ -14,6 +14,9 @@ pins) on the dense fixture and lanes and requires two things:
 - every object observation admitted on the ingest topic names the product ground truth has at
   that place (the identity receipt), and more than one instance of each class gets a name.
 
+The label source is pinned to `class` (CMB-ADR-0023): this gate says nothing about the learned
+identity pipeline, which has its own gate.
+
 Ground truth is read here, by the test, and by the evaluators; no execution-path node reads it
 (Card 010 SC-002 is asserted by test_sensor_driven_acceptance_runtime).
 """
@@ -73,7 +76,10 @@ def generate_test_description():
             # No persisted SetLanePolicy document may overlay the dense targets.
             "lane_policy_state": "",
             # No evidence pins: the sensor-driven configuration is baseline.launch.py's default,
-            # exactly what `just demo` runs.
+            # exactly what `just demo` runs. The label source is pinned (CMB-ADR-0023): the dense
+            # fixture has one plain SKU per class, so the class-signature duty names it; a green
+            # gate here is the executor on that label source, not learned-identity coverage.
+            "identity_source": "class",
             "task_execution_timeout_ms": "180000",
             "autonomous_campaign": "true",
             # Card 086: a fresh simulated world is settled; acknowledge the restart gate.

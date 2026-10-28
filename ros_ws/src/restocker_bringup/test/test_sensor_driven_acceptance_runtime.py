@@ -124,6 +124,10 @@ def generate_test_description():
             ),
             # No persisted SetLanePolicy document may overlay the acceptance targets.
             "lane_policy_state": "",
+            # The label source is pinned (CMB-ADR-0023): the fixture has one SKU per class and no
+            # labels, so the class-signature duty names it. SC-002 below asserts no execution-path
+            # node reads ground truth, whichever source is chosen.
+            "identity_source": "class",
             # The sensor-driven evidence configuration is no longer pinned here: since the
             # Milestone 10 Stage 7 default switch it *is* baseline.launch.py's shipped default
             # (GT demoted to the ground-truth topic, the wrist tray duties on the ingest topic,

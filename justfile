@@ -192,12 +192,23 @@ launch-rviz *args: build
 #   just demo                 the showcase: labelled cans and bottles, a stocked shelf and a packed
 #                             back room, on the ground-truth evidence path (the sensor-driven path
 #                             cannot name several SKUs of one class yet)
+#   just demo learned:=true   the showcase on the sensor-driven path with learned identity (depth
+#                             proposals named by the identity ladder; needs `just identity-setup`;
+#                             becomes the default showcase once its acceptance round passes)
 #   just demo gt:=true        the dense plain-coloured fixture, also ground-truth
 #   just demo sensor:=true    the shipped sensor-driven path (no evidence pins; wrist lane survey
 #                             and tray confirm own the evidence) on the sensor acceptance fixture
 # Arguments combine: `just demo 3 sensor:=true`. Rebuilds first: demo only sources ros_ws/install.
 demo *args: build
   nix develop "{{repo_root}}#baseline" --command {{repo_root}}/scripts/demo.bash {{args}}
+
+# Set up the identity sidecar (the out-of-flake environment identity_source:=learned needs: pinned
+# torch/transformers/OCR in a virtual environment, the two pretrained models, the product registry
+# built from the simulated renders, the product-id to lane-SKU map). Idempotent; state lives in
+# $RESTOCKER_SIDECAR_DIR (default ~/.local/share/restocker/identity-sidecar), never in the repo.
+# Options: just identity-setup --hf-from DIR (reuse a Hugging Face cache), --check (verify only).
+identity-setup *args:
+  nix develop "{{repo_root}}#baseline" --command {{repo_root}}/scripts/setup_identity_sidecar.bash {{args}}
 
 # Launch the Gazebo and ros2_control simulation.
 launch-sim *args: build

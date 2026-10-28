@@ -4,7 +4,7 @@
 # idle-until-evidence changes -- until every lane reaches its declared target. The optional
 # numeric argument is a maximum mode-loop cycle count; zero is unbounded.
 #
-# Three scenes, chosen by one option each; the DEFAULT_MODE line below is the only thing that
+# Four modes, chosen by one option each; the DEFAULT_MODE line below is the only thing that
 # decides which one runs with no option:
 #
 #   showcase (default; `showcase:=true`): the generated, labelled catalogue cans and bottles --
@@ -15,6 +15,12 @@
 #     yet, because its identity assigner names a product by its class and so cannot tell several
 #     SKUs of one class apart at tray and lane range. Nothing about identity is simulated: the
 #     ground-truth producer reports each product's declared SKU, which is what that path is.
+#   learned (`learned:=true`, CMB-ADR-0023): the showcase scene on the sensor-driven path with the
+#     learned identity pipeline: depth proposals named by the identity ladder in a sidecar
+#     (`just identity-setup` builds its environment once; this mode refuses to start without it),
+#     lane stock and inventory running beside the wrist lane survey. Products the ladder cannot
+#     name are left to a human and stay on the tray, so a lane can end short. It becomes the
+#     default showcase only after its held-out acceptance round passes.
 #   gt (`gt:=true`): the dense plain-coloured fixture, thirteen transfers, same ground-truth path.
 #   sensor (`sensor:=true`): the shipped sensor-driven path -- no evidence pins at all, so this
 #     runs exactly what `baseline.launch.py` runs: wrist lane survey and wrist tray confirm own the
@@ -90,17 +96,17 @@ if [[ -z "${RESTOCKER_ISOLATION_TAG:-}" ]]; then
   exec python3 "$repo_root/scripts/domain_isolation.py" --seed demo -- "${BASH_SOURCE[0]}" "$@"
 fi
 
-# The one line that decides what a bare `just demo` runs: showcase, gt or sensor.
+# The one line that decides what a bare `just demo` runs: showcase, learned, gt or sensor.
 DEFAULT_MODE=showcase
 
 max_cycles=0
 mode="$DEFAULT_MODE"
 for argument in "$@"; do
   case "$argument" in
-    showcase:=true | gt:=true | sensor:=true) mode="${argument%%:=*}" ;;
-    showcase:=false | gt:=false | sensor:=false) ;;
+    showcase:=true | gt:=true | sensor:=true | learned:=true) mode="${argument%%:=*}" ;;
+    showcase:=false | gt:=false | sensor:=false | learned:=false) ;;
     *[!0-9]* | "")
-      printf 'error: unknown argument %s (expected a cycle count, showcase:=true, gt:=true or sensor:=true)\n' \
+      printf 'error: unknown argument %s (expected a cycle count, showcase:=true, learned:=true, gt:=true or sensor:=true)\n' \
         "$argument" >&2
       exit 2
       ;;
@@ -108,7 +114,7 @@ for argument in "$@"; do
   esac
 done
 ground_truth=false
-[[ "$mode" == "sensor" ]] || ground_truth=true
+[[ "$mode" == "sensor" || "$mode" == "learned" ]] || ground_truth=true
 
 launch_pid=""
 cleanup() {
@@ -177,6 +183,22 @@ if [[ "$ground_truth" == "true" ]]; then
     printf -- '-- dense fixture, 13 transfers; ground truth pinned onto the ingest topics and the\n'
     printf -- '-- wrist tray duties off, so each ingest topic has exactly one producer. --\n'
   fi
+elif [[ "$mode" == "learned" ]]; then
+  # The showcase on the sensor-driven path with the learned identity pipeline: no evidence pins,
+  # only the label source and the scene. The composition stops, naming what is missing, if the
+  # sidecar environment was not set up.
+  evidence_args=(identity_source:=learned)
+  scenario_args=(
+    scenario_config:="$repo_root/ros_ws/src/restocker_gazebo/config/showcase_products.yaml"
+    lane_semantics:="$repo_root/ros_ws/src/restocker_world_state/config/showcase_lanes.yaml"
+    world:="$repo_root/ros_ws/src/restocker_gazebo/worlds/restocking_showcase.sdf"
+    bundle_scenario:=true
+    scene_materials:="$repo_root/ros_ws/src/restocker_gazebo/config/showcase_materials.yaml"
+  )
+  printf -- '-- LEARNED IDENTITY MODE (learned:=true; identity_source:=learned, no evidence pins) --\n'
+  printf -- '-- the showcase on the sensor-driven path: depth proposals named by the identity ladder\n'
+  printf -- '-- (sidecar: just identity-setup), lane stock and inventory beside the wrist lane survey.\n'
+  printf -- '-- Products the ladder cannot name stay on the tray (left to a human); a lane can end short. --\n'
 else
   # The shipped configuration: no evidence pins. baseline.launch.py's own defaults are the
   # sensor-driven configuration (ground truth demoted to /perception/ground_truth/*, wrist lane
@@ -191,7 +213,7 @@ else
   printf -- '-- wrist lane survey and wrist tray confirm own the evidence, ground truth is demoted\n'
   printf -- '-- to /perception/ground_truth/* for the evaluators, the overhead camera is on for\n'
   printf -- '-- obstacle detection only. Three lanes, three transfers, then PHASE_FRONT_FULL. --\n'
-  printf -- '-- The stocked, textured showcase (ground-truth path): just demo --\n'
+  printf -- '-- The stocked, textured showcase (ground-truth path): just demo; learned: learned:=true --\n'
 fi
 
 printf -- '-- starting the workcell (Gazebo, controllers, MoveIt, coordinator) --\n'

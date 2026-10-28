@@ -205,7 +205,12 @@ def generate_launch_description() -> LaunchDescription:
     )
     # Lane stock estimator (CMB-114): reads the LaneObservation above plus the wrist frames and
     # publishes LaneStock. Nothing consumes it yet, so it is off by default.
-    lane_stock = AndSubstitution(lane_survey, LaunchConfiguration("lane_stock"))
+    # CMB-117: with identity_source:=learned the lane stock, the inventory and the stock bridge run
+    # with the sensor path (the lane stock without an identity channel on the faces: counts only,
+    # the configuration it was measured in as the abstain arm).
+    lane_stock = AndSubstitution(
+        lane_survey, OrSubstitution(LaunchConfiguration("lane_stock"), identity_is_learned)
+    )
     lane_stock_node = Node(
         package="restocker_perception",
         executable="lane_stock_node",
@@ -230,7 +235,16 @@ def generate_launch_description() -> LaunchDescription:
         name="inventory",
         output="screen",
         parameters=[{"use_sim_time": True}],
-        condition=IfCondition(LaunchConfiguration("inventory")),
+        condition=IfCondition(OrSubstitution(LaunchConfiguration("inventory"), identity_is_learned)),
+    )
+    # Lane stock may only invalidate lane evidence (never the ledger); see restocker_perception.
+    stock_bridge_node = Node(
+        package="restocker_perception",
+        executable="stock_bridge_node",
+        name="stock_bridge",
+        output="screen",
+        parameters=[{"use_sim_time": True}],
+        condition=IfCondition(lane_stock),
     )
     # Evaluation only: the sole subscriber to both lane topics, publishes nothing the execution
     # path reads.
@@ -575,6 +589,7 @@ def generate_launch_description() -> LaunchDescription:
             lane_observation_node,
             lane_stock_node,
             inventory_node,
+            stock_bridge_node,
             lane_depth_error_evaluator,
         ]
     )

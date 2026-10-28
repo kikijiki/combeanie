@@ -201,7 +201,7 @@ target_compile_options(lane_depth_error_evaluator_node PRIVATE -Wall -Wextra -Wp
 
 ament_python_install_package(${PROJECT_NAME})
 install(PROGRAMS scripts/product_registry scripts/identity_benchmark scripts/ladder_benchmark scripts/identify_product_node scripts/identify_object_node scripts/lane_stock_node scripts/stock_benchmark
-  scripts/inventory_node scripts/inventory_tool scripts/learned_tray_perception_node DESTINATION lib/${PROJECT_NAME})
+  scripts/inventory_node scripts/inventory_tool scripts/learned_tray_perception_node scripts/stock_bridge_node DESTINATION lib/${PROJECT_NAME})
 
 # --- Installation --------------------------------------------------------------------------------
 
@@ -357,6 +357,7 @@ if(BUILD_TESTING)
   ament_add_pytest_test(test_crop_stress test/test_crop_stress.py TIMEOUT 120)
   # Learned tray duty (CMB-117): handles, verdict mapping, crops. Pure Python.
   ament_add_pytest_test(test_tray_mapping test/test_tray_mapping.py TIMEOUT 120)
+  ament_add_pytest_test(test_stock_bridge test/test_stock_bridge.py TIMEOUT 120)
   ament_add_pytest_test(test_robustness test/test_robustness.py TIMEOUT 120)
   ament_add_pytest_test(
     test_robustness_bounds_file test/test_robustness_bounds_file.py TIMEOUT 120

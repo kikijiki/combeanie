@@ -49,6 +49,11 @@ SPLITS_SCHEMA_VERSION_IDENTITY_SEEDS = 6
 # test also covers boxes. Train and validation scenes still draw only train and validation
 # products, so a dev run reads the old roles and the unknown test is a held-out one.
 SPLITS_SCHEMA_VERSION_IDENTITY_ROLES = 7
+# Version 8 (CMB-117 end-to-end cutover round) appends seeds to a version-7 file (or a version-8
+# one) and burns every held-out seed version 7 holds: the cutover scenes are new draws, but the
+# seeds a measured bound already read must not decide another. Products and registry roles are
+# those of the base; the seed lists are pre-declared in the round's acceptance file.
+SPLITS_SCHEMA_VERSION_E2E_SEEDS = 8
 SPLIT_NAMES = ("train", "validation", "held_out")
 # Product and seed fractions (train, validation, held-out). Held-out is never below one item.
 PRODUCT_FRACTIONS = (0.5, 0.25, 0.25)
@@ -628,6 +633,85 @@ def extend_identity_roles(
     return document
 
 
+def extend_e2e_seeds(
+    base: dict[str, Any],
+    *,
+    last_seed: int,
+    seed_counts: tuple[int, int, int],
+    burn_held_out_through: int,
+    round_name: str = "cmb117",
+) -> dict[str, Any]:
+    """Append seeds to a version-7 or version-8 file and burn the held-out seeds already read.
+
+    The draw is :func:`extend_identity_seeds`' (the new seeds shuffled with the generation's
+    stream and cut by ``seed_counts``); only the schema version differs, so the version-7
+    base, whose registry roles moved, is accepted. Products, look-alike groups and registry
+    roles are the base's.
+    """
+    problems = validate_splits(base)
+    if problems or base.get("schema_version") not in (
+        SPLITS_SCHEMA_VERSION_IDENTITY_ROLES,
+        SPLITS_SCHEMA_VERSION_E2E_SEEDS,
+    ):
+        raise ValueError(
+            "e2e seed extension needs a valid version-7 or version-8 split file: "
+            + "; ".join(problems)
+        )
+    generation = base["extension"]["generation"] + 1
+    first = max(seed for name in SPLIT_NAMES for seed in base["seeds"][name]) + 1
+    new_seeds = list(range(first, last_seed + 1))
+    if sum(seed_counts) != len(new_seeds) or min(seed_counts) < 0 or not new_seeds:
+        raise ValueError(f"seed_counts {seed_counts} must sum to {len(new_seeds)} added seeds")
+    if burn_held_out_through < base["identity_round"]["burned_through_seed"]:
+        raise ValueError("the burn line cannot move down")
+    order = _shuffled(new_seeds, SplitMix64((base["split_seed"] ^ SPLIT_SALT) + 1 + generation))
+    train_s, validation_s, _ = seed_counts
+    added = {
+        "train": sorted(order[:train_s]),
+        "validation": sorted(order[train_s : train_s + validation_s]),
+        "held_out": sorted(order[train_s + validation_s :]),
+    }
+    generations = base["held_out_generations"]
+    old_held = sorted(generations["burned"] + generations["fresh"])
+    burned = sorted(
+        set(generations["burned"]) | {x for x in old_held if x <= burn_held_out_through}
+    )
+    fresh = sorted((set(old_held) - set(burned)) | set(added["held_out"]))
+    roles = base["identity_round"]
+    document = {
+        "schema_version": SPLITS_SCHEMA_VERSION_E2E_SEEDS,
+        "split_seed": base["split_seed"],
+        "catalogue_sha256": base["catalogue_sha256"],
+        "catalogue_includes_boxes": True,
+        "box_seed_start": base["box_seed_start"],
+        "products": base["products"],
+        "seeds": {name: sorted(base["seeds"][name] + added[name]) for name in SPLIT_NAMES},
+        "lookalike_groups": base["lookalike_groups"],
+        "policy": base["policy"]
+        + "; round "
+        + round_name
+        + ": seeds appended, held-out seeds through "
+        + str(burn_held_out_through)
+        + " burned, registry roles unchanged",
+        "held_out_generations": {"burned": burned, "fresh": fresh},
+        "identity_round": {
+            "name": round_name,
+            "registered_products": roles["registered_products"],
+            "unregistered_products": roles["unregistered_products"],
+            "burned_through_seed": burn_held_out_through,
+        },
+        "extension": {
+            "generation": generation,
+            "base_sha256": base["sha256"],
+            "added_seed_range": [first, last_seed],
+            "seed_counts": list(seed_counts),
+            "base_document": base,
+        },
+    }
+    document["sha256"] = body_hash(document)
+    return document
+
+
 def scene_includes_boxes(document: dict[str, Any], seed: int) -> bool:
     """True when a seed's scene may draw boxes (version 3 only, from ``box_seed_start`` on)."""
     start = document.get("box_seed_start")
@@ -638,6 +722,16 @@ def reproduce_extension(document: dict[str, Any]) -> dict[str, Any]:
     """Re-derive an extension from its embedded base, recursively (the chain must reproduce)."""
     extension = document["extension"]
     base = extension["base_document"]
+    if document.get("schema_version") == SPLITS_SCHEMA_VERSION_E2E_SEEDS:
+        if reproduce_extension(base) != base:
+            raise ValueError("embedded base extension does not reproduce")
+        return extend_e2e_seeds(
+            base,
+            last_seed=extension["added_seed_range"][1],
+            seed_counts=tuple(extension["seed_counts"]),
+            burn_held_out_through=document["identity_round"]["burned_through_seed"],
+            round_name=document["identity_round"]["name"],
+        )
     if document.get("schema_version") == SPLITS_SCHEMA_VERSION_IDENTITY_ROLES:
         if reproduce_extension(base) != base:
             raise ValueError("embedded base extension does not reproduce")
@@ -760,6 +854,7 @@ def validate_splits(document: dict[str, Any]) -> list[str]:
         SPLITS_SCHEMA_VERSION_IDENTITY,
         SPLITS_SCHEMA_VERSION_IDENTITY_SEEDS,
         SPLITS_SCHEMA_VERSION_IDENTITY_ROLES,
+        SPLITS_SCHEMA_VERSION_E2E_SEEDS,
     ):
         problems += _validate_identity_extension(document)
     groups = document.get("lookalike_groups", {})
@@ -857,6 +952,7 @@ def _validate_identity_extension(document: dict[str, Any]) -> list[str]:
     if document.get("schema_version") in (
         SPLITS_SCHEMA_VERSION_IDENTITY_SEEDS,
         SPLITS_SCHEMA_VERSION_IDENTITY_ROLES,
+        SPLITS_SCHEMA_VERSION_E2E_SEEDS,
     ):
         line = roles.get("burned_through_seed", -1)
         if any(s <= line and s not in burned for s in document["seeds"]["held_out"]):

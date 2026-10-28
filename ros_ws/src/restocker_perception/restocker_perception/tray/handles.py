@@ -1,0 +1,113 @@
+# Copyright 2026 Matteo Bernacchia <dev@kikijiki.com>
+#
+# SPDX-License-Identifier: MIT
+
+"""Instance handles for tray proposals, from the scenario manifest by pose (CMB-ADR-0022)."""
+# A handle (``source_object_id``) names one physical object across looks so the world state can
+# track it and the identity ladder can accumulate looks under one key. It is not an identity:
+# it says nothing about which product the object is, and it reads the manifest's declared
+# stocking positions, so it exists only in a simulated cell (a camera cannot see a Gazebo model
+# name). This is the C++ ``ObservationIdentityAssigner``'s pose rule without its class rule: a
+# proposal's class is geometry, not a name, so the gate is the position alone. A proposal takes
+# the instance whose reference position is nearest within ``association_radius_m`` and clear of
+# the runner-up by ``ambiguity_margin_m``; two proposals claiming one instance are both refused.
+# The reference follows the object once bound.
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import math
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+# The tray lies at world y below this; the shelf and the lanes are another duty's.
+TRAY_MAX_Y_M = -0.40
+
+
+@dataclass(frozen=True)
+class ManifestObject:
+    """One simulated object of the scenario manifest."""
+
+    source_object_id: str
+    sku: str
+    product_class: str
+    position: tuple[float, float, float]
+
+
+def load_manifest(path: str | Path) -> list[ManifestObject]:
+    """The tray objects of a scenario YAML (spawn_pose is world [x y z roll pitch yaw])."""
+    document = yaml.safe_load(Path(path).read_text())
+    objects = []
+    for product in document.get("products", []):
+        x, y, z = (float(v) for v in product["spawn_pose"][:3])
+        if y > TRAY_MAX_Y_M:
+            continue
+        objects.append(
+            ManifestObject(
+                str(product["source_object_id"]),
+                str(product.get("sku", "")),
+                str(product.get("product_class", "")),
+                (x, y, z),
+            )
+        )
+    return objects
+
+
+@dataclass
+class _Instance:
+    obj: ManifestObject
+    reference: tuple[float, float]
+
+
+class HandleAssigner:
+    """Pose-gated handle assignment against a manifest."""
+
+    def __init__(
+        self,
+        manifest: list[ManifestObject],
+        association_radius_m: float = 0.035,
+        ambiguity_margin_m: float = 0.020,
+    ) -> None:
+        if not (association_radius_m > 0.0 and ambiguity_margin_m > 0.0):
+            raise ValueError("association radius and ambiguity margin must be positive")
+        self.association_radius_m = association_radius_m
+        self.ambiguity_margin_m = ambiguity_margin_m
+        self._instances = [_Instance(o, (o.position[0], o.position[1])) for o in manifest]
+        self.refusals: dict[str, int] = {"outside": 0, "ambiguous": 0, "contested": 0}
+
+    def assign(self, centres: list[tuple[float, float]]) -> list[ManifestObject | None]:
+        """The instance each centre takes, decided against the references at the start."""
+        proposed: list[int | None] = []
+        for cx, cy in centres:
+            distances = sorted(
+                (math.hypot(cx - inst.reference[0], cy - inst.reference[1]), index)
+                for index, inst in enumerate(self._instances)
+            )
+            if not distances or distances[0][0] > self.association_radius_m:
+                self.refusals["outside"] += 1
+                proposed.append(None)
+                continue
+            runner_up = distances[1][0] if len(distances) > 1 else math.inf
+            if runner_up - distances[0][0] < self.ambiguity_margin_m:
+                self.refusals["ambiguous"] += 1
+                proposed.append(None)
+                continue
+            proposed.append(distances[0][1])
+        out: list[ManifestObject | None] = []
+        for (cx, cy), index in zip(centres, proposed, strict=True):
+            if index is None:
+                out.append(None)
+            elif proposed.count(index) > 1:
+                self.refusals["contested"] += 1
+                out.append(None)
+            else:
+                self._instances[index].reference = (cx, cy)
+                out.append(self._instances[index].obj)
+        return out
+
+
+def describe(manifest: list[ManifestObject]) -> dict[str, Any]:
+    """A small summary for logs."""
+    return {"objects": len(manifest), "skus": sorted({o.sku for o in manifest})}

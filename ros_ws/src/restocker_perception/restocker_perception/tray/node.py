@@ -288,19 +288,14 @@ class LearnedTrayPerception(Node):
     def _ingestible(self, entry) -> bool:
         """Whether the world state can hold this object: the planning scene needs its geometry.
 
-        A catalogued cylinder has a class fallback, so it is held pose-only; a box has none
-        (dimensions come from a SKU) and a blob or contoured bottle has no class at all, so a
-        projection of the world state containing one is refused whole. Those objects are the
-        overhead depth obstacle node's to report; the duty leaves them out of the ingest topic.
+        A catalogued cylinder has a class fallback, so it is held pose-only. A box is never
+        published: the world state's snapshot decoder (ros_conversions.cpp) accepts classes up to
+        the large bottle, so one box object makes every snapshot invalid and the campaign
+        blocks; and a blob or contoured bottle has no class at all, which makes the planning scene
+        projection refuse the whole world state. Those objects are the overhead depth obstacle
+        node's to report; the duty leaves them out of the ingest topic.
         """
-        proposal, handle, _ = entry
-        cached = self._verdicts.get(handle.source_object_id)
-        if cached is not None and cached.final and cached.fields["has_sku"]:
-            return mapping.product_class_of(proposal) != mapping.PRODUCT_CLASS_UNKNOWN
-        if self._source == "ground_truth" and mapping.product_class_of(proposal) == (
-            mapping.PRODUCT_CLASS_BOX
-        ):
-            return True
+        proposal, _, _ = entry
         return mapping.product_class_of(proposal) in (
             mapping.PRODUCT_CLASS_CAN,
             mapping.PRODUCT_CLASS_SMALL_BOTTLE,

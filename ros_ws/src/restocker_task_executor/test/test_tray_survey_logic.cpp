@@ -1161,6 +1161,21 @@ TEST(TraySurveyIdentity, StockBehindAnUnnamedFrontIsNotFeedOrderBlocked)
   EXPECT_EQ(selection.feed_blocked_candidates, 0U);
 }
 
+TEST(TraySurveyIdentity, StockBehindAnUnwantedSkuFrontIsNotFeedOrderBlockedEither)
+{
+  FeedOrder feed;
+  feed.shelf_from_planning = Eigen::Isometry3d::Identity();
+  const auto selection = select_feed_front_candidate(
+    {with_identity(
+        observation(0.0, -0.6, 0.7, Observation::PRODUCT_CLASS_CAN),
+        Observation::IDENTITY_IDENTIFIED, "GEN-004"),
+      observation(0.0, -0.69, 0.7, Observation::PRODUCT_CLASS_CAN)},
+    Observation::PRODUCT_CLASS_CAN, false, "", {}, 0.04, feed, {}, {"GEN-001"});
+  EXPECT_FALSE(selection.selected.has_value());
+  EXPECT_EQ(selection.unresolved_blocked_candidates, 1U);
+  EXPECT_EQ(selection.feed_blocked_candidates, 0U);
+}
+
 TEST(TraySurveyIdentity, AnIdentifiedSkuNobodyWantsIsRefutedNotConfirmed)
 {
   const TraySurveyLogicConfig config;

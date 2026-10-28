@@ -304,8 +304,13 @@ CandidateSelection select_feed_front_candidate(
       selection.feed_block_example =
         describe_at(candidate) + " stands behind " + describe_at(*blocker);
     }
-    if (blocker != nullptr && blocker->identity_state == TrayObservation::IDENTITY_UNKNOWN_PRODUCT) {
-      // CMB-117: the product ahead was left to a human; this is not a feed-order wait.
+    if (blocker != nullptr &&
+      (blocker->identity_state == TrayObservation::IDENTITY_UNKNOWN_PRODUCT ||
+      (!wanted_skus.empty() && blocker->identity_state == TrayObservation::IDENTITY_IDENTIFIED &&
+      std::ranges::find(wanted_skus, blocker->sku) == wanted_skus.end())))
+    {
+      // CMB-117: the product ahead was left to a human, or is a SKU no lane needs: it will not
+      // be taken, so this is stock the arm cannot reach, not a feed-order wait.
       ++selection.unresolved_blocked_candidates;
       continue;
     }

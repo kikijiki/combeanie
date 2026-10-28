@@ -216,6 +216,14 @@ def _tray_columns(
     return _spin(stream, columns)
 
 
+def _non_manipulable_column(columns: list[list[str]], rows: dict[str, dict[str, Any]]) -> int | None:
+    """The index of the column holding the products the arm cannot handle, if any."""
+    for index, column in enumerate(columns):
+        if column and all(rows[sku]["shape"] not in BASE_GEOMETRY for sku in column):
+            return index
+    return None
+
+
 def _tray_x(radii: list[float]) -> list[float]:
     steps = [column_pitch_m(a, b) for a, b in zip(radii, radii[1:], strict=False)]
     cursor = -sum(steps) / 2.0
@@ -251,8 +259,17 @@ def generate_scene(
     labels: dict[str, Any],
     catalogue: dict[str, Any],
     pool_mode: str = "split",
+    *,
+    with_boxes: bool = True,
 ) -> dict[str, Any]:
-    """Return ``{"scenario", "lanes", "truth"}`` for one seed."""
+    """Return ``{"scenario", "lanes", "truth"}`` for one seed.
+
+    ``with_boxes=False`` draws the same scene and leaves the boxes out (their column stays empty):
+    the world state's snapshot decoder refuses a box object, so the ground-truth evidence path,
+    which puts every simulator object on the ingest topic, cannot run a scene that has one. The
+    paired control of the end-to-end round uses this variant; every other product is where the
+    boxed scene puts it.
+    """
     pool = pools(splits, labels, seed, pool_mode)
     rows = {row["sku"]: row for row in labels["products"]}
     templates = _templates(catalogue)
@@ -283,9 +300,12 @@ def generate_scene(
     columns = _tray_columns(stream, shelf, pool, rows)
     radii = [max(_radius_m(rows[sku]) for sku in column) for column in columns]
     xs = _tray_x(radii)
+    skipped = None if with_boxes else _non_manipulable_column(columns, rows)
     tray_counts: Counter[str] = Counter()
     seen: Counter[str] = Counter()
-    for column, x_m in zip(columns, xs, strict=True):
+    for column_index, (column, x_m) in enumerate(zip(columns, xs, strict=True)):
+        if column_index == skipped:
+            continue
         y_m = FRONT_ROW_Y_M
         previous = None
         for sku in column:
@@ -338,6 +358,7 @@ def generate_scene(
     truth = {
         "seed": seed,
         "pool": pool_mode,
+        "variant": "with_boxes" if with_boxes else "no_boxes",
         "roles": {s: roles.get(s, "unknown") for s in sorted(rows)},
         "lane_sku": {lane: sku for lane, sku, _, _ in shelf},
         "lane_deficit": {lane: target - stocked for lane, _, stocked, target in shelf},

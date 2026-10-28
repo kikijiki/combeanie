@@ -58,6 +58,19 @@ geometry_msgs/Point[] absence_probe_positions
 # uncounted): potential occluders of a probe's line of sight, never probed themselves.
 geometry_msgs/Point[] absence_occluder_positions
 
+# CMB-117 (additive). SKUs the caller can use now: the expected SKU of every lane of the requested
+# class that has a deficit. When non-empty, selection never nominates a candidate whose identity is
+# IDENTIFIED with a SKU outside the list, and the close view refutes (REFUTATION_SKU_NOT_WANTED) an
+# object it identifies as such a SKU. A candidate that has no identity yet matches: the close view
+# decides. Empty accepts every SKU.
+string[] wanted_skus
+
+# CMB-117 (additive). Extra close views allowed for one candidate whose identity the close view
+# could not settle (the identity ladder answers "not yet"), each from another azimuth around the
+# candidate. Zero looks once. Ignored when the close view always carries an identity (the legacy
+# class-signature duty).
+uint8 max_relooks
+
 # Zero takes the /survey_viewpoint server's configured default for each.
 float64 position_tolerance_m
 float64 orientation_tolerance_rad
@@ -121,7 +134,18 @@ uint8 REFUTATION_CLASS_MISMATCH=1
 uint8 REFUTATION_SKU_MISMATCH=2
 # The close view saw the tray but nothing at the candidate's place.
 uint8 REFUTATION_ABSENT=3
+# CMB-117. The close view saw the candidate and the identity channel left it unnamed: the ladder
+# said unknown or needs-human, or still "not yet" after the re-look budget. Not a failure: the
+# product is left to a human and must never be picked. The refuting_observation carries the reason.
+uint8 REFUTATION_IDENTITY_UNRESOLVED=4
+# CMB-117. The close view identified the candidate as a SKU no lane of the requested class needs
+# now. The identity is real evidence (it is on the world state); the caller selects another.
+uint8 REFUTATION_SKU_NOT_WANTED=5
 uint8 refutation
+# CMB-117. How many close views of the selected candidate this survey took (1 when it looked once),
+# and how many of them ended "not yet".
+uint32 close_views
+uint32 identity_pending_views
 
 # First-hand motion evidence for the campaign's recovery classification (Milestone 10 §6,
 # Card 052). Same rule as SurveyLane: either flag on a delivered terminal result establishes

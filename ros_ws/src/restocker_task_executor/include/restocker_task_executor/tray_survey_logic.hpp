@@ -49,6 +49,10 @@ struct TraySurveyLogicConfig
   // Milestone 10 §6, Card 066: the half width of a tray feed column in the shelf frame (see
   // FeedOrder below).
   double feed_column_half_width_m{0.0225};
+  // CMB-117. True when the close view always carries an identity verdict (the learned duty): an
+  // observation with no SKU and IDENTITY_NOT_ASSESSED then means "not yet", and the survey looks
+  // again. False (the legacy class-signature duty) leaves every observation as it was.
+  bool identity_from_close_view{false};
 };
 
 // The acquisition stamp of an observation, in nanoseconds since epoch, or nullopt when the
@@ -86,7 +90,8 @@ struct TraySurveyLogicConfig
   const std::string & sku,
   const std::vector<geometry_msgs::msg::Point> & refuted_positions = {},
   double refuted_radius_m = 0.0,
-  const std::vector<geometry_msgs::msg::Point> & skip_mark_positions = {});
+  const std::vector<geometry_msgs::msg::Point> & skip_mark_positions = {},
+  const std::vector<std::string> & wanted_skus = {});
 
 // The honest OUTCOME_NO_CANDIDATE detail, pinned per exclusion kind (Milestone 10 §6,
 // Card 058): which exclusions actually reach the class-matching candidates select_candidate
@@ -108,7 +113,8 @@ enum class NoCandidateCause : std::uint8_t
   const std::vector<TrayObservation> & candidates, std::uint8_t product_class, bool has_sku,
   const std::string & sku,
   const std::vector<geometry_msgs::msg::Point> & refuted_positions,
-  const std::vector<geometry_msgs::msg::Point> & skip_mark_positions, double radius_m);
+  const std::vector<geometry_msgs::msg::Point> & skip_mark_positions, double radius_m,
+  const std::vector<std::string> & wanted_skus = {});
 
 [[nodiscard]] std::string no_candidate_detail(NoCandidateCause cause);
 
@@ -161,7 +167,8 @@ struct CandidateSelection
   const std::vector<TrayObservation> & candidates, std::uint8_t product_class, bool has_sku,
   const std::string & sku, const std::vector<geometry_msgs::msg::Point> & excluded_positions,
   double excluded_radius_m, const FeedOrder & feed,
-  const std::vector<geometry_msgs::msg::Point> & skip_mark_positions = {});
+  const std::vector<geometry_msgs::msg::Point> & skip_mark_positions = {},
+  const std::vector<std::string> & wanted_skus = {});
 
 // Per candidate, in order: STATUS_OK and nothing stands ahead of it in its feed column. The
 // campaign's skip-mark lift reads this (SurveyTray.Result.overview_candidate_feed_front), so a
@@ -182,6 +189,12 @@ enum class ConfirmationVerdict : std::uint8_t
   kRefutedAbsent,
   // Nothing arrived after the arm stopped. The survey did not look; that is not a refutation.
   kNoObservation,
+  // CMB-117. The close view identified the candidate as a SKU outside the caller's wanted list.
+  kRefutedSkuNotWanted,
+  // CMB-117. The identity channel left the candidate unnamed (unknown, or needs a human).
+  kIdentityUnresolved,
+  // CMB-117. The identity channel said "not yet": the survey may look again from another azimuth.
+  kIdentityPending,
 };
 
 [[nodiscard]] const char * confirmation_verdict_name(ConfirmationVerdict verdict) noexcept;
@@ -202,7 +215,7 @@ struct ConfirmationEvaluation
 // confirm window: confirmation backend, status OK, stamped after the arm stopped.
 [[nodiscard]] ConfirmationEvaluation evaluate_confirmation(
   const TrayObservation & selected, const std::vector<TrayObservation> & observations,
-  const TraySurveyLogicConfig & config);
+  const TraySurveyLogicConfig & config, const std::vector<std::string> & wanted_skus = {});
 
 // The zero-dwell drain's verdict for one station (Card 050's drain, Milestone 10 Stage 4): read
 // from the drained report's own stage counts, so the log line names the stage that produced the

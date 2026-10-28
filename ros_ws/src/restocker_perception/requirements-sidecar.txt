@@ -1,0 +1,16 @@
+# The identity sidecar's Python dependencies (CMB-117, CMB-ADR-0023): installed by
+# scripts/setup_identity_sidecar.bash into an out-of-flake virtual environment that sees the
+# flake's ROS packages (--system-site-packages). These are the versions the ladder was measured
+# with (CMB-121 r4) and the setup step records what it actually installed.
+#
+# rapidocr-onnxruntime 1.4.4 declares Python < 3.13 but is a pure-Python wheel; the flake's
+# Python is 3.13, so it is installed with --no-deps --ignore-requires-python and its own
+# dependencies are listed here (opencv comes from the flake: pip's opencv-python would shadow it).
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.14.1
+transformers==5.20.2
+onnxruntime==1.31.0
+pyclipper
+shapely
+six
+tqdm

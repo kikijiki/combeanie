@@ -34,13 +34,24 @@ namespace
 
 [[nodiscard]] bool matches_request(
   const TrayObservation & candidate, const std::uint8_t product_class, const bool has_sku,
-  const std::string & sku)
+  const std::string & sku, const std::vector<std::string> & wanted_skus = {})
 {
   if (candidate.status != TrayObservation::STATUS_OK) {
     return false;
   }
   if (product_class != TrayObservation::PRODUCT_CLASS_UNKNOWN &&
     candidate.product_class != product_class)
+  {
+    return false;
+  }
+  // CMB-117: a product the identity channel declared unknown (or left to a human) is never a
+  // pick. One that is identified must be a SKU the caller can use; one not looked at yet matches,
+  // because the close view decides.
+  if (candidate.identity_state == TrayObservation::IDENTITY_UNKNOWN_PRODUCT) {
+    return false;
+  }
+  if (!wanted_skus.empty() && candidate.identity_state == TrayObservation::IDENTITY_IDENTIFIED &&
+    std::ranges::find(wanted_skus, candidate.sku) == wanted_skus.end())
   {
     return false;
   }
@@ -165,11 +176,12 @@ std::optional<TrayObservation> select_candidate(
   const std::vector<TrayObservation> & candidates, const std::uint8_t product_class,
   const bool has_sku, const std::string & sku,
   const std::vector<geometry_msgs::msg::Point> & refuted_positions, const double refuted_radius_m,
-  const std::vector<geometry_msgs::msg::Point> & skip_mark_positions)
+  const std::vector<geometry_msgs::msg::Point> & skip_mark_positions,
+  const std::vector<std::string> & wanted_skus)
 {
   const TrayObservation * best = nullptr;
   for (const TrayObservation & candidate : candidates) {
-    if (!matches_request(candidate, product_class, has_sku, sku) ||
+    if (!matches_request(candidate, product_class, has_sku, sku, wanted_skus) ||
       excluded_by_mark(candidate, refuted_positions, refuted_radius_m) ||
       excluded_by_mark(candidate, skip_mark_positions, refuted_radius_m))
     {
@@ -270,12 +282,13 @@ CandidateSelection select_feed_front_candidate(
   const bool has_sku, const std::string & sku,
   const std::vector<geometry_msgs::msg::Point> & excluded_positions,
   const double excluded_radius_m, const FeedOrder & feed,
-  const std::vector<geometry_msgs::msg::Point> & skip_mark_positions)
+  const std::vector<geometry_msgs::msg::Point> & skip_mark_positions,
+  const std::vector<std::string> & wanted_skus)
 {
   CandidateSelection selection;
   const TrayObservation * best = nullptr;
   for (const TrayObservation & candidate : candidates) {
-    if (!matches_request(candidate, product_class, has_sku, sku)) {
+    if (!matches_request(candidate, product_class, has_sku, sku, wanted_skus)) {
       continue;
     }
     // Either kind of mark keeps a candidate from being nominated (Card 058 keeps them in
@@ -316,12 +329,13 @@ NoCandidateCause classify_no_candidate(
   const std::vector<TrayObservation> & candidates, const std::uint8_t product_class,
   const bool has_sku, const std::string & sku,
   const std::vector<geometry_msgs::msg::Point> & refuted_positions,
-  const std::vector<geometry_msgs::msg::Point> & skip_mark_positions, const double radius_m)
+  const std::vector<geometry_msgs::msg::Point> & skip_mark_positions, const double radius_m,
+  const std::vector<std::string> & wanted_skus)
 {
   bool saw_refuted = false;
   bool saw_skip = false;
   for (const TrayObservation & candidate : candidates) {
-    if (!matches_request(candidate, product_class, has_sku, sku)) {
+    if (!matches_request(candidate, product_class, has_sku, sku, wanted_skus)) {
       continue;
     }
     if (excluded_by_mark(candidate, refuted_positions, radius_m)) {
@@ -397,13 +411,19 @@ const char * confirmation_verdict_name(const ConfirmationVerdict verdict) noexce
       return "refuted: absent";
     case ConfirmationVerdict::kNoObservation:
       return "no confirmation observation";
+    case ConfirmationVerdict::kRefutedSkuNotWanted:
+      return "refuted: SKU not wanted";
+    case ConfirmationVerdict::kIdentityUnresolved:
+      return "identity unresolved";
+    case ConfirmationVerdict::kIdentityPending:
+      return "identity pending";
   }
   return "unknown";
 }
 
 ConfirmationEvaluation evaluate_confirmation(
   const TrayObservation & selected, const std::vector<TrayObservation> & observations,
-  const TraySurveyLogicConfig & config)
+  const TraySurveyLogicConfig & config, const std::vector<std::string> & wanted_skus)
 {
   ConfirmationEvaluation evaluation;
   if (observations.empty()) {
@@ -487,6 +507,36 @@ ConfirmationEvaluation evaluate_confirmation(
   const auto & [distance, confirmation] = *std::min_element(
     associated.begin(), associated.end(),
     [](const auto & left, const auto & right) {return left.first < right.first;});
+  // CMB-117: what the identity channel said about it. A legacy observation (NOT_ASSESSED with a
+  // SKU, or any observation when the duty does not carry verdicts) is judged as before.
+  const bool has_verdict = confirmation->identity_state != TrayObservation::IDENTITY_NOT_ASSESSED;
+  if (confirmation->identity_state == TrayObservation::IDENTITY_UNKNOWN_PRODUCT) {
+    evaluation.verdict = ConfirmationVerdict::kIdentityUnresolved;
+    evaluation.associated_observation = *confirmation;
+    evaluation.associated_distance_m = distance;
+    evaluation.detail = "the identity channel left the candidate unnamed: " +
+      confirmation->identity_reason;
+    return evaluation;
+  }
+  if (config.identity_from_close_view && !has_verdict && !confirmation->has_sku) {
+    evaluation.verdict = ConfirmationVerdict::kIdentityPending;
+    evaluation.associated_observation = *confirmation;
+    evaluation.associated_distance_m = distance;
+    evaluation.detail = "the identity channel has not settled the candidate yet: " +
+      confirmation->identity_reason;
+    return evaluation;
+  }
+  if (confirmation->identity_state == TrayObservation::IDENTITY_IDENTIFIED &&
+    !wanted_skus.empty() &&
+    std::ranges::find(wanted_skus, confirmation->sku) == wanted_skus.end())
+  {
+    evaluation.verdict = ConfirmationVerdict::kRefutedSkuNotWanted;
+    evaluation.associated_observation = *confirmation;
+    evaluation.associated_distance_m = distance;
+    evaluation.detail = "the close view identified '" + confirmation->sku +
+      "', which no lane of this class needs now";
+    return evaluation;
+  }
   evaluation.verdict = ConfirmationVerdict::kConfirmed;
   evaluation.associated_observation = *confirmation;
   evaluation.associated_distance_m = distance;

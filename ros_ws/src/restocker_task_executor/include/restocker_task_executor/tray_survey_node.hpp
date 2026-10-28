@@ -13,6 +13,7 @@
 #include <thread>
 #include <vector>
 
+#include <geometry_msgs/msg/point_stamped.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_action/rclcpp_action.hpp>
 #include <restocker_interfaces/action/survey_tray.hpp>
@@ -162,6 +163,11 @@ private:
   std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
   rclcpp::Subscription<TrayObservation>::SharedPtr overview_subscription_;
   rclcpp::Subscription<TrayObservation>::SharedPtr confirmation_subscription_;
+  // CMB-117: announces the candidate a confirm leg is about to look at, so the learned duty
+  // identifies that one object rather than everything in view. Null when the topic is empty.
+  rclcpp::Publisher<geometry_msgs::msg::PointStamped>::SharedPtr target_publisher_;
+  // Azimuth offsets (degrees, about the shelf's vertical) of the extra close views of one candidate.
+  std::vector<double> relook_azimuths_deg_{30.0, -30.0, 60.0};
   rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr overview_image_subscription_;
   rclcpp::Subscription<restocker_interfaces::msg::PerceptionFrame>::SharedPtr
     overview_detection_subscription_;

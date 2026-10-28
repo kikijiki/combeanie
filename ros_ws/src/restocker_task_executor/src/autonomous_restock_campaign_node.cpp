@@ -179,6 +179,9 @@ public:
     tray_evidence_validity_ =
       std::chrono::milliseconds(parameter<std::int64_t>("tray_evidence_validity_ms", 120000));
     max_tray_attempts_ = parameter<std::int64_t>("max_tray_attempts_per_cycle", 8);
+    // CMB-117: the tray's identity comes from a duty that names products (the learned duty).
+    require_tray_identity_ = parameter<bool>("require_tray_identity", false);
+    identity_relooks_ = parameter<std::int64_t>("identity_relooks", 3);
     // Milestone 10 §6 rung 3 (Card 052): how many attempts one lane gets per cycle before
     // rung 5 skips it for this cycle. The same value bounds one tray station's recoverable
     // failures before its rung 5 skip (the tray loop's own retry budget stays
@@ -370,6 +373,10 @@ private:
     std::uint64_t world_revision{0U};
     std::array<std::uint32_t, kProductClassSlots> front_stock{};
     std::array<std::uint32_t, kProductClassSlots> front_deficits{};
+    // CMB-117: the expected SKU of every lane of a class that has a deficit. A lane that declares
+    // no SKU takes any, so the class then restricts nothing (wanted_any).
+    std::array<std::vector<std::string>, kProductClassSlots> wanted_skus{};
+    std::array<bool, kProductClassSlots> wanted_any{};
     std::array<std::uint32_t, kProductClassSlots> back_stock{};
     std::array<bool, kProductClassSlots> has_valid_candidate{};
     std::uint32_t total_front_deficit{0U};
@@ -411,6 +418,10 @@ private:
     std::uint8_t outcome{SurveyTray::Result::OUTCOME_UNSET};
     std::string detail;
     std::optional<geometry_msgs::msg::Point> refuted_position;
+    // CMB-117: why a refutation happened, and the close views it took.
+    std::uint8_t refutation{SurveyTray::Result::REFUTATION_NONE};
+    std::uint32_t close_views{0U};
+    std::uint32_t identity_pending_views{0U};
     // Set on OUTCOME_CONFIRMED: the source identity of the confirming observation, which the
     // transfer goal must name. Empty when the confirmation carried no usable identity.
     std::string confirmed_source_object_id;
@@ -623,6 +634,18 @@ private:
       }
       measured.front_stock[*slot] += deficit.value().held_count;
       measured.front_deficits[*slot] += deficit.value().deficit;
+      if (deficit.value().deficit > 0U) {
+        if (lane->second.expected_sku) {
+          auto & wanted = measured.wanted_skus[*slot];
+          if (std::find(wanted.begin(), wanted.end(), *lane->second.expected_sku) ==
+            wanted.end())
+          {
+            wanted.push_back(*lane->second.expected_sku);
+          }
+        } else {
+          measured.wanted_any[*slot] = true;
+        }
+      }
       measured.total_front_stock += deficit.value().held_count;
       measured.total_front_deficit += deficit.value().deficit;
       if (deficit.value().deficit > largest_deficit) {
@@ -701,7 +724,15 @@ private:
         object.observation_time.nanoseconds() > 0 &&
         now.nanoseconds() - object.observation_time.nanoseconds() <=
         tray_evidence_validity_.count();
-      if (fresh && object.orientation == ObjectOrientation::Upright) {
+      // CMB-117: when the tray's identity comes from the learned duty, an object the survey has
+      // not named a usable SKU for is not a candidate the skip path may transfer unpinned.
+      const bool identity_usable = !require_tray_identity_ ||
+        (object.sku &&
+        (measured.wanted_any[*slot] ||
+        std::find(
+          measured.wanted_skus[*slot].begin(), measured.wanted_skus[*slot].end(), *object.sku) !=
+        measured.wanted_skus[*slot].end()));
+      if (fresh && object.orientation == ObjectOrientation::Upright && identity_usable) {
         measured.has_valid_candidate[*slot] = true;
       }
       // Card 066 (skip path): what the coordinator could take is judged on its own selection
@@ -709,7 +740,7 @@ private:
       const auto selection_horizon = std::max(
         std::chrono::nanoseconds(tray_evidence_validity_),
         std::chrono::nanoseconds(coordinator_object_max_age_));
-      if (object.orientation == ObjectOrientation::Upright && observed_ns > 0 &&
+      if (object.orientation == ObjectOrientation::Upright && observed_ns > 0 && identity_usable &&
         now.nanoseconds() - observed_ns <= selection_horizon.count())
       {
         measured.skip_path_candidates.emplace(object.source_object_id, std::pair{point, *slot});
@@ -722,6 +753,15 @@ private:
       }
     }
     return measured;
+  }
+
+  [[nodiscard]] bool marked_for_human(const geometry_msgs::msg::Point & point) const
+  {
+    return std::ranges::any_of(
+      human_marks_, [&point, this](const geometry_msgs::msg::Point & mark) {
+        return std::hypot(mark.x - point.x, mark.y - point.y, mark.z - point.z) <=
+               std::max(merge_radius_m_, 0.04);
+      });
   }
 
   void publish_status(
@@ -752,6 +792,10 @@ private:
       unresolved_motion_.describe() + "; " + detail : detail;
     status.survey_arm_time_sec = survey_arm_time_sec_;
     status.transfer_arm_time_sec = transfer_arm_time_sec_;
+    status.needs_human_count = static_cast<std::uint32_t>(human_marks_.size());
+    status.sku_not_wanted_views = sku_not_wanted_views_;
+    status.identity_pending_views = identity_pending_views_;
+    status.identity_close_views = identity_close_views_;
     status.product_classes.assign(kKnownProductClasses.begin(), kKnownProductClasses.end());
     for (const auto product_class : kKnownProductClasses) {
       const auto slot = class_slot(product_class);
@@ -1581,6 +1625,17 @@ private:
     SurveyTray::Goal goal;
     goal.product_class = product_class;
     goal.refuted_positions = refuted_positions_;
+    // CMB-117: products the identity channel left to a human stay excluded for the whole run.
+    goal.refuted_positions.insert(
+      goal.refuted_positions.end(), human_marks_.begin(), human_marks_.end());
+    goal.max_relooks = static_cast<std::uint8_t>(identity_relooks_);
+    if (require_tray_identity_ && last_measurement_) {
+      if (const auto slot = class_slot(product_class);
+        slot && !last_measurement_->wanted_any[*slot])
+      {
+        goal.wanted_skus = last_measurement_->wanted_skus[*slot];
+      }
+    }
     goal.overview_stations = overview_stations;
     // Skip marks travel with every survey in their own field (Milestone 10 §6 rung 5, Card 051;
     // split from refuted_positions per Card 058): a product the ladder skipped is excluded from
@@ -1711,6 +1766,11 @@ private:
       return outcome;
     }
     outcome.completed = true;
+    outcome.refutation = wrapped.result->refutation;
+    outcome.close_views = wrapped.result->close_views;
+    outcome.identity_pending_views = wrapped.result->identity_pending_views;
+    identity_close_views_ += wrapped.result->close_views;
+    identity_pending_views_ += wrapped.result->identity_pending_views;
     outcome.outcome = wrapped.result->outcome;
     outcome.detail = wrapped.result->detail;
     outcome.motion_definitely_not_started = wrapped.result->motion_definitely_not_started;
@@ -2363,6 +2423,10 @@ private:
         tray_class = kKnownProductClasses[0];
       }
       std::int64_t attempts = 0;
+      // CMB-117: close views this cycle that named a SKU no deficit lane needs; the first
+      // kMaximumUnwantedViews are free, the rest are charged like any refutation.
+      constexpr std::uint32_t kMaximumUnwantedViews = 12U;
+      std::uint32_t unwanted_this_cycle = 0U;
       // The first class asked this cycle whose NO_CANDIDATE a lift would have answered: the
       // rung's qualification is ORed across every class the fallthrough asks, and the lift is
       // armed for that class, not whichever class happened to be asked last.
@@ -2435,6 +2499,27 @@ private:
             confirmed_source = tray.confirmed_source_object_id;
             break;
           case SurveyTray::Result::OUTCOME_REFUTED:
+            if (tray.refutation == SurveyTray::Result::REFUTATION_IDENTITY_UNRESOLVED) {
+              // CMB-117: left to a human. A run-long mark, no attempt charged, no skip budget
+              // used, never blocking: with only such stock left the survey finds no candidate
+              // and the campaign idles as STOCK_EXHAUSTED.
+              --attempts;
+              if (tray.refuted_position && !marked_for_human(*tray.refuted_position)) {
+                human_marks_.push_back(*tray.refuted_position);
+              }
+              RCLCPP_WARN(
+                node_->get_logger(),
+                "CONFIRM left a tray candidate to a human (%zu so far): %s",
+                human_marks_.size(), tray.detail.c_str());
+              break;
+            }
+            if (tray.refutation == SurveyTray::Result::REFUTATION_SKU_NOT_WANTED &&
+              ++sku_not_wanted_views_ > 0U && ++unwanted_this_cycle <= kMaximumUnwantedViews)
+            {
+              // CMB-117: the identity is real evidence (it is on the world state); the next
+              // selection skips this object. Not a failed attempt.
+              --attempts;
+            }
             if (tray.refuted_position) {
               refuted_positions_.push_back(*tray.refuted_position);
             }
@@ -2982,6 +3067,13 @@ private:
   // request-local confirm inbox or the explicitly atomic readiness/stopping flags.
   std::optional<Measurement> last_measurement_;
   std::vector<geometry_msgs::msg::Point> refuted_positions_;
+  // CMB-117: tray products the identity channel left to a human, kept for the whole run.
+  std::vector<geometry_msgs::msg::Point> human_marks_;
+  bool require_tray_identity_{false};
+  std::int64_t identity_relooks_{0};
+  std::uint32_t sku_not_wanted_views_{0U};
+  std::uint32_t identity_pending_views_{0U};
+  std::uint32_t identity_close_views_{0U};
   std::uint64_t status_sequence_{0U};
   std::int64_t cycle_{0};
   std::uint64_t successful_transfers_{0U};

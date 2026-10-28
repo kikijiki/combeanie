@@ -139,6 +139,13 @@ TraySurveyNode::TraySurveyNode(const rclcpp::NodeOptions & options)
     throw std::invalid_argument("tray survey timing parameters are invalid");
   }
 
+  logic_.identity_from_close_view = declare("identity_from_close_view", false);
+  relook_azimuths_deg_ = declare("relook_azimuths_deg", relook_azimuths_deg_);
+  const std::string target_topic = declare("confirm_target_topic", std::string());
+  if (!target_topic.empty()) {
+    target_publisher_ = node_->create_publisher<geometry_msgs::msg::PointStamped>(
+      target_topic, rclcpp::QoS(rclcpp::KeepLast(10)).reliable());
+  }
   confirm_.standoff_m = declare("confirm_standoff_m", confirm_.standoff_m);
   confirm_.minimum_standoff_m = declare("confirm_minimum_standoff_m", confirm_.minimum_standoff_m);
   confirm_.maximum_standoff_m = declare("confirm_maximum_standoff_m", confirm_.maximum_standoff_m);
@@ -578,7 +585,7 @@ void TraySurveyNode::execute(
   feed.same_product_radius_m = logic_.candidate_merge_radius_m;
   const CandidateSelection selection = select_feed_front_candidate(
     candidates, goal.product_class, goal.has_sku, goal.sku, goal.refuted_positions,
-    logic_.candidate_merge_radius_m, feed, goal.skip_mark_positions);
+    logic_.candidate_merge_radius_m, feed, goal.skip_mark_positions, goal.wanted_skus);
   result.feed_blocked_candidates = selection.feed_blocked_candidates;
   result.marked_feed_blocked_candidates = selection.marked_feed_blocked_candidates;
   result.feed_block_example = selection.feed_block_example;
@@ -594,7 +601,7 @@ void TraySurveyNode::execute(
     result.detail = no_candidate_detail(
       classify_no_candidate(
         candidates, goal.product_class, goal.has_sku, goal.sku, goal.refuted_positions,
-        goal.skip_mark_positions, logic_.candidate_merge_radius_m),
+        goal.skip_mark_positions, logic_.candidate_merge_radius_m, goal.wanted_skus),
       selection.feed_blocked_candidates);
     if (selection.marked_feed_blocked_candidates > 0U) {
       result.detail += "; " + std::to_string(selection.marked_feed_blocked_candidates) +
@@ -627,77 +634,163 @@ void TraySurveyNode::execute(
   const Eigen::Vector3d target(
     selected->pose.pose.position.x, selected->pose.pose.position.y,
     selected->pose.pose.position.z);
-  const restocker_perception::Result<restocker_perception::CameraViewpoint> viewpoint =
-    restocker_perception::confirmation_viewpoint(
-    target, transform.value(), confirm_, "tray confirm");
-  if (!viewpoint) {
-    result.outcome = SurveyTray::Result::OUTCOME_INVALID_REQUEST;
-    result.detail = viewpoint.error().detail;
-    RCLCPP_WARN(node_->get_logger(), "tray survey refused: %s", result.detail.c_str());
-    return;
-  }
 
-  feedback->phase = SurveyTray::Feedback::PHASE_CONFIRMING;
-  handle->publish_feedback(feedback);
-  if (stop_requested()) {
-    finish_early_stop(result);
-    return;
-  }
-
-  SurveyViewpoint::Goal leg;
-  leg.camera_optical_pose = stamped(planning_frame_, node_->now(), viewpoint.value().pose.pose);
-  leg.label = viewpoint.value().label;
-  leg.position_tolerance_m = goal.position_tolerance_m;
-  leg.orientation_tolerance_rad = goal.orientation_tolerance_rad;
-  const LegResult leg_result = run_leg(leg);
-  note_leg_evidence(leg_result, result);
-  if (leg_result.stopped_by_cancel) {
-    finish_early_stop(result);
-    return;
-  }
-  if (!leg_result.ran) {
-    result.outcome = SurveyTray::Result::OUTCOME_UNAVAILABLE;
-    result.detail = leg_result.detail;
-    result.failed_station = "confirmation";
-    RCLCPP_ERROR(node_->get_logger(), "tray survey aborted: %s", result.detail.c_str());
-    return;
-  }
-  if (leg_result.outcome != SurveyViewpoint::Result::OUTCOME_ARRIVED) {
-    if (leg_result.outcome == SurveyViewpoint::Result::OUTCOME_CANCELED) {
-      result.outcome = SurveyTray::Result::OUTCOME_CANCELED;
-      result.failed_station = "confirmation";
-      if (result.detail.empty()) {
-        result.detail = "the confirmation leg was canceled before the tray survey completed";
+  // CMB-117: with a duty that carries an identity verdict, one candidate may need several close
+  // views (the identity channel says "not yet"); each extra view stands at another azimuth about
+  // the candidate. A duty that always carries an identity looks once, as before.
+  const std::size_t allowed_looks = logic_.identity_from_close_view ?
+    std::min<std::size_t>(1U + goal.max_relooks, 1U + relook_azimuths_deg_.size()) : 1U;
+  ConfirmationEvaluation evaluation;
+  for (std::size_t look = 0U; look < allowed_looks; ++look) {
+    restocker_perception::ConfirmationViewpointConfig look_config = confirm_;
+    if (look > 0U) {
+      const double offset = relook_azimuths_deg_[look - 1U] * M_PI / 180.0;
+      look_config.approach_in_shelf =
+        Eigen::AngleAxisd(offset, Eigen::Vector3d::UnitZ()) * confirm_.approach_in_shelf;
+    }
+    const restocker_perception::Result<restocker_perception::CameraViewpoint> viewpoint =
+      restocker_perception::confirmation_viewpoint(
+      target, transform.value(), look_config,
+      look == 0U ? "tray confirm" : "tray confirm re-look " + std::to_string(look));
+    if (!viewpoint) {
+      if (look > 0U) {
+        // No admissible standpoint at this azimuth: the candidate stays unresolved.
+        RCLCPP_INFO(
+          node_->get_logger(), "re-look %zu has no admissible viewpoint: %s", look,
+          viewpoint.error().detail.c_str());
+        break;
       }
+      result.outcome = SurveyTray::Result::OUTCOME_INVALID_REQUEST;
+      result.detail = viewpoint.error().detail;
+      RCLCPP_WARN(node_->get_logger(), "tray survey refused: %s", result.detail.c_str());
       return;
     }
-    result.outcome = SurveyTray::Result::OUTCOME_VIEWPOINT_UNREACHED;
-    result.detail = "confirmation viewpoint: " + leg_result.detail;
-    result.failed_station = "confirmation";
-    RCLCPP_WARN(node_->get_logger(), "tray survey aborted: %s", result.detail.c_str());
-    return;
+
+    feedback->phase = SurveyTray::Feedback::PHASE_CONFIRMING;
+    handle->publish_feedback(feedback);
+    if (stop_requested()) {
+      finish_early_stop(result);
+      return;
+    }
+
+    SurveyViewpoint::Goal leg;
+    leg.camera_optical_pose =
+      stamped(planning_frame_, node_->now(), viewpoint.value().pose.pose);
+    leg.label = viewpoint.value().label;
+    leg.position_tolerance_m = goal.position_tolerance_m;
+    leg.orientation_tolerance_rad = goal.orientation_tolerance_rad;
+    const LegResult leg_result = run_leg(leg);
+    note_leg_evidence(leg_result, result);
+    if (leg_result.stopped_by_cancel) {
+      finish_early_stop(result);
+      return;
+    }
+    if (!leg_result.ran) {
+      result.outcome = SurveyTray::Result::OUTCOME_UNAVAILABLE;
+      result.detail = leg_result.detail;
+      result.failed_station = "confirmation";
+      RCLCPP_ERROR(node_->get_logger(), "tray survey aborted: %s", result.detail.c_str());
+      return;
+    }
+    if (leg_result.outcome != SurveyViewpoint::Result::OUTCOME_ARRIVED) {
+      if (leg_result.outcome == SurveyViewpoint::Result::OUTCOME_CANCELED) {
+        result.outcome = SurveyTray::Result::OUTCOME_CANCELED;
+        result.failed_station = "confirmation";
+        if (result.detail.empty()) {
+          result.detail = "the confirmation leg was canceled before the tray survey completed";
+        }
+        return;
+      }
+      if (look > 0U) {
+        // A re-look the arm cannot reach is not a failure of the survey: the candidate stays
+        // unresolved and the first look's result stands.
+        RCLCPP_INFO(
+          node_->get_logger(), "re-look %zu viewpoint was not reached: %s", look,
+          leg_result.detail.c_str());
+        break;
+      }
+      result.outcome = SurveyTray::Result::OUTCOME_VIEWPOINT_UNREACHED;
+      result.detail = "confirmation viewpoint: " + leg_result.detail;
+      result.failed_station = "confirmation";
+      RCLCPP_WARN(node_->get_logger(), "tray survey aborted: %s", result.detail.c_str());
+      return;
+    }
+
+    const rclcpp::Time stopped = node_->now();
+    if (target_publisher_) {
+      geometry_msgs::msg::PointStamped announced;
+      announced.header.stamp = stopped;
+      announced.header.frame_id = planning_frame_;
+      announced.point.x = target.x();
+      announced.point.y = target.y();
+      announced.point.z = target.z();
+      target_publisher_->publish(announced);
+    }
+    ++result.close_views;
+    const rclcpp::Time window_end = stopped + dwell_ + confirmation_timeout_ + arrival_grace_;
+    std::vector<TrayObservation> confirm_frames;
+    if (logic_.identity_from_close_view) {
+      // The verdict arrives after the identity channel has answered: poll for an observation of
+      // the candidate rather than sleeping the whole window.
+      while (true) {
+        if (stop_requested()) {
+          finish_early_stop(result);
+          return;
+        }
+        confirm_frames = snapshot_window(
+          confirmation_buffer_, logic_.confirmation_backend_name, stopped,
+          dwell_ + confirmation_timeout_);
+        const bool answered = std::ranges::any_of(
+          confirm_frames, [&](const TrayObservation & frame) {
+            return (Eigen::Vector3d(
+                frame.pose.pose.position.x, frame.pose.pose.position.y,
+                frame.pose.pose.position.z) - target).norm() <= logic_.association_radius_m;
+          });
+        if (answered || node_->now() >= window_end) {
+          break;
+        }
+        if (!sleep_until(node_->now() + rclcpp::Duration::from_nanoseconds(100'000'000))) {
+          finish_early_stop(result);
+          return;
+        }
+      }
+    } else {
+      if (!sleep_until(window_end)) {
+        finish_early_stop(result);
+        return;
+      }
+      confirm_frames = snapshot_window(
+        confirmation_buffer_, logic_.confirmation_backend_name, stopped,
+        dwell_ + confirmation_timeout_);
+    }
+    if (confirm_frames.empty()) {
+      result.outcome = SurveyTray::Result::OUTCOME_ACQUISITION_FAILED;
+      result.detail =
+        "the confirmation viewpoint was reached but no confirm-duty observation arrived after "
+        "the arm stopped: the sensor or " + logic_.confirmation_backend_name +
+        " could not answer, so the survey did not look and nothing authorizes a grasp";
+      RCLCPP_WARN(node_->get_logger(), "%s", result.detail.c_str());
+      return;
+    }
+
+    evaluation = evaluate_confirmation(*selected, confirm_frames, logic_, goal.wanted_skus);
+    if (evaluation.verdict != ConfirmationVerdict::kIdentityPending) {
+      break;
+    }
+    ++result.identity_pending_views;
+    RCLCPP_INFO(
+      node_->get_logger(), "close view %u of '%s' left the identity pending: %s",
+      result.close_views, selected->sku.c_str(), evaluation.detail.c_str());
   }
 
-  const rclcpp::Time stopped = node_->now();
-  if (!sleep_until(stopped + dwell_ + confirmation_timeout_ + arrival_grace_)) {
-    finish_early_stop(result);
-    return;
-  }
-  const std::vector<TrayObservation> confirm_frames = snapshot_window(
-    confirmation_buffer_, logic_.confirmation_backend_name, stopped,
-    dwell_ + confirmation_timeout_);
-  if (confirm_frames.empty()) {
+  if (evaluation.verdict == ConfirmationVerdict::kNoObservation &&
+    result.identity_pending_views == 0U)
+  {
+    // A first look that never produced a verdict is reported by the early returns above.
     result.outcome = SurveyTray::Result::OUTCOME_ACQUISITION_FAILED;
-    result.detail =
-      "the confirmation viewpoint was reached but no confirm-duty observation arrived after "
-      "the arm stopped: the sensor or " + logic_.confirmation_backend_name +
-      " could not answer, so the survey did not look and nothing authorizes a grasp";
-    RCLCPP_WARN(node_->get_logger(), "%s", result.detail.c_str());
+    result.detail = evaluation.detail;
     return;
   }
-
-  const ConfirmationEvaluation evaluation =
-    evaluate_confirmation(*selected, confirm_frames, logic_);
   switch (evaluation.verdict) {
     case ConfirmationVerdict::kConfirmed:
       result.outcome = SurveyTray::Result::OUTCOME_CONFIRMED;
@@ -706,8 +799,9 @@ void TraySurveyNode::execute(
         result.confirmed_observation = *evaluation.associated_observation;
       }
       RCLCPP_INFO(
-        node_->get_logger(), "tray survey confirmed '%s': %s", selected->sku.c_str(),
-        result.detail.c_str());
+        node_->get_logger(), "tray survey confirmed '%s': %s",
+        evaluation.associated_observation ? evaluation.associated_observation->sku.c_str() :
+        selected->sku.c_str(), result.detail.c_str());
       return;
     case ConfirmationVerdict::kRefutedClassMismatch:
       result.outcome = SurveyTray::Result::OUTCOME_REFUTED;
@@ -721,8 +815,17 @@ void TraySurveyNode::execute(
       result.outcome = SurveyTray::Result::OUTCOME_REFUTED;
       result.refutation = SurveyTray::Result::REFUTATION_ABSENT;
       break;
+    case ConfirmationVerdict::kRefutedSkuNotWanted:
+      result.outcome = SurveyTray::Result::OUTCOME_REFUTED;
+      result.refutation = SurveyTray::Result::REFUTATION_SKU_NOT_WANTED;
+      break;
+    case ConfirmationVerdict::kIdentityUnresolved:
+    case ConfirmationVerdict::kIdentityPending:
+      // Still pending after the last allowed view is left to a human, like an explicit verdict.
+      result.outcome = SurveyTray::Result::OUTCOME_REFUTED;
+      result.refutation = SurveyTray::Result::REFUTATION_IDENTITY_UNRESOLVED;
+      break;
     case ConfirmationVerdict::kNoObservation:
-      // evaluate_confirmation only reports this for an empty window, handled above.
       result.outcome = SurveyTray::Result::OUTCOME_ACQUISITION_FAILED;
       result.detail = evaluation.detail;
       return;

@@ -71,3 +71,14 @@ bool restart_recovery_pending
 # One entry per retained unresolved attempt: endpoint, send generation, condition and the exact
 # goal UUID once the goal is known.
 string[] unresolved_attempts
+
+# CMB-117 (additive). Identity accounting of the sensor-driven tray path, cumulative for this run.
+# needs_human_count: distinct tray products the close view could not name and left to a human; they
+# are never picked, never placed, do not consume a skip budget and never make the campaign
+# PHASE_BLOCKED. sku_not_wanted_views: close views that named a SKU no deficit lane needed.
+# identity_pending_views: extra close views taken because the identity channel said "not yet".
+# identity_close_views: every tray close view.
+uint32 needs_human_count
+uint32 sku_not_wanted_views
+uint32 identity_pending_views
+uint32 identity_close_views

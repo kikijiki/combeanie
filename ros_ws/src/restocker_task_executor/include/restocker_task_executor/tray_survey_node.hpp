@@ -168,6 +168,10 @@ private:
   rclcpp::Publisher<geometry_msgs::msg::PointStamped>::SharedPtr target_publisher_;
   // Azimuth offsets (degrees, about the shelf's vertical) of the extra close views of one candidate.
   std::vector<double> relook_azimuths_deg_{30.0, -30.0, 60.0};
+  // A re-look guided by the identity channel moves the eye at least this far, and never further
+  // than the maximum from the first look's azimuth.
+  double relook_min_delta_deg_{20.0};
+  double relook_max_offset_deg_{100.0};
   rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr overview_image_subscription_;
   rclcpp::Subscription<restocker_interfaces::msg::PerceptionFrame>::SharedPtr
     overview_detection_subscription_;

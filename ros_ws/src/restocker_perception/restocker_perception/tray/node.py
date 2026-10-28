@@ -441,7 +441,7 @@ class LearnedTrayPerception(Node):
             reply = {
                 name: getattr(response, name)
                 for name in ("status", "sidecar_available", "has_sku", "sku", "rung", "reason",
-                             "look_index")
+                             "look_index", "has_turn", "suggested_turn_deg")
             }
         except Exception as error:  # noqa: BLE001
             self.get_logger().error(f"identity call failed: {error!r}")

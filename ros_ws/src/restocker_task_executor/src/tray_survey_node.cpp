@@ -141,6 +141,8 @@ TraySurveyNode::TraySurveyNode(const rclcpp::NodeOptions & options)
 
   logic_.identity_from_close_view = declare("identity_from_close_view", false);
   relook_azimuths_deg_ = declare("relook_azimuths_deg", relook_azimuths_deg_);
+  relook_min_delta_deg_ = declare("relook_min_delta_deg", relook_min_delta_deg_);
+  relook_max_offset_deg_ = declare("relook_max_offset_deg", relook_max_offset_deg_);
   const std::string target_topic = declare("confirm_target_topic", std::string());
   if (!target_topic.empty()) {
     target_publisher_ = node_->create_publisher<geometry_msgs::msg::PointStamped>(
@@ -646,10 +648,30 @@ void TraySurveyNode::execute(
   const std::size_t allowed_looks = logic_.identity_from_close_view ?
     std::min<std::size_t>(1U + goal.max_relooks, 1U + relook_azimuths_deg_.size()) : 1U;
   ConfirmationEvaluation evaluation;
+  // The camera's azimuth offset about the candidate for the next look (degrees), starting where
+  // the first look stood. A pending verdict may carry the identity channel's own guidance (the
+  // side it wants to see next); without it the configured sequence is used.
+  double azimuth_offset_deg = 0.0;
   for (std::size_t look = 0U; look < allowed_looks; ++look) {
     restocker_perception::ConfirmationViewpointConfig look_config = confirm_;
     if (look > 0U) {
-      const double offset = relook_azimuths_deg_[look - 1U] * M_PI / 180.0;
+      double next_deg = relook_azimuths_deg_[look - 1U];
+      if (evaluation.associated_observation) {
+        const auto & kinds = evaluation.associated_observation->identity_evidence_kinds;
+        const auto & scores = evaluation.associated_observation->identity_evidence_scores;
+        for (std::size_t index = 0U; index < kinds.size() && index < scores.size(); ++index) {
+          if (kinds[index] == "relook_azimuth_delta_deg" &&
+            std::abs(scores[index]) >= relook_min_delta_deg_)
+          {
+            next_deg = std::clamp(
+              azimuth_offset_deg + static_cast<double>(scores[index]), -relook_max_offset_deg_,
+              relook_max_offset_deg_);
+            break;
+          }
+        }
+      }
+      azimuth_offset_deg = next_deg;
+      const double offset = azimuth_offset_deg * M_PI / 180.0;
       look_config.approach_in_shelf =
         Eigen::AngleAxisd(offset, Eigen::Vector3d::UnitZ()) * confirm_.approach_in_shelf;
     }

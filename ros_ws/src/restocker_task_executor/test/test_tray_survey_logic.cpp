@@ -1095,5 +1095,122 @@ TEST(AbsenceProbe, FramedOnlyByAnUnhealthyStationIsNoEvidence)
     AbsenceProbeVerdict::kNoEvidence);
 }
 
+// -- identity verdicts from a learned duty (CMB-117) ---------------------------------------------
+
+[[nodiscard]] Observation with_identity(
+  Observation message, std::uint8_t state, const std::string & sku = "")
+{
+  message.identity_state = state;
+  message.has_sku = !sku.empty();
+  message.sku = sku;
+  return message;
+}
+
+TEST(TraySurveyIdentity, AnUnnamedCandidateMatchesARequestedSkuAndTheCloseViewDecides)
+{
+  const std::vector<Observation> candidates{
+    observation(0.0, -0.7, 0.7, Observation::PRODUCT_CLASS_CAN)};
+  const auto picked = select_candidate(
+    candidates, Observation::PRODUCT_CLASS_CAN, false, "", {}, 0.0, {}, {"GEN-001"});
+  EXPECT_TRUE(picked.has_value());
+}
+
+TEST(TraySurveyIdentity, AWantedListNeverNominatesAnIdentifiedSkuOutsideIt)
+{
+  const std::vector<Observation> candidates{
+    with_identity(
+      observation(0.0, -0.7, 0.7, Observation::PRODUCT_CLASS_CAN, 0.9F),
+      Observation::IDENTITY_IDENTIFIED, "GEN-004"),
+    with_identity(
+      observation(0.3, -0.7, 0.7, Observation::PRODUCT_CLASS_CAN, 0.8F),
+      Observation::IDENTITY_IDENTIFIED, "GEN-001")};
+  const auto picked = select_candidate(
+    candidates, Observation::PRODUCT_CLASS_CAN, false, "", {}, 0.0, {}, {"GEN-001"});
+  ASSERT_TRUE(picked.has_value());
+  EXPECT_EQ(picked->sku, "GEN-001");
+  // With no list every SKU is acceptable, as before.
+  const auto any = select_candidate(candidates, Observation::PRODUCT_CLASS_CAN, false, "");
+  ASSERT_TRUE(any.has_value());
+  EXPECT_EQ(any->sku, "GEN-004");
+}
+
+TEST(TraySurveyIdentity, AProductLeftUnnamedIsNeverNominated)
+{
+  const std::vector<Observation> candidates{
+    with_identity(
+      observation(0.0, -0.7, 0.7, Observation::PRODUCT_CLASS_CAN),
+      Observation::IDENTITY_UNKNOWN_PRODUCT)};
+  EXPECT_FALSE(
+    select_candidate(candidates, Observation::PRODUCT_CLASS_CAN, false, "").has_value());
+}
+
+TEST(TraySurveyIdentity, StockBehindAnUnnamedFrontIsNotFeedOrderBlocked)
+{
+  FeedOrder feed;
+  feed.shelf_from_planning = Eigen::Isometry3d::Identity();
+  // The shelf frame here is the planning frame: shelf +y is ahead, so the product at larger y
+  // (the unnamed one) stands in front of the other.
+  const auto selection = select_feed_front_candidate(
+    {with_identity(
+        observation(0.0, -0.6, 0.7, Observation::PRODUCT_CLASS_CAN),
+        Observation::IDENTITY_UNKNOWN_PRODUCT),
+      observation(0.0, -0.69, 0.7, Observation::PRODUCT_CLASS_CAN)},
+    Observation::PRODUCT_CLASS_CAN, false, "", {}, 0.04, feed);
+  EXPECT_FALSE(selection.selected.has_value());
+  EXPECT_EQ(selection.unresolved_blocked_candidates, 1U);
+  EXPECT_EQ(selection.feed_blocked_candidates, 0U);
+}
+
+TEST(TraySurveyIdentity, AnIdentifiedSkuNobodyWantsIsRefutedNotConfirmed)
+{
+  const TraySurveyLogicConfig config;
+  const Observation selected = observation(0.0, -0.25, 0.7, Observation::PRODUCT_CLASS_CAN);
+  const std::vector<Observation> window{
+    with_identity(
+      observation(
+        0.004, -0.25, 0.7, Observation::PRODUCT_CLASS_CAN, 0.85F, "", "wrist_rgbd_tray_confirm"),
+      Observation::IDENTITY_IDENTIFIED, "GEN-004")};
+  EXPECT_EQ(
+    evaluate_confirmation(selected, window, config, {"GEN-001"}).verdict,
+    ConfirmationVerdict::kRefutedSkuNotWanted);
+  EXPECT_EQ(
+    evaluate_confirmation(selected, window, config, {"GEN-001", "GEN-004"}).verdict,
+    ConfirmationVerdict::kConfirmed);
+  EXPECT_EQ(evaluate_confirmation(selected, window, config).verdict, ConfirmationVerdict::kConfirmed);
+}
+
+TEST(TraySurveyIdentity, AnUnknownProductIsUnresolvedAndNeverConfirmed)
+{
+  const TraySurveyLogicConfig config;
+  const Observation selected = observation(0.0, -0.25, 0.7, Observation::PRODUCT_CLASS_CAN);
+  const std::vector<Observation> window{
+    with_identity(
+      observation(
+        0.004, -0.25, 0.7, Observation::PRODUCT_CLASS_CAN, 0.85F, "", "wrist_rgbd_tray_confirm"),
+      Observation::IDENTITY_UNKNOWN_PRODUCT)};
+  EXPECT_EQ(
+    evaluate_confirmation(selected, window, config).verdict,
+    ConfirmationVerdict::kIdentityUnresolved);
+}
+
+TEST(TraySurveyIdentity, AnObservationWithNoVerdictIsPendingOnlyForADutyThatCarriesVerdicts)
+{
+  TraySurveyLogicConfig config;
+  const Observation selected = observation(0.0, -0.25, 0.7, Observation::PRODUCT_CLASS_CAN);
+  const std::vector<Observation> window{observation(
+      0.004, -0.25, 0.7, Observation::PRODUCT_CLASS_CAN, 0.85F, "", "wrist_rgbd_tray_confirm")};
+  // The legacy duty (verdict-free, always carries a SKU in practice) is judged as before.
+  EXPECT_EQ(evaluate_confirmation(selected, window, config).verdict, ConfirmationVerdict::kConfirmed);
+  config.identity_from_close_view = true;
+  EXPECT_EQ(
+    evaluate_confirmation(selected, window, config).verdict, ConfirmationVerdict::kIdentityPending);
+  // A legacy observation that names a SKU is still confirmed on a verdict-carrying duty.
+  const std::vector<Observation> named{observation(
+      0.004, -0.25, 0.7, Observation::PRODUCT_CLASS_CAN, 0.85F, "SIM-CAN-STD",
+      "wrist_rgbd_tray_confirm")};
+  EXPECT_EQ(evaluate_confirmation(selected, named, config).verdict, ConfirmationVerdict::kConfirmed);
+}
+
+
 }  // namespace
 }  // namespace restocker_task_executor

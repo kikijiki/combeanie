@@ -40,6 +40,9 @@ STATUS_IDENTIFIED = 0
 STATUS_NOT_YET = 1
 STATUS_NEEDS_HUMAN = 2
 STATUS_UNKNOWN = 3
+# Evidence entry on a pending (not yet named) observation: the camera azimuth change, degrees
+# counter-clockwise seen from above, that would show the side the ladder wants to see next.
+RELOOK_DELTA_KIND = "relook_azimuth_delta_deg"
 UNMEASURED_ROTATION_VARIANCE = (2.0 * math.pi) ** 2 / 12.0
 TRANSLATION_SIGMA_FLOOR_M = 0.003
 
@@ -154,7 +157,15 @@ def identity_from_reply(
         return fields(IDENTITY_UNKNOWN_PRODUCT, None, "unknown: identity sidecar unavailable")
     status = int(reply["status"])
     if status == STATUS_NOT_YET:
-        return fields(IDENTITY_NOT_ASSESSED, None, "not_yet: " + str(reply.get("reason", "")))
+        kinds, scores = [], []
+        if reply.get("has_turn"):
+            # Turning the product by t shows the unseen side; moving the camera round it by -t
+            # shows the same side. The survey reads this entry to aim the next look.
+            kinds.append(RELOOK_DELTA_KIND)
+            scores.append(float(-float(reply["suggested_turn_deg"])))
+        return fields(
+            IDENTITY_NOT_ASSESSED, None, "not_yet: " + str(reply.get("reason", "")), kinds, scores
+        )
     if status == STATUS_NEEDS_HUMAN:
         return fields(
             IDENTITY_UNKNOWN_PRODUCT, None, "needs_human: " + str(reply.get("reason", ""))

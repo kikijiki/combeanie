@@ -450,6 +450,9 @@ def generate_launch_description() -> LaunchDescription:
                 # A verdict-carrying duty: the survey announces its confirm target, waits for the
                 # verdict (the ladder answers in seconds) and may look again from another azimuth.
                 "identity_from_close_view": ParameterValue(identity_named, value_type=bool),
+                "confirm_standoff_m": ParameterValue(
+                    LaunchConfiguration("tray_confirm_standoff_m"), value_type=float
+                ),
                 "confirm_target_topic": PythonExpression(
                     ["'/perception/tray_confirm_target' if ", identity_named, " else ''"]
                 ),
@@ -900,6 +903,14 @@ def generate_launch_description() -> LaunchDescription:
                 "sku_map_path",
                 default_value=os.path.join(_sidecar_dir(), "sku_map.yaml"),
                 description="{registry product id: lane SKU} for identity_source:=learned",
+            ),
+            DeclareLaunchArgument(
+                "tray_confirm_standoff_m",
+                default_value="0.30",
+                description=(
+                    "Distance of the close (confirm) view from the candidate, in metres, inside "
+                    "the survey's 0.25-0.35 m band. Closer reads label text better"
+                ),
             ),
             DeclareLaunchArgument(
                 "identity_crop_dump_dir",

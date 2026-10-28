@@ -302,6 +302,18 @@ if(BUILD_TESTING)
     TIMEOUT 60
   )
   ament_add_pytest_test(
+    test_e2e_scenes
+    test/test_e2e_scenes.py
+    ENV
+      RESTOCKER_CONTROL_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/../restocker_control
+      RESTOCKER_DESCRIPTION_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/../restocker_description
+      RESTOCKER_GAZEBO_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+      RESTOCKER_MOVEIT_CONFIG_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/../restocker_moveit_config
+      RESTOCKER_TASK_EXECUTOR_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/../restocker_task_executor
+      RESTOCKER_WORLD_STATE_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/../restocker_world_state
+    TIMEOUT 120
+  )
+  ament_add_pytest_test(
     test_showcase
     test/test_showcase.py
     ENV

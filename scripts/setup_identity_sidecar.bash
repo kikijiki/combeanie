@@ -34,7 +34,8 @@ fail() { echo "identity sidecar: $*" >&2; exit 1; }
 # The pip wheels (torch) need the C++ runtime, which the flake's shell does not put on the loader
 # path: take it from the shell's compiler.
 if gxx_lib="$(g++ -print-file-name=libstdc++.so.6 2>/dev/null)" && [[ "$gxx_lib" == /* ]]; then
-  export LD_LIBRARY_PATH="$(dirname "$gxx_lib")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  gxx_dir="$(dirname "$gxx_lib")"
+  export LD_LIBRARY_PATH="$gxx_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 fi
 py="$dir/venv/bin/python"
 export HF_HOME="${HF_HOME:-$dir/hf}"

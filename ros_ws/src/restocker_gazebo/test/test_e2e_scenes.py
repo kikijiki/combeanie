@@ -114,8 +114,10 @@ def test_tray_products_do_not_overlap(inputs):
     for seed in DEV_SEEDS:
         tray = [p for p in _scene(inputs, seed)["scenario"]["products"] if not p.get("static")]
         for a, b in itertools.combinations(tray, 2):
-            distance = ((a["spawn_pose"][0] - b["spawn_pose"][0]) ** 2
-                        + (a["spawn_pose"][1] - b["spawn_pose"][1]) ** 2) ** 0.5
+            distance = (
+                (a["spawn_pose"][0] - b["spawn_pose"][0]) ** 2
+                + (a["spawn_pose"][1] - b["spawn_pose"][1]) ** 2
+            ) ** 0.5
             assert distance > 0.06, (seed, a["model_name"], b["model_name"])
 
 
@@ -124,7 +126,11 @@ def test_injected_products_are_the_last_of_a_lane_and_of_the_same_shape(inputs):
         scene = _scene(inputs, seed)
         by_name = {p["model_name"]: p for p in scene["scenario"]["products"]}
         for item in scene["truth"]["injected_misplacements"]:
-            lane = [p for p in scene["scenario"]["products"] if p["model_name"].startswith(item["lane"])]
+            lane = [
+                p
+                for p in scene["scenario"]["products"]
+                if p["model_name"].startswith(item["lane"])
+            ]
             assert lane[-1]["sku"] == item["planted_sku"] != item["expected_sku"]
             assert lane[0]["sku"] == item["expected_sku"] or len(lane) == 1
             assert lane[-1]["model_name"] in by_name

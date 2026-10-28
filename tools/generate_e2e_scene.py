@@ -7,9 +7,9 @@
 
 Usage::
 
-    tools/generate_e2e_scene.py --seed 948 --out DIR            # DIR/scene_948.{products,lanes,truth}
-    tools/generate_e2e_scene.py --counts --seeds 948 950 ...    # only the sample counts
-    tools/generate_e2e_scene.py --counts --pool all --seeds ... # count a held-out-style draw
+    tools/generate_e2e_scene.py --seed 948 --out DIR         # DIR/scene_948.{products,lanes,truth}
+    tools/generate_e2e_scene.py --counts --seeds 948 950 ... # only the sample counts
+    tools/generate_e2e_scene.py --counts --pool all --seeds ... # a held-out-style draw
 """
 
 from __future__ import annotations

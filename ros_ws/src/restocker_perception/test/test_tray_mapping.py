@@ -7,7 +7,6 @@
 import math
 
 import pytest
-
 from restocker_perception.proposals.geometry import Proposal, ProposalConfig
 from restocker_perception.tray import mapping
 from restocker_perception.tray.handles import HandleAssigner, ManifestObject
@@ -20,15 +19,30 @@ SKU_MAP = {
 
 def _proposal(kind="disc", cls="can", radius=0.033, height=0.122, centre=(0.0, -0.8)):
     return Proposal(
-        proposal_id=1, surface="tray", kind=kind, centre_world=centre, top_z_m=0.692,
-        height_m=height, radius_m=radius, area_m2=0.003, n_pixels=500, bbox=(0, 0, 40, 40),
+        proposal_id=1,
+        surface="tray",
+        kind=kind,
+        centre_world=centre,
+        top_z_m=0.692,
+        height_m=height,
+        radius_m=radius,
+        area_m2=0.003,
+        n_pixels=500,
+        bbox=(0, 0, 40, 40),
         catalogue_class=cls if kind == "disc" else None,
     )
 
 
 def _reply(status=0, sku="2000000000015", has_sku=True, available=True, reason="text"):
-    return {"status": status, "sidecar_available": available, "has_sku": has_sku, "sku": sku,
-            "rung": "text", "reason": reason, "look_index": 0}
+    return {
+        "status": status,
+        "sidecar_available": available,
+        "has_sku": has_sku,
+        "sku": sku,
+        "rung": "text",
+        "reason": reason,
+        "look_index": 0,
+    }
 
 
 def test_identified_cylinder_maps_to_the_lane_sku():
@@ -43,7 +57,9 @@ def test_identified_cylinder_maps_to_the_lane_sku():
     [(1, 0, "not_yet"), (2, 2, "needs_human"), (3, 2, "unknown")],
 )
 def test_other_verdicts_never_carry_a_sku(status, state, word):
-    fields = mapping.identity_from_reply(_proposal(), _reply(status, has_sku=False, sku=""), SKU_MAP)
+    fields = mapping.identity_from_reply(
+        _proposal(), _reply(status, has_sku=False, sku=""), SKU_MAP
+    )
     assert fields["identity_state"] == state
     assert not fields["has_sku"] and fields["sku"] == ""
     assert fields["identity_reason"].startswith(word)
@@ -52,20 +68,22 @@ def test_other_verdicts_never_carry_a_sku(status, state, word):
 def test_a_missing_sidecar_is_unknown_not_identified():
     for reply in (None, _reply(available=False)):
         fields = mapping.identity_from_reply(_proposal(), reply, SKU_MAP)
-        assert fields["identity_state"] == mapping.IDENTITY_UNKNOWN_PRODUCT and not fields["has_sku"]
+        assert (
+            fields["identity_state"] == mapping.IDENTITY_UNKNOWN_PRODUCT and not fields["has_sku"]
+        )
 
 
 def test_a_shape_that_contradicts_the_registered_product_is_unknown():
     box_named = mapping.identity_from_reply(_proposal(), _reply(sku="2000000000176"), SKU_MAP)
     assert box_named["identity_state"] == mapping.IDENTITY_UNKNOWN_PRODUCT
     assert "geometry_contradicts" in box_named["identity_reason"]
-    can_named = mapping.identity_from_reply(
-        _proposal(kind="rect", cls=None), _reply(), SKU_MAP
-    )
+    can_named = mapping.identity_from_reply(_proposal(kind="rect", cls=None), _reply(), SKU_MAP)
     assert can_named["identity_state"] == mapping.IDENTITY_UNKNOWN_PRODUCT
     big = mapping.identity_from_reply(_proposal(radius=0.045, height=0.29), _reply(), SKU_MAP)
     assert big["identity_state"] == mapping.IDENTITY_UNKNOWN_PRODUCT
-    fits = mapping.identity_from_reply(_proposal(kind="rect", cls=None), _reply(sku="2000000000176"), SKU_MAP)
+    fits = mapping.identity_from_reply(
+        _proposal(kind="rect", cls=None), _reply(sku="2000000000176"), SKU_MAP
+    )
     assert fits["sku"] == "GEN-017"
 
 
@@ -76,10 +94,17 @@ def test_an_unmapped_product_is_not_named():
 
 def test_class_and_pose_follow_the_geometry():
     assert mapping.product_class_of(_proposal()) == mapping.PRODUCT_CLASS_CAN
-    assert mapping.product_class_of(_proposal(cls="large_bottle")) == mapping.PRODUCT_CLASS_LARGE_BOTTLE
-    assert mapping.product_class_of(_proposal(cls="contour_bottle")) == mapping.PRODUCT_CLASS_UNKNOWN
+    assert (
+        mapping.product_class_of(_proposal(cls="large_bottle"))
+        == mapping.PRODUCT_CLASS_LARGE_BOTTLE
+    )
+    assert (
+        mapping.product_class_of(_proposal(cls="contour_bottle")) == mapping.PRODUCT_CLASS_UNKNOWN
+    )
     assert mapping.product_class_of(_proposal(kind="rect", cls=None)) == mapping.PRODUCT_CLASS_BOX
-    assert mapping.product_class_of(_proposal(kind="blob", cls=None)) == mapping.PRODUCT_CLASS_UNKNOWN
+    assert (
+        mapping.product_class_of(_proposal(kind="blob", cls=None)) == mapping.PRODUCT_CLASS_UNKNOWN
+    )
     x, y, z = mapping.pose_of(_proposal())
     assert (x, y) == (0.0, -0.8) and z == pytest.approx(0.692 - 0.061)
 
@@ -96,7 +121,7 @@ def test_handles_are_pose_gated_and_follow_the_object():
     assigner = HandleAssigner(_manifest())
     out = assigner.assign([(0.005, -0.801), (0.131, -0.80)])
     assert [o.source_object_id for o in out] == ["sim:a", "sim:c"]
-    # The reference followed the object to (0.005, -0.801): a small step still binds, a jump does not.
+    # The reference followed the object to (0.005, -0.801): a small step binds, a jump does not.
     assert assigner.assign([(0.02, -0.80)])[0].source_object_id == "sim:a"
     assert assigner.assign([(0.07, -0.80)]) == [None]
     assert assigner.refusals["outside"] == 1

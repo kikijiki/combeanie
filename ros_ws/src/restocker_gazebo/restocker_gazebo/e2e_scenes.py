@@ -58,7 +58,7 @@ NON_CYLINDER_RADIUS_M = {"contour_bottle": 0.045}
 # Contoured bottles are perception-only (Card 110): the executor world has no collision geometry
 # for them and the ground-truth adapter and the planning scene projector refuse the class, so a
 # scene that stands one cannot be launched. The non-manipulable products of a launched scene are
-# therefore boxes. The pool still reports them (role "contour") so the counts say what was left out.
+# therefore boxes. The pool still reports them (role "contour") so counts say what was left out.
 CONTOUR_BOTTLES_IN_EXECUTOR_WORLD = False
 
 
@@ -183,7 +183,11 @@ def _tray_columns(
     capacity = {s: row_count(_entry(rows[s])["radius_m"]) for s in skus}
     counts = {}
     for sku in skus:
-        want = deficit.get(sku, 0) + _between(stream, 0, 2) if sku in deficit else _between(stream, 2, 4)
+        want = (
+            deficit.get(sku, 0) + _between(stream, 0, 2)
+            if sku in deficit
+            else _between(stream, 2, 4)
+        )
         counts[sku] = max(1, min(capacity[sku], want))
     low, high = MANIPULABLE_TOTAL_RANGE
     goal = _between(stream, low, high)
@@ -216,7 +220,9 @@ def _tray_columns(
     return _spin(stream, columns)
 
 
-def _non_manipulable_column(columns: list[list[str]], rows: dict[str, dict[str, Any]]) -> int | None:
+def _non_manipulable_column(
+    columns: list[list[str]], rows: dict[str, dict[str, Any]]
+) -> int | None:
     """The index of the column holding the products the arm cannot handle, if any."""
     for index, column in enumerate(columns):
         if column and all(rows[sku]["shape"] not in BASE_GEOMETRY for sku in column):
@@ -237,7 +243,11 @@ def _tray_x(radii: list[float]) -> list[float]:
 def _product(
     name: str, template: dict[str, Any], pose: list[float], *, static: bool
 ) -> dict[str, Any]:
-    product = {key: template[key] for key in template if key not in ("model_name", "source_object_id", "spawn_pose", "static")}
+    product = {
+        key: template[key]
+        for key in template
+        if key not in ("model_name", "source_object_id", "spawn_pose", "static")
+    }
     product = {
         "model_name": name,
         "source_object_id": f"sim:{name}",
@@ -388,6 +398,7 @@ def generate_scene(
 
 def sample_counts(scenes: list[dict[str, Any]]) -> dict[str, Any]:
     """The totals the acceptance file's required_sample rows name, over generated scenes."""
+
     def total(key: str) -> int:
         return sum(scene["truth"][key] for scene in scenes)
 
@@ -415,7 +426,8 @@ def sample_counts(scenes: list[dict[str, Any]]) -> dict[str, Any]:
                 Counter(
                     sku_shape
                     for sku_shape in (
-                        _shape_of(s, sku) for sku in s["truth"]["tray_counts"]
+                        _shape_of(s, sku)
+                        for sku in s["truth"]["tray_counts"]
                         if s["truth"]["roles"].get(sku) == "manipulable"
                     )
                 ).values()

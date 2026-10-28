@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: MIT
 
-"""Splits version 8 (CMB-117): the end-to-end cutover round's seeds, pre-declared and append-only."""
+"""Splits version 8 (CMB-117): the end-to-end cutover round's pre-declared, append-only seeds."""
 # The seed lists below are those of the round's committed acceptance file
 # (e2e_seeds_v8.json, sha256 499857445d765a68e5538d7997961de8aadc350e988f0825dc02eaa995912fa4). A
 # mismatch voids the round, so this test is the guard: the v8 file must reproduce them exactly.
@@ -22,8 +22,30 @@ DECLARED = {
     "train": [948, 953, 954, 963, 964, 967, 976, 979, 981, 982, 986, 987],
     "validation": [950, 951, 952, 957, 959, 973, 977, 978],
     "held_out": [
-        947, 949, 955, 956, 958, 960, 961, 962, 965, 966, 968, 969, 970, 971, 972, 974,
-        975, 980, 983, 984, 985, 988, 989, 990,
+        947,
+        949,
+        955,
+        956,
+        958,
+        960,
+        961,
+        962,
+        965,
+        966,
+        968,
+        969,
+        970,
+        971,
+        972,
+        974,
+        975,
+        980,
+        983,
+        984,
+        985,
+        988,
+        989,
+        990,
     ],
 }
 
@@ -50,7 +72,9 @@ def test_version_eight_reproduces_and_keeps_every_assignment(v7, v8):
         for name in sp.SPLIT_NAMES:
             assert set(v7[kind][name]) <= set(v8[kind][name])
     assert v8["products"] == v7["products"]
-    assert v8["identity_round"]["registered_products"] == v7["identity_round"]["registered_products"]
+    assert (
+        v8["identity_round"]["registered_products"] == v7["identity_round"]["registered_products"]
+    )
 
 
 def test_the_added_seeds_are_the_declared_ones(v8):

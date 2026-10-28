@@ -30,9 +30,9 @@ import sys
 import time
 from typing import Any
 
+from geometry_msgs.msg import PointStamped
 import numpy as np
 import rclpy
-from geometry_msgs.msg import PointStamped
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 from restocker_interfaces.msg import ObjectObservation
@@ -131,9 +131,7 @@ class LearnedTrayPerception(Node):
         self._assigner = HandleAssigner(
             manifest, float(get("association_radius_m")), float(get("ambiguity_margin_m"))
         )
-        self._sku_map = (
-            mapping.load_sku_map(get("sku_map_path")) if get("sku_map_path") else {}
-        )
+        self._sku_map = mapping.load_sku_map(get("sku_map_path")) if get("sku_map_path") else {}
         if self._source == "learned" and not self._sku_map:
             raise ValueError("sku_map_path is required for identity_source learned")
         self._config = ProposalConfig()
@@ -176,9 +174,7 @@ class LearnedTrayPerception(Node):
             self._colour.pop(next(iter(self._colour)))
 
     def _on_target(self, message: PointStamped) -> None:
-        self._target = _Target(
-            message.point.x, message.point.y, time.monotonic(), state="waiting"
-        )
+        self._target = _Target(message.point.x, message.point.y, time.monotonic(), state="waiting")
         self.get_logger().info(
             f"confirm target announced at ({message.point.x:.3f}, {message.point.y:.3f})"
         )
@@ -216,8 +212,12 @@ class LearnedTrayPerception(Node):
         t, q = transform.transform.translation, transform.transform.rotation
         k = self._info.k
         return CameraModel(
-            fx=k[0], fy=k[4], cx=k[2], cy=k[5],
-            width=int(message.width), height=int(message.height),
+            fx=k[0],
+            fy=k[4],
+            cx=k[2],
+            cy=k[5],
+            width=int(message.width),
+            height=int(message.height),
             pose_world=(t.x, t.y, t.z, q.x, q.y, q.z, q.w),
         )
 
@@ -231,8 +231,10 @@ class LearnedTrayPerception(Node):
             return False
         _, earlier = past[-1]
         move = float(np.linalg.norm(pose[:3] - earlier[:3]))
-        dot = abs(float(np.dot(pose[3:7], earlier[3:7])) / (
-            np.linalg.norm(pose[3:7]) * np.linalg.norm(earlier[3:7])))
+        dot = abs(
+            float(np.dot(pose[3:7], earlier[3:7]))
+            / (np.linalg.norm(pose[3:7]) * np.linalg.norm(earlier[3:7]))
+        )
         angle = math.degrees(2.0 * math.acos(min(1.0, dot)))
         return move <= float(self.get_parameter("settle_translation_m").value) and angle <= float(
             self.get_parameter("settle_rotation_deg").value
@@ -277,7 +279,8 @@ class LearnedTrayPerception(Node):
                 entry[1].source_object_id == target.handle
                 or math.hypot(
                     entry[0].centre_world[0] - target.x, entry[0].centre_world[1] - target.y
-                ) <= radius
+                )
+                <= radius
             ):
                 # Nothing is published for the object being identified until its verdict is.
                 continue
@@ -308,7 +311,9 @@ class LearnedTrayPerception(Node):
         if target is None or target.state == "done":
             return
         radius = float(self.get_parameter("target_radius_m").value)
-        if time.monotonic() - target.received > float(self.get_parameter("target_max_age_s").value):
+        if time.monotonic() - target.received > float(
+            self.get_parameter("target_max_age_s").value
+        ):
             target.state = "done"
             return
         if target.state == "waiting":
@@ -318,15 +323,24 @@ class LearnedTrayPerception(Node):
                 )
                 return
             near = [
-                e for e in close
+                e
+                for e in close
                 if math.hypot(e[0].centre_world[0] - target.x, e[0].centre_world[1] - target.y)
                 <= radius
             ]
             if not near:
+                nearest = min(
+                    (
+                        math.hypot(
+                            e[0].centre_world[0] - target.x, e[0].centre_world[1] - target.y
+                        )
+                        for e in close
+                    ),
+                    default=float("nan"),
+                )
                 self.get_logger().info(
                     f"target waits: no close proposal within {radius} m of the target "
-                    f"({len(close)} close, nearest "
-                    f"{min((math.hypot(e[0].centre_world[0] - target.x, e[0].centre_world[1] - target.y) for e in close), default=float('nan')):.3f} m)",
+                    f"({len(close)} close, nearest {nearest:.3f} m)",
                     throttle_duration_sec=5.0,
                 )
                 return
@@ -351,7 +365,9 @@ class LearnedTrayPerception(Node):
                 return
             request = self._request(colour, camera, proposal, handle, distance, cached)
             if request is None:
-                self.get_logger().warning("crop too small for the ladder; waiting for a closer view")
+                self.get_logger().warning(
+                    "crop too small for the ladder; waiting for a closer view"
+                )
                 return
             target.future = self._client.call_async(request)
             target.sent = time.monotonic()
@@ -374,7 +390,10 @@ class LearnedTrayPerception(Node):
                 if entry is None:
                     return
                 self._publish(
-                    self._confirm_pub, depth_message, entry, overview=False,
+                    self._confirm_pub,
+                    depth_message,
+                    entry,
+                    overview=False,
                     override=target.result_fields,
                 )
                 target.published += 1
@@ -407,18 +426,17 @@ class LearnedTrayPerception(Node):
 
             Path(dump_dir).mkdir(parents=True, exist_ok=True)
             name = handle.source_object_id.replace(":", "_")
-            cv2.imwrite(
-                str(Path(dump_dir) / f"{name}_{int(time.time())}.png"), crop[..., ::-1]
-            )
+            cv2.imwrite(str(Path(dump_dir) / f"{name}_{int(time.time())}.png"), crop[..., ::-1])
         image = Image()
         image.height, image.width = int(crop.shape[0]), int(crop.shape[1])
         image.encoding, image.step = "rgb8", int(crop.shape[1] * 3)
         image.data = crop.tobytes()
         request = IdentifyObject.Request()
         request.object_key = handle.source_object_id
-        moved = cached is not None and math.hypot(
-            cached.position[0] - x, cached.position[1] - y
-        ) > 0.04
+        moved = (
+            cached is not None
+            and math.hypot(cached.position[0] - x, cached.position[1] - y) > 0.04
+        )
         request.reset = bool(moved)
         request.crops = [image]
         request.half_width_px = [float(half_width)]
@@ -435,8 +453,17 @@ class LearnedTrayPerception(Node):
             response = target.future.result()
             reply = {
                 name: getattr(response, name)
-                for name in ("status", "sidecar_available", "has_sku", "sku", "rung", "reason",
-                             "look_index", "has_turn", "suggested_turn_deg")
+                for name in (
+                    "status",
+                    "sidecar_available",
+                    "has_sku",
+                    "sku",
+                    "rung",
+                    "reason",
+                    "look_index",
+                    "has_turn",
+                    "suggested_turn_deg",
+                )
             }
         except Exception as error:  # noqa: BLE001
             self.get_logger().error(f"identity call failed: {error!r}")
@@ -467,8 +494,10 @@ class LearnedTrayPerception(Node):
         base = mapping.pose_fields(proposal)
         observation.product_class = base["product_class"]
         observation.orientation = base["orientation"]
-        observation.pose.pose.position.x, observation.pose.pose.position.y, (
-            observation.pose.pose.position.z
+        (
+            observation.pose.pose.position.x,
+            observation.pose.pose.position.y,
+            (observation.pose.pose.position.z),
         ) = base["position"]
         observation.pose.pose.orientation.w = 1.0
         observation.pose.covariance = base["covariance"]
@@ -505,7 +534,8 @@ class LearnedTrayPerception(Node):
         s = self._stats
         latency = (
             f"{sum(s.identify_latency_s) / len(s.identify_latency_s):.1f}s mean"
-            if s.identify_latency_s else "-"
+            if s.identify_latency_s
+            else "-"
         )
         self.get_logger().info(
             f"frames={s.frames} with_proposals={s.frames_with_proposals} "

@@ -13,7 +13,8 @@ dir="${RESTOCKER_SIDECAR_DIR:-$HOME/.local/share/restocker/identity-sidecar}"
 threads="${RESTOCKER_SIDECAR_THREADS:-3}"
 "$repo_root/scripts/setup_identity_sidecar.bash" --check >&2
 if gxx_lib="$(g++ -print-file-name=libstdc++.so.6 2>/dev/null)" && [[ "$gxx_lib" == /* ]]; then
-  export LD_LIBRARY_PATH="$(dirname "$gxx_lib")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  gxx_dir="$(dirname "$gxx_lib")"
+  export LD_LIBRARY_PATH="$gxx_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 fi
 export HF_HOME="${HF_HOME:-$dir/hf}" HF_HUB_OFFLINE=1 HF_HUB_DISABLE_IMPLICIT_TOKEN=1
 export OMP_NUM_THREADS="$threads" MKL_NUM_THREADS="$threads" OPENBLAS_NUM_THREADS="$threads"

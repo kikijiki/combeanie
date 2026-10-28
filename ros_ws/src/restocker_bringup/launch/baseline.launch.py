@@ -917,7 +917,10 @@ def generate_launch_description() -> LaunchDescription:
             DeclareLaunchArgument(
                 "identity_backend",
                 default_value="siglip2",
-                description="`siglip2` the real sidecar; `scripted` wiring tests only (not an identity channel)",
+                description=(
+                    "`siglip2` the real sidecar; `scripted` wiring tests only "
+                    "(not an identity channel)"
+                ),
             ),
             DeclareLaunchArgument(
                 "scripted_left_to_human",

@@ -47,7 +47,7 @@ GT_BACKEND = "gazebo_ground_truth"
 
 
 def _sku_map_file() -> str:
-    """{GTIN: lane SKU} for the generated catalogue's cylinders, written where the launch reads it."""
+    """{GTIN: lane SKU} for the generated catalogue's cylinders, in a file the launch reads."""
     from ament_index_python.packages import get_package_share_directory  # noqa: PLC0415
 
     labels = yaml.safe_load(
@@ -160,7 +160,9 @@ class TestLearnedShowcaseRuntime(unittest.TestCase):
         while time.monotonic() < deadline:
             rclpy.spin_once(self.node, timeout_sec=0.1)
             done = [
-                s for s in self.statuses if s.phase == AutonomousRestockCampaignStatus.PHASE_COMPLETE
+                s
+                for s in self.statuses
+                if s.phase == AutonomousRestockCampaignStatus.PHASE_COMPLETE
             ]
             if done:
                 return done[-1]

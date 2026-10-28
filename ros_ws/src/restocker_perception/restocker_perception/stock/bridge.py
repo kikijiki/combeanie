@@ -10,8 +10,8 @@
 # counts or SKUs. The one contradiction it acts on is the one the policy-level estimate can raise
 # by itself: the estimator named products in the lane that are not the lane's SKU
 # (``composition == MISPLACED``), which needs an identity channel on the lane faces. A lane is
-# invalidated at most ``max_per_lane`` times per run, so a contradiction that survives its re-survey
-# cannot loop the campaign.
+# invalidated at most ``max_per_lane`` times per run, so a contradiction that survives its
+# re-survey cannot loop the campaign.
 
 from __future__ import annotations
 

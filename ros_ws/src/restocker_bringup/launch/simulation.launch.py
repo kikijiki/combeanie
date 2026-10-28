@@ -242,7 +242,9 @@ def generate_launch_description() -> LaunchDescription:
         name="inventory",
         output="screen",
         parameters=[{"use_sim_time": True}],
-        condition=IfCondition(OrSubstitution(LaunchConfiguration("inventory"), identity_is_learned)),
+        condition=IfCondition(
+            OrSubstitution(LaunchConfiguration("inventory"), identity_is_learned)
+        ),
     )
     # Lane stock may only invalidate lane evidence (never the ledger); see restocker_perception.
     stock_bridge_node = Node(

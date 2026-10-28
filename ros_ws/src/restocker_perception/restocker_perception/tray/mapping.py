@@ -108,16 +108,16 @@ def pose_fields(proposal: Proposal, sample_count: int = 200) -> dict[str, Any]:
     cylinder = proposal.kind == "disc" and proposal.catalogue_class in _CLASS_CODES
     return {
         "product_class": product_class_of(proposal),
-        "orientation": ORIENTATION_UPRIGHT if proposal.kind in ("disc", "rect") else ORIENTATION_UNKNOWN,
+        "orientation": ORIENTATION_UPRIGHT
+        if proposal.kind in ("disc", "rect")
+        else ORIENTATION_UNKNOWN,
         "position": (x, y, z),
         "covariance": covariance,
         "confidence": 0.9 if cylinder else 0.6,
     }
 
 
-def _shape_contradicts(
-    proposal: Proposal, info: SkuInfo, config: ProposalConfig
-) -> str | None:
+def _shape_contradicts(proposal: Proposal, info: SkuInfo, config: ProposalConfig) -> str | None:
     if proposal.kind == "disc":
         if info.shape != "cylinder":
             return f"a round top over a registered {info.shape}"
@@ -242,6 +242,6 @@ def crop_geometry(
 
 def azimuth_deg(camera_xy: tuple[float, float], object_xy: tuple[float, float]) -> float:
     """The camera's direction seen from the object, degrees in [0, 360), world frame."""
-    return math.degrees(
-        math.atan2(camera_xy[1] - object_xy[1], camera_xy[0] - object_xy[0])
-    ) % 360.0
+    return (
+        math.degrees(math.atan2(camera_xy[1] - object_xy[1], camera_xy[0] - object_xy[0])) % 360.0
+    )

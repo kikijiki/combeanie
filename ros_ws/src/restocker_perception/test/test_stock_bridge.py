@@ -8,7 +8,6 @@ import pytest
 
 rclpy = pytest.importorskip("rclpy")
 from restocker_interfaces.msg import LaneStock  # noqa: E402
-
 from restocker_perception.stock import bridge  # noqa: E402
 
 
@@ -23,16 +22,22 @@ def _stock(**fields):
 
 def test_only_a_named_misplacement_contradicts_the_ledger():
     assert bridge.contradicts_ledger(
-        _stock(misplaced=True, composition=LaneStock.COMPOSITION_MISPLACED, misplaced_named_count=1)
+        _stock(
+            misplaced=True, composition=LaneStock.COMPOSITION_MISPLACED, misplaced_named_count=1
+        )
     )
     assert not bridge.contradicts_ledger(_stock(composition=LaneStock.COMPOSITION_CONFORMING))
     assert not bridge.contradicts_ledger(_stock(composition=LaneStock.COMPOSITION_UNKNOWN))
     assert not bridge.contradicts_ledger(
-        _stock(misplaced=True, composition=LaneStock.COMPOSITION_MISPLACED, misplaced_named_count=0)
+        _stock(
+            misplaced=True, composition=LaneStock.COMPOSITION_MISPLACED, misplaced_named_count=0
+        )
     )
     assert not bridge.contradicts_ledger(
         _stock(
-            state=LaneStock.STATE_CANNOT_TELL, misplaced=True,
-            composition=LaneStock.COMPOSITION_MISPLACED, misplaced_named_count=1,
+            state=LaneStock.STATE_CANNOT_TELL,
+            misplaced=True,
+            composition=LaneStock.COMPOSITION_MISPLACED,
+            misplaced_named_count=1,
         )
     )

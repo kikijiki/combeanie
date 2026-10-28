@@ -1,0 +1,12 @@
+#!/usr/bin/env python3
+# Copyright 2026 Matteo Bernacchia <dev@kikijiki.com>
+# SPDX-License-Identifier: MIT
+
+"""Entry point for the scripted /identify_object (wiring tests only, CMB-117)."""
+
+import sys
+
+from restocker_perception.identity.scripted_service import main
+
+if __name__ == "__main__":
+    sys.exit(main())

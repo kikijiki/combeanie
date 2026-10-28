@@ -143,6 +143,8 @@ def generate_launch_description() -> LaunchDescription:
             "identity_source": identity_source,
             "sku_map_path": LaunchConfiguration("sku_map_path"),
             "identity_crop_dump_dir": LaunchConfiguration("identity_crop_dump_dir"),
+            "identity_backend": LaunchConfiguration("identity_backend"),
+            "scripted_left_to_human": LaunchConfiguration("scripted_left_to_human"),
         }.items(),
     )
     moveit = IncludeLaunchDescription(
@@ -911,6 +913,16 @@ def generate_launch_description() -> LaunchDescription:
                     "Distance of the close (confirm) view from the candidate, in metres, inside "
                     "the survey's 0.25-0.35 m band. Closer reads label text better"
                 ),
+            ),
+            DeclareLaunchArgument(
+                "identity_backend",
+                default_value="siglip2",
+                description="`siglip2` the real sidecar; `scripted` wiring tests only (not an identity channel)",
+            ),
+            DeclareLaunchArgument(
+                "scripted_left_to_human",
+                default_value="",
+                description="scripted backend: one object handle it leaves to a human",
             ),
             DeclareLaunchArgument(
                 "identity_crop_dump_dir",

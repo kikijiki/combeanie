@@ -109,7 +109,14 @@ def generate_launch_description() -> LaunchDescription:
         ),
         identity_is_named,
     )
-    learned_sidecar_active = AndSubstitution(learned_tray_active, identity_is_learned)
+    identity_backend = LaunchConfiguration("identity_backend")
+    learned_active = AndSubstitution(learned_tray_active, identity_is_learned)
+    learned_sidecar_active = AndSubstitution(
+        learned_active, PythonExpression(["'", identity_backend, "' == 'siglip2'"])
+    )
+    scripted_identify_active = AndSubstitution(
+        learned_active, PythonExpression(["'", identity_backend, "' == 'scripted'"])
+    )
     tray_perception_active = OrSubstitution(tray_overview_perception, tray_confirm_perception)
     tray_perception_config = PathJoinSubstitution(
         [FindPackageShare("restocker_perception"), "config", "wrist_tray_perception.yaml"]
@@ -333,6 +340,25 @@ def generate_launch_description() -> LaunchDescription:
         output="screen",
         condition=IfCondition(learned_sidecar_active),
         on_exit=Shutdown(reason="the identity sidecar exited"),
+    )
+    # Wiring tests only: /identify_object answered from the manifest (not an identity channel), so
+    # the default suite can run the learned composition without torch.
+    scripted_identify = Node(
+        package="restocker_perception",
+        executable="scripted_identify_node",
+        name="identify_object",
+        output="screen",
+        parameters=[
+            {
+                "use_sim_time": True,
+                "object_manifest_path": scenario_config,
+                "sku_map_path": LaunchConfiguration("sku_map_path"),
+                "left_to_human": ParameterValue(
+                    LaunchConfiguration("scripted_left_to_human"), value_type=str
+                ),
+            }
+        ],
+        condition=IfCondition(scripted_identify_active),
     )
     # Evaluation only: the sole subscriber to the ground-truth topic. Do not enable overhead
     # perception and a tray duty together: both publish object observations and would start two
@@ -572,6 +598,19 @@ def generate_launch_description() -> LaunchDescription:
                 description="{registry product id: lane SKU} for identity_source:=learned",
             ),
             DeclareLaunchArgument(
+                "identity_backend",
+                default_value="siglip2",
+                description=(
+                    "`siglip2` the real sidecar; `scripted` an identify_object answered from the "
+                    "scenario manifest, for wiring tests only (it is not an identity channel)"
+                ),
+            ),
+            DeclareLaunchArgument(
+                "scripted_left_to_human",
+                default_value="",
+                description="scripted backend: one object handle it leaves to a human",
+            ),
+            DeclareLaunchArgument(
                 "identity_crop_dump_dir",
                 default_value="",
                 description="Diagnostic: write each crop sent to the identity ladder here",
@@ -584,6 +623,7 @@ def generate_launch_description() -> LaunchDescription:
             tray_confirm_perception_node,
             learned_tray_perception_node,
             identity_sidecar,
+            scripted_identify,
             pose_error_evaluator,
             tray_pose_error_evaluator,
             lane_observation_node,

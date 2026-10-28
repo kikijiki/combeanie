@@ -129,6 +129,15 @@ if(BUILD_TESTING)
       GZ_PARTITION=restocker_mixed_boxes
       RESTOCKER_MIXED_SCENE=boxes
   )
+  # CMB-117: the showcase on identity_source:=learned with the scripted identity backend (no torch):
+  # the tray duty, the survey's announce / re-look protocol and the wanted-SKU selection, end to end.
+  add_launch_test(
+    test/test_learned_showcase_runtime.py
+    TARGET test_learned_showcase_runtime
+    TIMEOUT 4500
+    ENV
+      GZ_PARTITION=restocker_learned_showcase
+  )
   # Card 010 SC-001/SC-002: sensor-driven acceptance from an unordered mixed tray into three
   # depleted lanes, with the ground-truth subscription-graph and producer-authentication
   # assertions. Cold start on the wrist lane topic, no external transfer goal.
@@ -339,6 +348,7 @@ if(BUILD_TESTING)
     test_showcase_restock_runtime
     test_mixed_shape_contour_runtime
     test_mixed_shape_boxes_runtime
+    test_learned_showcase_runtime
     test_sensor_driven_acceptance_runtime
     test_dense_sensor_driven_runtime
     test_restock_obstructed_lane_runtime
@@ -370,6 +380,7 @@ if(BUILD_TESTING)
     test_showcase_restock_runtime
     test_mixed_shape_contour_runtime
     test_mixed_shape_boxes_runtime
+    test_learned_showcase_runtime
     test_sensor_driven_acceptance_runtime
     test_dense_sensor_driven_runtime
     test_restock_obstructed_lane_runtime

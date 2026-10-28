@@ -471,9 +471,11 @@ ladder_benchmark report --registry R --state S.pkl --budget 3 --out report.json 
 `restocker_perception.stock` states, per lane, what is in it and how many: a count, a composition
 against the lane policy, free depth, coverage, and an explicit cannot-tell. It is new beside the
 lane survey and changes nothing in it: `LaneObservation` and every existing consumer are untouched,
-and nothing consumes the new `restocker_interfaces/msg/LaneStock` yet (`ShelfLane.contents` stays
+and, apart from the stock bridge `identity_source:=learned` starts, nothing consumes the new `restocker_interfaces/msg/LaneStock` yet (`ShelfLane.contents` stays
 the ledger; a count here is an estimate). The core is pure Python (numpy for the depth profile) and
-imports no ROS; only `stock/node.py` does.
+imports no ROS; only `stock/node.py` does. `stock/bridge.py` (the stock bridge) may call
+`InvalidateLaneEvidence` when the estimate names a product that is not the lane's SKU, once per lane
+per run; it never writes `ShelfLane.contents`.
 
 ```text
 wrist survey frame (depth, RGB, lane <- optical at the frame's stamp)
@@ -724,3 +726,30 @@ The registry tests alone need no build: `python3 -m pytest ros_ws/src/restocker_
 
 Observation admission policy lives in `restocker_world_state`. Simulator protobufs, model weights and
 image encodings do not belong in this package.
+
+## Learned tray duty (CMB-117)
+
+`identity_source` (a launch argument of `baseline.launch.py` and `simulation.launch.py`) chooses who
+labels the tray products:
+
+| value | tray duties | what names a product |
+|---|---|---|
+| `class` (default for now) | the C++ `perception_node` twice, colour-gated | the product class signature (one SKU per class) |
+| `learned` | `learned_tray_perception` (`restocker_perception/tray`), depth proposals | the identity ladder, in a sidecar process |
+| `ground_truth` | the same node | the simulator's SKU of the nearest object (to isolate the ladder's cost) |
+
+The node publishes both duties' topics under their backend names. The tray survey announces the
+candidate it is about to confirm on `/perception/tray_confirm_target`; at the first settled close
+frame the node cuts that proposal's crop, asks `/identify_object` (key: the instance handle) and
+publishes the mapped verdict (`tray/mapping.py`): IDENTIFIED sets the SKU, UNKNOWN and NEEDS_HUMAN set
+`IDENTITY_UNKNOWN_PRODUCT` with no SKU, NOT_YET publishes pose only and the survey looks again (from
+the azimuth the ladder's guidance asks for, up to its budget). Nothing is published for the object being
+identified before its verdict. Instance handles still come from the scenario manifest by pose
+(CMB-ADR-0022); a handle is not an identity. Objects the world state cannot hold (a box or a blob with
+no SKU: the planning scene needs a geometry) are not published; the overhead obstacle node reports them.
+
+The sidecar lives outside the flake (`just identity-setup` builds it under
+`$RESTOCKER_SIDECAR_DIR`, default `~/.local/share/restocker/identity-sidecar`: pinned torch,
+transformers and OCR, the two pretrained models, the registry built from the simulated renders, the
+product-id to lane-SKU map). `identity_source:=learned` stops, naming what is missing, if it was not set up.
+No model is trained or tuned.

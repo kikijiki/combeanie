@@ -8,8 +8,9 @@ sidebar_position: 4
 
 Two optional nodes read the lane survey and say how much of what is in stock. Both are readers:
 `LaneObservation`, `ShelfLane.contents` (the ledger) and every existing consumer are untouched,
-and nothing consumes their output. Both cores are pure Python with no ROS import; only the node
-modules use ROS.
+and, apart from the stock bridge that `identity_source:=learned` starts (it can only invalidate a
+lane's evidence, never write the ledger), nothing consumes their output. Both cores are pure Python
+with no ROS import; only the node modules use ROS.
 
 ```bash
 ros2 launch restocker_bringup baseline.launch.py lane_stock:=true inventory:=true

@@ -50,8 +50,14 @@ boxes are on [Perception and models](/docs/architecture/perception-and-models).
   else is dropped. This path knows which products the scenario spawned and reads no label.
 - **The identity channel, as services.** `/identify_product` and `/identify_object` name a
   product from its crops by comparing it with a registry of products (barcode, label text,
-  embedding shortlist). No launch file starts them and nothing in world state calls them. The lane
-  stock estimator calls `/identify_product` when the service is reachable.
+  embedding shortlist). With `identity_source:=learned` the launch starts `/identify_object` in a
+  sidecar environment (`just identity-setup` builds it; the composition stops without it) and a
+  depth-proposal tray duty asks it at the close view of each candidate; the verdict becomes the
+  object's identity in the world state. `/identify_product` has no launch of its own: the lane stock
+  estimator calls it when it is reachable, and the learned composition runs the lane stock without
+  it. `identity_source` is `class` (the default for now: the colour-gated duties above),
+  `learned`, or `ground_truth` (the same proposals with the simulator's SKU, to isolate the
+  ladder's cost). The default changes only after the end-to-end round has passed.
 
 ## Known boundaries
 
@@ -60,11 +66,21 @@ boxes are on [Perception and models](/docs/architecture/perception-and-models).
   product exists for a box, and lane placement profiles skip the class.
 - The contoured bottle (`contour_bottle`) is perception-only. The executor's scene geometry
   and the world-state lane configuration skip it.
-- Nothing consumes `/perception/lane_stock`, `/perception/inventory` or `/query_inventory`.
-  `/identify_object` has no client in the repository; `/identify_product` has one, the lane
-  stock estimator.
-- No manipulation skill rotates a product. The identity ladder asks for a turn; in simulation the
-  recorder turns the product in place (a rotation oracle).
-- The proposer runs offline in Python. No node publishes proposals.
+- `identity_source:=learned` starts the lane stock, the inventory and a stock bridge. The bridge
+  can only ask the world state to invalidate a lane's evidence (so the lane is surveyed again); it
+  never writes `ShelfLane.contents`. The lane stock runs without an identity channel on the lane
+  faces, the configuration it was measured in as its abstain arm, so it cannot flag a wrong-SKU
+  product by name. Nothing else consumes `/perception/inventory` or `/query_inventory`.
+- No manipulation skill rotates a product. The identity ladder asks for a turn; in the offline
+  measurements the recorder turned the product in place (a rotation oracle). The live tray duty
+  cannot: it asks for another view of the product instead, from another azimuth, so a product whose
+  readable side faces away stays unnamed and is left to a human. The coverage measured with the
+  oracle is not what the robot achieves.
+- Products the ladder cannot name, and boxes, are never picked. Unnamed boxes and unmodelled
+  shapes are left out of the world state (the planning scene needs a geometry for every object it
+  holds) and are reported by the overhead depth obstacle node only. Contour bottles cannot be loaded
+  into the executor's world at all.
+- The proposer is also a node now: `learned_tray_perception` publishes the tray duties' topics
+  from depth proposals when `identity_source` is not `class`.
 - Every measurement is on Gazebo renders with ideal depth, fictional labels and synthetic noise.
   See [Results](/docs/perception/results#not-measured).

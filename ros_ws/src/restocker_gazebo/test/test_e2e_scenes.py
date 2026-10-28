@@ -54,8 +54,8 @@ def test_dev_scenes_stay_inside_the_dev_product_pool(inputs):
     allowed = set(splits["products"]["train"]) | set(splits["products"]["validation"])
     for seed in DEV_SEEDS:
         used = {p["sku"] for p in _scene(inputs, seed)["scenario"]["products"]}
-        contour = {"GEN-013", "GEN-014", "GEN-015", "GEN-016"}
-        assert used - contour <= allowed
+        assert used <= allowed
+        assert not used & {"GEN-013", "GEN-014", "GEN-015", "GEN-016"}
 
 
 def test_the_all_pool_adds_the_unregistered_cylinders(inputs):

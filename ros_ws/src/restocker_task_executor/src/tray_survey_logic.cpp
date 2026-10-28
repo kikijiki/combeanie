@@ -304,6 +304,11 @@ CandidateSelection select_feed_front_candidate(
       selection.feed_block_example =
         describe_at(candidate) + " stands behind " + describe_at(*blocker);
     }
+    if (blocker != nullptr && blocker->identity_state == TrayObservation::IDENTITY_UNKNOWN_PRODUCT) {
+      // CMB-117: the product ahead was left to a human; this is not a feed-order wait.
+      ++selection.unresolved_blocked_candidates;
+      continue;
+    }
     if (marked) {
       // Marked stock behind a front is still stock behind a front (review cmbrev066b N1).
       if (blocker != nullptr) {

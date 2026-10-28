@@ -4,6 +4,9 @@
 
 """Public composition root for simulation, control, and MoveIt planning."""
 
+import os
+from pathlib import Path
+
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, Shutdown
 from launch.conditions import IfCondition
@@ -16,11 +19,19 @@ from launch.substitutions import (
     LaunchConfiguration,
     OrSubstitution,
     PathJoinSubstitution,
+    PythonExpression,
 )
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
 from restocker_moveit_config import build_moveit_config, parallel_planning_parameters
+
+
+def _sidecar_dir() -> str:
+    return os.environ.get(
+        "RESTOCKER_SIDECAR_DIR",
+        str(Path.home() / ".local" / "share" / "restocker" / "identity-sidecar"),
+    )
 
 
 def generate_launch_description() -> LaunchDescription:
@@ -67,6 +78,10 @@ def generate_launch_description() -> LaunchDescription:
     turn_replace = LaunchConfiguration("turn_replace")
     lane_survey = LaunchConfiguration("lane_survey")
     tray_survey = LaunchConfiguration("tray_survey")
+    # CMB-117 (see simulation.launch.py): `class`, `learned` or `ground_truth`. The survey and the
+    # campaign change only when the tray duty carries identity verdicts (anything but `class`).
+    identity_source = LaunchConfiguration("identity_source")
+    identity_named = PythonExpression(["'", identity_source, "' != 'class'"])
     autonomous_campaign = LaunchConfiguration("autonomous_campaign")
     campaign_max_cycles = LaunchConfiguration("campaign_max_cycles")
     campaign_cycle_period = LaunchConfiguration("campaign_cycle_period")
@@ -125,6 +140,9 @@ def generate_launch_description() -> LaunchDescription:
             "inventory": LaunchConfiguration("inventory"),
             "tray_overview_perception": LaunchConfiguration("tray_overview_perception"),
             "tray_confirm_perception": LaunchConfiguration("tray_confirm_perception"),
+            "identity_source": identity_source,
+            "sku_map_path": LaunchConfiguration("sku_map_path"),
+            "identity_crop_dump_dir": LaunchConfiguration("identity_crop_dump_dir"),
         }.items(),
     )
     moveit = IncludeLaunchDescription(
@@ -429,6 +447,18 @@ def generate_launch_description() -> LaunchDescription:
             {
                 "use_sim_time": True,
                 "workcell_geometry_path": workcell_geometry,
+                # A verdict-carrying duty: the survey announces its confirm target, waits for the
+                # verdict (the ladder answers in seconds) and may look again from another azimuth.
+                "identity_from_close_view": ParameterValue(identity_named, value_type=bool),
+                "confirm_target_topic": PythonExpression(
+                    ["'/perception/tray_confirm_target' if ", identity_named, " else ''"]
+                ),
+                "confirmation_timeout_ms": ParameterValue(
+                    PythonExpression(["60000 if ", identity_named, " else 3000"]), value_type=int
+                ),
+                "overview_collection_ms": ParameterValue(
+                    PythonExpression(["2500 if ", identity_named, " else 1000"]), value_type=int
+                ),
             },
         ],
         condition=IfCondition(tray_survey_active),
@@ -466,6 +496,9 @@ def generate_launch_description() -> LaunchDescription:
                 "coordinator_object_max_age_ms": ParameterValue(
                     selection_object_max_age_ms, value_type=int
                 ),
+                # A tray whose products are named by the learned duty: an object with no usable
+                # SKU is not a candidate the unpinned skip path may transfer.
+                "require_tray_identity": ParameterValue(identity_named, value_type=bool),
             }
         ],
         condition=IfCondition(autonomous_campaign),
@@ -850,6 +883,28 @@ def generate_launch_description() -> LaunchDescription:
                     "tray_overview_perception (and tray_confirm_perception for anything but "
                     "an overview-only result)"
                 ),
+            ),
+            DeclareLaunchArgument(
+                "identity_source",
+                default_value="class",
+                description=(
+                    "Who labels the tray products (CMB-ADR-0023): `class` the legacy "
+                    "colour-gated duties (one SKU per product class); `learned` depth proposals "
+                    "named by the identity ladder (needs scripts/setup_identity_sidecar.bash; "
+                    "the composition stops without it); `ground_truth` the same proposals with "
+                    "the simulator's SKU. The default stays `class` until the cutover round "
+                    "passes. gt:=true (ground_truth evidence pins) is unchanged"
+                ),
+            ),
+            DeclareLaunchArgument(
+                "sku_map_path",
+                default_value=os.path.join(_sidecar_dir(), "sku_map.yaml"),
+                description="{registry product id: lane SKU} for identity_source:=learned",
+            ),
+            DeclareLaunchArgument(
+                "identity_crop_dump_dir",
+                default_value="",
+                description="Diagnostic: write each crop sent to the identity ladder here",
             ),
             DeclareLaunchArgument(
                 "tray_overview_perception",

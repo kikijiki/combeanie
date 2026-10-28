@@ -155,6 +155,9 @@ struct CandidateSelection
   // Class/SKU-matching candidates under a refutation or skip mark that also stand behind another
   // candidate in their feed column (review cmbrev066b N1).
   std::uint32_t marked_feed_blocked_candidates{0U};
+  // CMB-117: matching candidates standing behind a product whose identity the channel left
+  // unnamed. Counted apart from feed_blocked_candidates: the front will not change.
+  std::uint32_t unresolved_blocked_candidates{0U};
   // The first blocked matching candidate, marked or not, and the candidate ahead of it: class
   // and planning-frame position of each. Empty when nothing matching was blocked.
   std::string feed_block_example;

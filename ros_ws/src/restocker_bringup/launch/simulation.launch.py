@@ -4,9 +4,13 @@
 
 """Public composition root for the Gazebo and ros2_control simulation."""
 
+import os
+from pathlib import Path
+
 from launch import LaunchDescription
 from launch.actions import (
     DeclareLaunchArgument,
+    ExecuteProcess,
     GroupAction,
     IncludeLaunchDescription,
     SetEnvironmentVariable,
@@ -19,10 +23,27 @@ from launch.substitutions import (
     LaunchConfiguration,
     OrSubstitution,
     PathJoinSubstitution,
+    PythonExpression,
 )
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
+
+
+def _repository_script(name: str) -> str:
+    """The checkout's scripts/<name>, found from this launch file (source or install tree)."""
+    for parent in Path(__file__).resolve().parents:
+        candidate = parent / "scripts" / name
+        if candidate.is_file():
+            return str(candidate)
+    return name
+
+
+def _sidecar_dir() -> str:
+    return os.environ.get(
+        "RESTOCKER_SIDECAR_DIR",
+        str(Path.home() / ".local" / "share" / "restocker" / "identity-sidecar"),
+    )
 
 
 def generate_launch_description() -> LaunchDescription:
@@ -69,6 +90,26 @@ def generate_launch_description() -> LaunchDescription:
     tray_confirm_perception = AndSubstitution(
         LaunchConfiguration("wrist_camera"), LaunchConfiguration("tray_confirm_perception")
     )
+    # CMB-117: who labels the tray. `class` is the legacy colour-gated C++ duties (one SKU per
+    # class); `learned` is the depth-proposal duty with identity-ladder verdicts; `ground_truth` is
+    # the same duty with the simulator's SKU. Either non-class source replaces both C++ duties.
+    identity_source = LaunchConfiguration("identity_source")
+    identity_is_class = PythonExpression(["'", identity_source, "' == 'class'"])
+    identity_is_learned = PythonExpression(["'", identity_source, "' == 'learned'"])
+    identity_is_named = PythonExpression(["'", identity_source, "' != 'class'"])
+    tray_overview_perception = AndSubstitution(tray_overview_perception, identity_is_class)
+    tray_confirm_perception = AndSubstitution(tray_confirm_perception, identity_is_class)
+    learned_tray_active = AndSubstitution(
+        AndSubstitution(
+            LaunchConfiguration("wrist_camera"),
+            OrSubstitution(
+                LaunchConfiguration("tray_overview_perception"),
+                LaunchConfiguration("tray_confirm_perception"),
+            ),
+        ),
+        identity_is_named,
+    )
+    learned_sidecar_active = AndSubstitution(learned_tray_active, identity_is_learned)
     tray_perception_active = OrSubstitution(tray_overview_perception, tray_confirm_perception)
     tray_perception_config = PathJoinSubstitution(
         [FindPackageShare("restocker_perception"), "config", "wrist_tray_perception.yaml"]
@@ -249,6 +290,35 @@ def generate_launch_description() -> LaunchDescription:
             },
         ],
         condition=IfCondition(tray_confirm_perception),
+    )
+    # CMB-117: both tray duties on depth proposals, named by the identity ladder (learned) or by
+    # the manifest (ground_truth). Publishes the same two topics under the same backend names.
+    learned_tray_perception_node = Node(
+        package="restocker_perception",
+        executable="learned_tray_perception_node",
+        name="learned_tray_perception",
+        output="screen",
+        parameters=[
+            {
+                "use_sim_time": True,
+                "identity_source": identity_source,
+                "object_manifest_path": scenario_config,
+                "sku_map_path": LaunchConfiguration("sku_map_path"),
+                "crop_dump_dir": LaunchConfiguration("identity_crop_dump_dir"),
+            }
+        ],
+        condition=IfCondition(learned_tray_active),
+    )
+    # The identity sidecar: the ladder service in its own environment (torch, OCR), so a crash
+    # there cannot take the perception node down. It refuses to start, naming what is missing,
+    # when the environment was not set up (scripts/setup_identity_sidecar.bash); the composition
+    # then shuts down instead of idling on UNKNOWN.
+    identity_sidecar = ExecuteProcess(
+        cmd=[_repository_script("run_identity_sidecar.bash")],
+        name="identity_sidecar",
+        output="screen",
+        condition=IfCondition(learned_sidecar_active),
+        on_exit=Shutdown(reason="the identity sidecar exited"),
     )
     # Evaluation only: the sole subscriber to the ground-truth topic. Do not enable overhead
     # perception and a tray duty together: both publish object observations and would start two
@@ -470,12 +540,36 @@ def generate_launch_description() -> LaunchDescription:
                     "single-publisher pin refuses both"
                 ),
             ),
+            DeclareLaunchArgument(
+                "identity_source",
+                default_value="class",
+                description=(
+                    "Who labels the tray products (CMB-ADR-0023): `class` the legacy colour-gated "
+                    "duties, one SKU per product class (fixtures with one SKU per class); `learned` "
+                    "depth proposals named by the identity ladder (needs the sidecar set up by "
+                    "scripts/setup_identity_sidecar.bash; the composition stops without it); "
+                    "`ground_truth` the same proposals with the simulator's SKU, to isolate the "
+                    "ladder's cost"
+                ),
+            ),
+            DeclareLaunchArgument(
+                "sku_map_path",
+                default_value=os.path.join(_sidecar_dir(), "sku_map.yaml"),
+                description="{registry product id: lane SKU} for identity_source:=learned",
+            ),
+            DeclareLaunchArgument(
+                "identity_crop_dump_dir",
+                default_value="",
+                description="Diagnostic: write each crop sent to the identity ladder here",
+            ),
             simulation,
             telemetry_adapter,
             world_state,
             perception_node,
             tray_overview_perception_node,
             tray_confirm_perception_node,
+            learned_tray_perception_node,
+            identity_sidecar,
             pose_error_evaluator,
             tray_pose_error_evaluator,
             lane_observation_node,

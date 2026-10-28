@@ -55,6 +55,11 @@ MAX_LANES_PER_SKU = 2
 MIN_DISTINCT_LANE_SKUS = 4
 # Footprint radii of the products that are not catalogue cylinders (box: half the larger side).
 NON_CYLINDER_RADIUS_M = {"contour_bottle": 0.045}
+# Contoured bottles are perception-only (Card 110): the executor world has no collision geometry
+# for them and the ground-truth adapter and the planning scene projector refuse the class, so a
+# scene that stands one cannot be launched. The non-manipulable products of a launched scene are
+# therefore boxes. The pool still reports them (role "contour") so the counts say what was left out.
+CONTOUR_BOTTLES_IN_EXECUTOR_WORLD = False
 
 
 class SceneError(ValueError):
@@ -198,7 +203,9 @@ def _tray_columns(
         sku = cylinders[stream.next_below(len(cylinders))]
         cap = row_count(_entry(rows[sku])["radius_m"])
         columns.append([sku] * min(cap, _between(stream, *UNREGISTERED_CYLINDER_RANGE)))
-    non_manipulable = pool["box_registered"] + pool["box_unregistered"] + pool["contour"]
+    non_manipulable = pool["box_registered"] + pool["box_unregistered"]
+    if CONTOUR_BOTTLES_IN_EXECUTOR_WORLD:
+        non_manipulable += pool["contour"]
     n_non = _between(stream, *NON_MANIPULABLE_RANGE)
     # All the products the arm cannot handle share one mixed column: nothing stands behind it.
     columns.append(

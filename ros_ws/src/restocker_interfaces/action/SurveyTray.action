@@ -146,6 +146,10 @@ uint8 refutation
 # and how many of them ended "not yet".
 uint32 close_views
 uint32 identity_pending_views
+# CMB-117. Class/SKU-matching candidates that stand behind a tray product the identity channel left
+# unnamed (a feed column's front the arm will never take). They are not feed-order blocked: nothing
+# will change until a human clears the front, so the caller treats them as stock it cannot reach.
+uint32 unresolved_blocked_candidates
 
 # First-hand motion evidence for the campaign's recovery classification (Milestone 10 §6,
 # Card 052). Same rule as SurveyLane: either flag on a delivered terminal result establishes

@@ -588,6 +588,7 @@ void TraySurveyNode::execute(
     logic_.candidate_merge_radius_m, feed, goal.skip_mark_positions, goal.wanted_skus);
   result.feed_blocked_candidates = selection.feed_blocked_candidates;
   result.marked_feed_blocked_candidates = selection.marked_feed_blocked_candidates;
+  result.unresolved_blocked_candidates = selection.unresolved_blocked_candidates;
   result.feed_block_example = selection.feed_block_example;
   // The radius this goal's marks were applied with, so the campaign matches them the same way
   // (review cmbrev066b N2).
@@ -603,6 +604,10 @@ void TraySurveyNode::execute(
         candidates, goal.product_class, goal.has_sku, goal.sku, goal.refuted_positions,
         goal.skip_mark_positions, logic_.candidate_merge_radius_m, goal.wanted_skus),
       selection.feed_blocked_candidates);
+    if (selection.unresolved_blocked_candidates > 0U) {
+      result.detail += "; " + std::to_string(selection.unresolved_blocked_candidates) +
+        " candidate(s) stand behind a product left to a human";
+    }
     if (selection.marked_feed_blocked_candidates > 0U) {
       result.detail += "; " + std::to_string(selection.marked_feed_blocked_candidates) +
         " marked candidate(s) stand behind a front: " + selection.feed_block_example;

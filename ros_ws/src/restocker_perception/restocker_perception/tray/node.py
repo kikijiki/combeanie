@@ -25,6 +25,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import math
+from pathlib import Path
 import sys
 import time
 from typing import Any
@@ -107,7 +108,7 @@ class LearnedTrayPerception(Node):
             ("association_radius_m", 0.035),
             ("ambiguity_margin_m", 0.020),
             ("max_rate_hz", 4.0),
-            ("confirm_max_range_m", 0.60),
+            ("confirm_max_range_m", 0.70),
             ("overview_min_range_m", 0.20),
             ("settle_window_s", 0.4),
             ("settle_translation_m", 0.003),
@@ -115,6 +116,7 @@ class LearnedTrayPerception(Node):
             ("target_radius_m", 0.05),
             ("target_max_age_s", 240.0),
             ("transform_timeout_s", 0.1),
+            ("crop_dump_dir", ""),
         ):
             self.declare_parameter(name, default)
         get = lambda n: self.get_parameter(n).value  # noqa: E731
@@ -145,7 +147,7 @@ class LearnedTrayPerception(Node):
         self._last_processed = 0.0
 
         self._tf = tf2_ros.Buffer()
-        self._tf_listener = tf2_ros.TransformListener(self._tf, self)
+        self._tf_listener = tf2_ros.TransformListener(self._tf, self, spin_thread=True)
         qos = QoSProfile(depth=20, reliability=ReliabilityPolicy.RELIABLE)
         sensor_qos = QoSProfile(depth=5, reliability=ReliabilityPolicy.RELIABLE)
         self._overview_pub = self.create_publisher(ObjectObservation, get("overview_topic"), qos)
@@ -268,13 +270,42 @@ class LearnedTrayPerception(Node):
         self._serve_target(colour_message, camera, close, settled, depth_message)
         if not settled:
             return
-        pending_handle = (
-            self._target.handle if self._target and self._target.state == "pending" else None
-        )
+        target = self._target if self._target and self._target.state != "done" else None
+        radius = float(self.get_parameter("target_radius_m").value)
         for entry in close:
-            if entry[1].source_object_id == pending_handle:
+            if target is not None and (
+                entry[1].source_object_id == target.handle
+                or math.hypot(
+                    entry[0].centre_world[0] - target.x, entry[0].centre_world[1] - target.y
+                ) <= radius
+            ):
+                # Nothing is published for the object being identified until its verdict is.
+                continue
+            if not self._ingestible(entry):
                 continue
             self._publish(self._confirm_pub, depth_message, entry, overview=False)
+
+    def _ingestible(self, entry) -> bool:
+        """Whether the world state can hold this object: the planning scene needs its geometry.
+
+        A catalogued cylinder has a class fallback, so it is held pose-only; a box has none
+        (dimensions come from a SKU) and a blob or contoured bottle has no class at all, so a
+        projection of the world state containing one is refused whole. Those objects are the
+        overhead depth obstacle node's to report; the duty leaves them out of the ingest topic.
+        """
+        proposal, handle, _ = entry
+        cached = self._verdicts.get(handle.source_object_id)
+        if cached is not None and cached.final and cached.fields["has_sku"]:
+            return mapping.product_class_of(proposal) != mapping.PRODUCT_CLASS_UNKNOWN
+        if self._source == "ground_truth" and mapping.product_class_of(proposal) == (
+            mapping.PRODUCT_CLASS_BOX
+        ):
+            return True
+        return mapping.product_class_of(proposal) in (
+            mapping.PRODUCT_CLASS_CAN,
+            mapping.PRODUCT_CLASS_SMALL_BOTTLE,
+            mapping.PRODUCT_CLASS_LARGE_BOTTLE,
+        )
 
     # ------------------------------------------------------------------ identity
     def _serve_target(self, colour, camera, close, settled, depth_message) -> None:
@@ -287,6 +318,9 @@ class LearnedTrayPerception(Node):
             return
         if target.state == "waiting":
             if not settled:
+                self.get_logger().info(
+                    "target waits: the camera has not settled", throttle_duration_sec=5.0
+                )
                 return
             near = [
                 e for e in close
@@ -294,6 +328,12 @@ class LearnedTrayPerception(Node):
                 <= radius
             ]
             if not near:
+                self.get_logger().info(
+                    f"target waits: no close proposal within {radius} m of the target "
+                    f"({len(close)} close, nearest "
+                    f"{min((math.hypot(e[0].centre_world[0] - target.x, e[0].centre_world[1] - target.y) for e in close), default=float('nan')):.3f} m)",
+                    throttle_duration_sec=5.0,
+                )
                 return
             proposal, handle, distance = min(
                 near,
@@ -366,6 +406,15 @@ class LearnedTrayPerception(Node):
             return None
         (x0, y0, x1, y1), half_width = geometry
         crop = np.ascontiguousarray(rgb[y0:y1, x0:x1, :3])
+        dump_dir = str(self.get_parameter("crop_dump_dir").value)
+        if dump_dir:
+            import cv2  # noqa: PLC0415
+
+            Path(dump_dir).mkdir(parents=True, exist_ok=True)
+            name = handle.source_object_id.replace(":", "_")
+            cv2.imwrite(
+                str(Path(dump_dir) / f"{name}_{int(time.time())}.png"), crop[..., ::-1]
+            )
         image = Image()
         image.height, image.width = int(crop.shape[0]), int(crop.shape[1])
         image.encoding, image.step = "rgb8", int(crop.shape[1] * 3)

@@ -108,12 +108,13 @@ class LearnedTrayPerception(Node):
             ("association_radius_m", 0.035),
             ("ambiguity_margin_m", 0.020),
             ("max_rate_hz", 4.0),
-            ("confirm_max_range_m", 0.70),
+            ("confirm_max_range_m", 1.20),
             ("overview_min_range_m", 0.20),
             ("settle_window_s", 0.4),
             ("settle_translation_m", 0.003),
             ("settle_rotation_deg", 0.3),
             ("target_radius_m", 0.05),
+            ("target_hold_radius_m", 0.105),
             ("target_max_age_s", 240.0),
             ("transform_timeout_s", 0.1),
             ("crop_dump_dir", ""),
@@ -273,16 +274,17 @@ class LearnedTrayPerception(Node):
         if not settled:
             return
         target = self._target if self._target and self._target.state != "done" else None
-        radius = float(self.get_parameter("target_radius_m").value)
+        hold = float(self.get_parameter("target_hold_radius_m").value)
         for entry in close:
             if target is not None and (
                 entry[1].source_object_id == target.handle
                 or math.hypot(
                     entry[0].centre_world[0] - target.x, entry[0].centre_world[1] - target.y
                 )
-                <= radius
+                <= hold
             ):
-                # Nothing is published for the object being identified until its verdict is.
+                # Nothing within the survey's association radius of the target is published
+                # until its verdict is: the survey would take a neighbour's observation for it.
                 continue
             if not self._ingestible(entry):
                 continue

@@ -115,6 +115,7 @@ class LearnedTrayPerception(Node):
             ("settle_rotation_deg", 0.3),
             ("target_radius_m", 0.03),
             ("target_hold_radius_m", 0.105),
+            ("ingest_interval_s", 2.0),
             ("target_max_age_s", 240.0),
             ("transform_timeout_s", 0.1),
             ("crop_dump_dir", ""),
@@ -139,6 +140,7 @@ class LearnedTrayPerception(Node):
         self._surface = tray_surface()
         self._stats = _Stats()
         self._verdicts: dict[str, _Verdict] = {}
+        self._last_ingest: dict[str, float] = {}
         self._target: _Target | None = None
         self._colour: dict[tuple[int, int], Image] = {}
         self._info: CameraInfo | None = None
@@ -288,6 +290,15 @@ class LearnedTrayPerception(Node):
                 continue
             if not self._ingestible(entry):
                 continue
+            # A tray holds dozens of products: each is re-observed every few seconds, not at the
+            # frame rate, or the world state's request handling starves (CMB-117).
+            handle_id = entry[1].source_object_id
+            now_s = time.monotonic()
+            if now_s - self._last_ingest.get(handle_id, -1e9) < float(
+                self.get_parameter("ingest_interval_s").value
+            ):
+                continue
+            self._last_ingest[handle_id] = now_s
             self._publish(self._confirm_pub, depth_message, entry, overview=False)
 
     def _ingestible(self, entry) -> bool:

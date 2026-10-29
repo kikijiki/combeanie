@@ -452,6 +452,13 @@ def generate_launch_description() -> LaunchDescription:
                 # A verdict-carrying duty: the survey announces its confirm target, waits for the
                 # verdict (the ladder answers in seconds) and may look again from another azimuth.
                 "identity_from_close_view": ParameterValue(identity_named, value_type=bool),
+                # The learned duty's poses are good to millimetres: a confirmation is the product at
+                # the candidate's place, not a neighbour one pitch (0.078 m) behind it.
+                "association_radius_m": ParameterValue(
+                    PythonExpression(["0.035 if ", identity_named, " else 0.10"]),
+                    value_type=float,
+                ),
+                "absence_seen_radius_m": 0.10,
                 "confirm_standoff_m": ParameterValue(
                     LaunchConfiguration("tray_confirm_standoff_m"), value_type=float
                 ),

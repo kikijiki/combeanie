@@ -113,7 +113,7 @@ class LearnedTrayPerception(Node):
             ("settle_window_s", 0.4),
             ("settle_translation_m", 0.003),
             ("settle_rotation_deg", 0.3),
-            ("target_radius_m", 0.05),
+            ("target_radius_m", 0.03),
             ("target_hold_radius_m", 0.105),
             ("target_max_age_s", 240.0),
             ("transform_timeout_s", 0.1),

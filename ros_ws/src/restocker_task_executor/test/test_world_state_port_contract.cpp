@@ -261,6 +261,24 @@ TEST(WorldStatePortReserveResponse, AcceptsOnlyExactAuthoritativeCapability)
   EXPECT_EQ(response.value().reservation.stage, ReservationStage::Reserved);
 }
 
+TEST(WorldStatePortReserveResponse, AnAnchorOnlyReservationCapturesTheClassAndNoSku)
+{
+  auto snapshot = selected_snapshot();
+  snapshot.lanes.at(LaneId{"lane_01"}).expected_sku = "SIM-CAN";
+  auto anchored = selection();
+  anchored.lane_is_anchor_only = true;
+  const auto request = make_reserve_task_request(snapshot, anchored, "goal/reserve/1");
+  ASSERT_TRUE(request);
+  EXPECT_TRUE(request.value().anchor_only);
+  // The captured policy has no SKU: it is the grant an anchor-only reservation makes.
+  EXPECT_TRUE(validate_reserve_task_response(request.value(), snapshot, accepted_response()));
+  // The same response to an ordinary request for that lane describes a grant never made.
+  const auto ordinary =
+    make_reserve_task_request(snapshot, selection(), "goal/reserve/1");
+  ASSERT_TRUE(ordinary);
+  EXPECT_FALSE(validate_reserve_task_response(ordinary.value(), snapshot, accepted_response()));
+}
+
 TEST(WorldStatePortReserveResponse, BranchesOnStatusAndRejectsErrorPayload)
 {
   const auto snapshot = selected_snapshot();

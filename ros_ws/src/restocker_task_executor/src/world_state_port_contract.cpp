@@ -596,11 +596,13 @@ WorldStatePortResult<TaskReservationCapability> validate_reserve_task_response(
   }
   // The store captured the destination's policy under the same lane-revision fence that
   // admitted the reservation, so the captured policy must equal the selected snapshot's lane
-  // policy; anything else means the response describes a grant this selection never made.
+  // policy; anything else means the response describes a grant this selection never made. An
+  // anchor-only reservation captures the class and no SKU.
   const auto destination = selected_snapshot.lanes.find(reservation.destination_lane);
   if (destination == selected_snapshot.lanes.end() ||
     reservation.destination_expected_product_class != destination->second.expected_product_class ||
-    reservation.destination_expected_sku != destination->second.expected_sku)
+    reservation.destination_expected_sku !=
+    (request.anchor_only ? std::optional<std::string>() : destination->second.expected_sku))
   {
     return failure<TaskReservationCapability>(
       WorldStatePortErrorCode::kIdentityMismatch,

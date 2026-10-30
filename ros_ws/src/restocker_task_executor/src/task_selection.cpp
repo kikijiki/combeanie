@@ -353,7 +353,7 @@ void note_pair_refusal(
   const WorldStateSnapshot & snapshot, const TrackedObject & object, const ShelfLane & lane,
   const ProductCollisionCatalog & catalog, const WorkcellManipulationGeometry & geometry,
   const Eigen::Isometry3d & world_from_shelf, const Eigen::Isometry3d & shelf_from_world,
-  const SelectionConfig & config)
+  const SelectionConfig & config, const bool lane_is_anchor_only = false)
 {
   const std::string context = pair_context(object.id, lane.id);
   auto object_result = eligible_object(object, catalog, geometry, shelf_from_world, config);
@@ -417,7 +417,7 @@ void note_pair_refusal(
   }
   if ((lane.expected_product_class != ProductClass::Unknown &&
     lane.expected_product_class != object.product_class) ||
-    (lane.expected_sku && lane.expected_sku != object.sku))
+    (!lane_is_anchor_only && lane.expected_sku && lane.expected_sku != object.sku))
   {
     return failure<SelectedTaskPair>(
       SelectionErrorCode::IncompatiblePair,
@@ -698,7 +698,7 @@ SelectionResult<SelectedTaskPair> select_task_pair(
       }
       return eligible_pair(
         snapshot, object->second, lane->second, product_catalog, workcell_geometry,
-        world_from_shelf, shelf_from_world, config);
+        world_from_shelf, shelf_from_world, config, request.lane_is_anchor_only);
     }
     // Object-only (Milestone 10 §1 confirmed-identity contract, Card 037): the product is named
     // and only the destination is chosen, among the lanes compatible with that object under the

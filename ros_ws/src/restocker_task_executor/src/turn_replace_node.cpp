@@ -139,6 +139,10 @@ public:
         return rclcpp_action::CancelResponse::ACCEPT;
       },
       [this](const std::shared_ptr<GoalHandle> handle) {
+        // The previous cycle has finished (a goal is refused while busy_ holds): reap its thread.
+        if (worker_.joinable()) {
+          worker_.join();
+        }
         worker_ = std::thread([this, handle]() {run_cycle(handle);});
       });
     RCLCPP_INFO(node_->get_logger(), "turn_replace_product server ready");
@@ -645,7 +649,8 @@ private:
     config.now = node_->now();
     const auto selected = select_task_pair(
       *cycle.snapshot, *catalog_, workcell_, cycle.world_from_shelf, config,
-      SelectionRequest{*object_id, restocker_world_state::LaneId{cycle.goal.anchor_lane_id}});
+      SelectionRequest{
+        *object_id, restocker_world_state::LaneId{cycle.goal.anchor_lane_id}, true});
     if (!selected) {
       return refuse("selection refuses this product: " + selected.error().detail);
     }
@@ -706,7 +711,7 @@ private:
     config.now = node_->now();
     const auto selected = select_task_pair(
       *snapshot, *catalog_, workcell_, cycle.world_from_shelf, config,
-      SelectionRequest{cycle.selection->object_id, cycle.selection->lane_id});
+      SelectionRequest{cycle.selection->object_id, cycle.selection->lane_id, true});
     if (!selected) {
       return fail("selection no longer holds: " + selected.error().detail);
     }

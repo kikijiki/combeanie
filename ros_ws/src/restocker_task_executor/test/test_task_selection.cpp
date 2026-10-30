@@ -717,6 +717,17 @@ TEST_F(TaskSelectionTest, RejectsUnavailableStaleIncompatibleAndShallowLanes)
     select_task_pair(incompatible, catalog_, geometry_, world_from_shelf_, config(), request),
     SelectionErrorCode::IncompatiblePair);
 
+  // A lane that only anchors a reservation (turn and replace) does not hold its expected SKU
+  // against the product, but the product class still has to agree.
+  SelectionRequest anchor = request;
+  anchor.lane_is_anchor_only = true;
+  EXPECT_TRUE(
+    select_task_pair(incompatible, catalog_, geometry_, world_from_shelf_, config(), anchor));
+  incompatible.lanes.at(LaneId{"lane_01"}).expected_product_class = ProductClass::LargeBottle;
+  expect_error(
+    select_task_pair(incompatible, catalog_, geometry_, world_from_shelf_, config(), anchor),
+    SelectionErrorCode::IncompatiblePair);
+
   // The final semantic slot may reduce the preferred 0.045 m entry clearance while keeping the
   // product and placement margins inside the measured gap.
   auto final_slot = snapshot();

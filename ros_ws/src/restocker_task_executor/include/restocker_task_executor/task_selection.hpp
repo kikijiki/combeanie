@@ -90,6 +90,10 @@ struct SelectionRequest
 {
   std::optional<restocker_world_state::ObjectId> object_id;
   std::optional<restocker_world_state::LaneId> lane_id;
+  // The lane only anchors a world-state reservation and nothing is placed in it (CMB-124 turn and
+  // replace): the lane's expected SKU is not held against the product, whose SKU may be unknown.
+  // The product class still has to agree, and every other rule applies.
+  bool lane_is_anchor_only{false};
 };
 
 // One lane's stocking shortfall against its owner-declared want (Milestone 10 §4):

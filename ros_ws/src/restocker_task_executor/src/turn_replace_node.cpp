@@ -265,6 +265,7 @@ private:
 
   [[nodiscard]] OperationCorrelation next_correlation()
   {
+    std::lock_guard lock(correlation_mutex_);
     return OperationCorrelation{goal_generation_, ++operation_generation_};
   }
 
@@ -391,6 +392,13 @@ private:
     bool detach_applied{false};
     std::chrono::steady_clock::time_point released_at;
     double retrack_latency_s{-1.0};
+    // Re-track watch: from the physical detach on, a thread reads the world state and records the
+    // first observation of the product, newer than the detach, standing at the target.
+    std::thread watcher;
+    std::atomic<bool> stop_watch{false};
+    std::atomic<double> first_seen_s{-1.0};
+    std::mutex watch_mutex;
+    std::optional<geometry_msgs::msg::Pose> watched_pose;
     // The turn is carried out leg by leg; a retried turn resumes where it stopped.
     std::size_t turn_legs_done{0U};
   };
@@ -437,6 +445,7 @@ private:
       }
     }
 
+    stop_retrack_watch(cycle);
     // A last read of the product so the result reports where it ended up.
     std::string detail;
     if (const auto snapshot = read_snapshot(detail); snapshot && cycle.selection) {
@@ -849,6 +858,7 @@ private:
       (attaching ? cycle.attach_applied : cycle.detach_applied) = true;
       if (!attaching) {
         cycle.released_at = std::chrono::steady_clock::now();
+        start_retrack_watch(cycle);
       }
       return ok();
     }
@@ -981,8 +991,74 @@ private:
     return ok("reservation released");
   }
 
+  // The clock of the re-track latency starts at the physical detach and the watch starts with it,
+  // so the retreat and the reservation release no longer hide when the world state caught up.
+  void start_retrack_watch(Cycle & cycle)
+  {
+    if (!cycle.poses || !cycle.selection || cycle.watcher.joinable()) {
+      return;
+    }
+    const rclcpp::Time detached_at = node_->now();
+    const auto started = cycle.released_at;
+    cycle.watcher = std::thread([this, &cycle, detached_at, started]() {
+      while (!cycle.stop_watch.load() && cycle.first_seen_s.load() < 0.0 &&
+      std::chrono::steady_clock::now() - started < 30s)
+      {
+        std::string detail;
+        const auto snapshot = read_snapshot(detail);
+        if (snapshot) {
+          const auto found = snapshot->objects.find(cycle.selection->object_id);
+          if (found != snapshot->objects.end()) {
+            const auto & object = found->second;
+            const double error =
+            (object.pose_in_world.translation().head<2>() - cycle.poses->target_xy).norm();
+            if (object.grasp_state == GraspState::Free &&
+            object.tracking_state == restocker_world_state::TrackingState::Tracked &&
+            object.observation_time >= detached_at && error <= retrack_tolerance_m_)
+            {
+              {
+                std::lock_guard lock(cycle.watch_mutex);
+                cycle.watched_pose = pose_msg(object.pose_in_world);
+              }
+              cycle.first_seen_s.store(
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count());
+              return;
+            }
+          }
+        }
+        std::this_thread::sleep_for(100ms);
+      }
+    });
+  }
+
+  void stop_retrack_watch(Cycle & cycle)
+  {
+    cycle.stop_watch.store(true);
+    if (cycle.watcher.joinable()) {
+      cycle.watcher.join();
+    }
+  }
+
   [[nodiscard]] StepVerdict do_await_retrack(Cycle & cycle)
   {
+    if (cycle.watcher.joinable()) {
+      // Give the watch the window of this wait, then read what it found.
+      const auto until = std::chrono::steady_clock::now() + retrack_timeout_;
+      while (cycle.first_seen_s.load() < 0.0 && std::chrono::steady_clock::now() < until) {
+        std::this_thread::sleep_for(50ms);
+      }
+      stop_retrack_watch(cycle);
+      if (cycle.first_seen_s.load() >= 0.0) {
+        cycle.retrack_latency_s = cycle.first_seen_s.load();
+        {
+          std::lock_guard lock(cycle.watch_mutex);
+          cycle.final_pose = cycle.watched_pose;
+        }
+        return ok("first observation at the target " + std::to_string(cycle.retrack_latency_s) +
+               " s after the detach");
+      }
+      return fail("the product was not observed at the target");
+    }
     const auto deadline = std::chrono::steady_clock::now() + retrack_timeout_;
     const auto started = cycle.released_at;
     std::string last_detail = "no snapshot";
@@ -1041,6 +1117,7 @@ private:
   std::thread worker_;
   std::atomic<bool> busy_{false};
   std::atomic<bool> cancel_requested_{false};
+  std::mutex correlation_mutex_;
   GoalGeneration goal_generation_{0};
   OperationGeneration operation_generation_{0};
 };

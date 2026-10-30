@@ -310,6 +310,20 @@ Why a turn in place is not used: the Tier 0 and Tier 1 pilots (evidence-out/cmb-
 about a millimetre around the closed jaws, so any rotation at the product's own spot is blocked; the 8 cm of free tray
 ahead of a front product is what makes plus or minus 45 degrees possible.
 
+### In the tray survey (CMB-117B)
+
+With `survey_turn_replace:=true` the launch starts `turn_replace_node` beside the coordinator and the tray survey
+calls it (`turn_replace_action`) when a close view ends "not yet" and the identity channel suggests a turn. The turn
+is clamp(suggested, -45, +45) degrees, at most `max_turns_per_product` (3) per product within `turn_budget_s`
+(240 s), only while the camera stands at the first look's azimuth; a refusal switches turns off for that product and
+the azimuth re-looks take over. `TurnLedger` (`tray_survey_logic.hpp`) holds the per-product count and budget,
+following the product by its last position; after a replace the survey treats the candidate as the same tracked
+object at its new pose (`relocate_candidate`), looks again from the ordinary viewpoint and returns the pose it
+stands at. The survey publishes `TrayProductReplaced` so the learned tray duty keeps naming the object (the handle
+assigner searches near the old position) and tells the world state where the arm set it down. The anchor lane is
+only a reservation anchor: `ReserveTask.anchor_only` holds neither the lane's SKU, depth nor evidence against the
+product, and a placement still has to pass the live lane policy.
+
 ## Running the tests
 
 From the repository root, inside the Nix shell:

@@ -112,6 +112,23 @@ if(BUILD_TESTING)
     ENV
       GZ_PARTITION=restocker_showcase_acceptance
   )
+  # CMB-123: a contour bottle transferred to its lane, and boxes left alone, on ground truth.
+  add_launch_test(
+    test/test_mixed_shape_runtime.py
+    TARGET test_mixed_shape_contour_runtime
+    TIMEOUT 3600
+    ENV
+      GZ_PARTITION=restocker_mixed_contour
+      RESTOCKER_MIXED_SCENE=contour
+  )
+  add_launch_test(
+    test/test_mixed_shape_runtime.py
+    TARGET test_mixed_shape_boxes_runtime
+    TIMEOUT 3600
+    ENV
+      GZ_PARTITION=restocker_mixed_boxes
+      RESTOCKER_MIXED_SCENE=boxes
+  )
   # Card 010 SC-001/SC-002: sensor-driven acceptance from an unordered mixed tray into three
   # depleted lanes, with the ground-truth subscription-graph and producer-authentication
   # assertions. Cold start on the wrist lane topic, no external transfer goal.
@@ -320,6 +337,8 @@ if(BUILD_TESTING)
     test_restock_lane_routing_runtime
     test_autonomous_restock_demo_runtime
     test_showcase_restock_runtime
+    test_mixed_shape_contour_runtime
+    test_mixed_shape_boxes_runtime
     test_sensor_driven_acceptance_runtime
     test_dense_sensor_driven_runtime
     test_restock_obstructed_lane_runtime
@@ -349,6 +368,8 @@ if(BUILD_TESTING)
     test_restock_lane_routing_runtime
     test_autonomous_restock_demo_runtime
     test_showcase_restock_runtime
+    test_mixed_shape_contour_runtime
+    test_mixed_shape_boxes_runtime
     test_sensor_driven_acceptance_runtime
     test_dense_sensor_driven_runtime
     test_restock_obstructed_lane_runtime

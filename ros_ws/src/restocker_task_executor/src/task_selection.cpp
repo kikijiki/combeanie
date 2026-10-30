@@ -545,6 +545,12 @@ void note_pair_refusal(
   const ShelfLane & lane, const LaneManipulationGeometry & lane_geometry,
   const ProductCollisionCatalog & product_catalog)
 {
+  // A box lane is shelf stock the robot never restocks (CMB-124 adds boxes to manipulation), so
+  // it owes nothing: no pitch is derived for a rectangular body and the lane must not fail the
+  // survey of every lane beside it.
+  if (lane.expected_product_class == ProductClass::Box) {
+    return SelectionResult<LaneDeficit>::success(LaneDeficit{});
+  }
   const auto catalog_class = catalog_product_class(lane.expected_product_class);
   if (!catalog_class) {
     return failure<LaneDeficit>(

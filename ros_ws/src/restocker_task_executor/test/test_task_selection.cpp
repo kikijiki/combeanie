@@ -1135,6 +1135,28 @@ TEST_F(TaskSelectionTest, ComputesHeldCountAndDeficitFromTheCataloguedPitch)
   EXPECT_EQ(refused.error().code, SelectionErrorCode::MissingGeometry);
 }
 
+TEST_F(TaskSelectionTest, ABoxLaneOwesNothingAndAContourBottleLaneHasADeficit)
+{
+  const auto & lane_geometry = geometry_.lanes.at("lane_01");
+  ShelfLane box = this->lane("lane_01", 11U);
+  box.expected_product_class = ProductClass::Box;
+  box.expected_sku = std::nullopt;
+  box.target_count = 6U;
+  const auto owed = lane_deficit(box, lane_geometry, catalog_);
+  ASSERT_TRUE(owed) << owed.error().detail;
+  EXPECT_EQ(owed.value().deficit, 0U);
+
+  ShelfLane contour = this->lane("lane_01", 11U);
+  contour.expected_product_class = ProductClass::ContourBottle;
+  contour.expected_sku = "GEN-013";
+  contour.target_count = 6U;
+  contour.available_depth_m = 0.85;
+  const auto missing = lane_deficit(contour, lane_geometry, catalog_);
+  ASSERT_TRUE(missing) << missing.error().detail;
+  EXPECT_EQ(missing.value().deficit, 6U);
+  EXPECT_DOUBLE_EQ(missing.value().pitch_m, 2.0 * 0.036 * std::cos(lane_geometry.incline_rad));
+}
+
 TEST_F(TaskSelectionTest, LiveStreamDoesNotSaveARetainedSnapshotThatAgedOut)
 {
   // The retained-snapshot wall the selection reacquire must contend with: a snapshot whose

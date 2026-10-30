@@ -282,4 +282,82 @@ struct AbsenceProbeConfig
   const std::vector<Eigen::Vector3d> & occluders,
   const std::vector<AbsenceStationView> & stations, const AbsenceProbeConfig & config);
 
+// CMB-117B: turn-and-replace in the confirm flow. A close view the identity ladder answered "not
+// yet" may carry the turn that would show the readable side (the duty maps it onto the
+// observation's evidence as the camera's azimuth delta, the negated turn). The ledger decides
+// whether that turn may be spent and keeps the per-product bookkeeping across surveys; a product
+// is followed through its replacements by its last known position, since each replacement moves
+// it (about 8 cm) and the ledger is asked about positions, not names.
+struct TurnPolicy
+{
+  std::uint32_t max_turns_per_product{3U};
+  double min_turn_deg{5.0};
+  double max_turn_deg{45.0};
+  // Seconds of replace cycles one product may consume in total.
+  double budget_s{240.0};
+  // The cycle time charged against the budget before a cycle has been measured.
+  double expected_cycle_s{70.0};
+  // A product is the same one when a candidate stands this close to where the ledger last saw it.
+  double follow_radius_m{0.035};
+};
+
+enum class TurnDecisionKind : std::uint8_t
+{
+  kTurn,
+  kNoGuidance,
+  kTurnTooSmall,
+  kTurnsExhausted,
+  kBudgetExhausted,
+  kRefusedBefore,
+};
+
+struct TurnDecision
+{
+  TurnDecisionKind kind{TurnDecisionKind::kNoGuidance};
+  // clamp(suggested, -max, +max), counter-clockwise seen from above; meaningful for kTurn.
+  double turn_deg{0.0};
+};
+
+[[nodiscard]] const char * turn_decision_name(TurnDecisionKind kind) noexcept;
+
+// The ladder's suggested turn carried by a close-view observation, if it carries one.
+[[nodiscard]] std::optional<double> suggested_turn_deg(const TrayObservation & observation);
+
+class TurnLedger
+{
+public:
+  explicit TurnLedger(TurnPolicy policy = {}) : policy_(policy) {}
+
+  [[nodiscard]] TurnDecision decide(
+    const Eigen::Vector2d & position, std::optional<double> suggested_deg) const;
+  // A cycle was spent on the product standing at `from`; it now stands at `to` (the same point
+  // when the replacement was refused or failed unchanged). `moved` false and `refused` true make
+  // the ledger refuse further turns for the product.
+  void note_cycle(
+    const Eigen::Vector2d & from, const Eigen::Vector2d & to, double seconds, bool moved,
+    bool refused);
+  [[nodiscard]] std::uint32_t turns_of(const Eigen::Vector2d & position) const;
+  void set_policy(const TurnPolicy & policy) {policy_ = policy;}
+  [[nodiscard]] const TurnPolicy & policy() const noexcept {return policy_;}
+
+private:
+  struct Entry
+  {
+    Eigen::Vector2d position;
+    std::uint32_t turns{0U};
+    double spent_s{0.0};
+    bool refused{false};
+  };
+  [[nodiscard]] const Entry * find(const Eigen::Vector2d & position) const;
+  TurnPolicy policy_;
+  std::vector<Entry> entries_;
+};
+
+// The overview candidate standing at `from` (the nearest within `radius_m`) stands at `to` now,
+// as the same tracked object: its pose is replaced, its identity fields are kept. Returns whether
+// a candidate was moved.
+bool relocate_candidate(
+  std::vector<TrayObservation> & candidates, const Eigen::Vector3d & from,
+  const Eigen::Vector3d & to, double radius_m);
+
 }  // namespace restocker_task_executor

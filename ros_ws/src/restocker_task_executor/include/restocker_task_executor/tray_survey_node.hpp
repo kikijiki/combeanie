@@ -18,8 +18,10 @@
 #include <rclcpp_action/rclcpp_action.hpp>
 #include <restocker_interfaces/action/survey_tray.hpp>
 #include <restocker_interfaces/action/survey_viewpoint.hpp>
+#include <restocker_interfaces/action/turn_replace_product.hpp>
 #include <restocker_interfaces/msg/object_observation.hpp>
 #include <restocker_interfaces/msg/perception_frame.hpp>
+#include <restocker_interfaces/msg/tray_product_replaced.hpp>
 #include <restocker_interfaces/msg/tray_station_acquisition.hpp>
 #include <restocker_perception/survey_stations.hpp>
 #include <sensor_msgs/msg/image.hpp>
@@ -65,6 +67,7 @@ private:
   using TrayObservation = restocker_interfaces::msg::ObjectObservation;
   using TrayGoalHandle = rclcpp_action::ServerGoalHandle<SurveyTray>;
   using ViewpointGoalHandle = rclcpp_action::ClientGoalHandle<SurveyViewpoint>;
+  using TurnReplace = restocker_interfaces::action::TurnReplaceProduct;
 
   // What a child /survey_viewpoint leg produced, normalized for the survey's own outcome
   // mapping. Not a SurveyViewpoint result: a leg that never ran and a leg that was abandoned
@@ -109,6 +112,28 @@ private:
     const std::shared_ptr<TrayGoalHandle> & handle, const SurveyTray::Goal & goal,
     SurveyTray::Result & result);
   [[nodiscard]] LegResult run_leg(const SurveyViewpoint::Goal & goal);
+
+  // CMB-117B: one turn-and-replace cycle of the product named by `source_object_id`, standing at
+  // `from`. Blocks until the action is terminal (a cancel of this survey is forwarded and waited
+  // out, since the product may be in the gripper). `unavailable` means the action server was not
+  // there and nothing was sent.
+  struct TurnCycle
+  {
+    bool unavailable{false};
+    bool stopped_by_cancel{false};
+    std::uint8_t outcome{TurnReplace::Result::OUTCOME_UNSET};
+    std::string detail;
+    bool has_final_pose{false};
+    geometry_msgs::msg::Pose final_pose;
+    double retrack_latency_s{-1.0};
+    double elapsed_s{0.0};
+  };
+  [[nodiscard]] TurnCycle run_turn_cycle(
+    const std::string & source_object_id, const std::string & anchor_lane_id, double turn_deg,
+    const Eigen::Vector3d & from);
+  void publish_replaced(
+    const std::string & source_object_id, const Eigen::Vector3d & from, const Eigen::Vector3d & to,
+    bool final);
   // Folds one leg's first-hand motion evidence into this attempt's result (Milestone 10 §6,
   // Card 052): a leg that never issued a command leaves the prior state untouched, a leg
   // that may have moved clears the not-started claim, and the stop flag takes the leg's own
@@ -176,6 +201,14 @@ private:
   rclcpp::Subscription<restocker_interfaces::msg::PerceptionFrame>::SharedPtr
     overview_detection_subscription_;
   rclcpp_action::Client<SurveyViewpoint>::SharedPtr viewpoint_client_;
+  // CMB-117B. Null client when turn_replace_action is empty: no turns, as before.
+  rclcpp_action::Client<TurnReplace>::SharedPtr turn_client_;
+  rclcpp::Publisher<restocker_interfaces::msg::TrayProductReplaced>::SharedPtr replaced_publisher_;
+  TurnLedger turn_ledger_;
+  double turn_follow_radius_m_{0.035};
+  double turn_min_deg_{5.0};
+  double turn_expected_cycle_s_{70.0};
+  double turn_forward_m_{0.08};
   rclcpp_action::Server<SurveyTray>::SharedPtr server_;
   std::thread worker_;
   mutable std::mutex mutex_;

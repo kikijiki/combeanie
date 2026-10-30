@@ -182,6 +182,12 @@ public:
     // CMB-117: the tray's identity comes from a duty that names products (the learned duty).
     require_tray_identity_ = parameter<bool>("require_tray_identity", false);
     identity_relooks_ = parameter<std::int64_t>("identity_relooks", 3);
+    // CMB-117B: turn-and-replace in the confirm flow (0 turns nothing).
+    survey_max_turns_ = parameter<std::int64_t>("survey_max_turns_per_product", 0);
+    survey_turn_budget_s_ = parameter<double>("survey_turn_budget_s", 240.0);
+    if (survey_max_turns_ < 0 || survey_max_turns_ > 3 || !(survey_turn_budget_s_ >= 0.0)) {
+      throw std::invalid_argument("survey_max_turns_per_product must be in [0, 3]");
+    }
     // Milestone 10 §6 rung 3 (Card 052): how many attempts one lane gets per cycle before
     // rung 5 skips it for this cycle. The same value bounds one tray station's recoverable
     // failures before its rung 5 skip (the tray loop's own retry budget stays
@@ -376,6 +382,9 @@ private:
     // CMB-117: the expected SKU of every lane of a class that has a deficit. A lane that declares
     // no SKU takes any, so the class then restricts nothing (wanted_any).
     std::array<std::vector<std::string>, kProductClassSlots> wanted_skus{};
+    // CMB-117B: a lane of the class that has a deficit; the turn-and-replace action reserves
+    // against one (it never places anything there).
+    std::array<std::string, kProductClassSlots> anchor_lane{};
     std::array<bool, kProductClassSlots> wanted_any{};
     std::array<std::uint32_t, kProductClassSlots> back_stock{};
     std::array<bool, kProductClassSlots> has_valid_candidate{};
@@ -635,6 +644,9 @@ private:
       measured.front_stock[*slot] += deficit.value().held_count;
       measured.front_deficits[*slot] += deficit.value().deficit;
       if (deficit.value().deficit > 0U) {
+        if (measured.anchor_lane[*slot].empty()) {
+          measured.anchor_lane[*slot] = lane_id;
+        }
         if (lane->second.expected_sku) {
           auto & wanted = measured.wanted_skus[*slot];
           if (std::find(wanted.begin(), wanted.end(), *lane->second.expected_sku) ==
@@ -1629,6 +1641,13 @@ private:
     goal.refuted_positions.insert(
       goal.refuted_positions.end(), human_marks_.begin(), human_marks_.end());
     goal.max_relooks = static_cast<std::uint8_t>(identity_relooks_);
+    goal.max_turns_per_product = static_cast<std::uint8_t>(survey_max_turns_);
+    goal.turn_budget_s = survey_turn_budget_s_;
+    if (survey_max_turns_ > 0 && last_measurement_) {
+      if (const auto slot = class_slot(product_class); slot) {
+        goal.anchor_lane_id = last_measurement_->anchor_lane[*slot];
+      }
+    }
     if (require_tray_identity_ && last_measurement_) {
       if (const auto slot = class_slot(product_class);
         slot && !last_measurement_->wanted_any[*slot])
@@ -3071,6 +3090,8 @@ private:
   std::vector<geometry_msgs::msg::Point> human_marks_;
   bool require_tray_identity_{false};
   std::int64_t identity_relooks_{0};
+  std::int64_t survey_max_turns_{0};
+  double survey_turn_budget_s_{240.0};
   std::uint32_t sku_not_wanted_views_{0U};
   std::uint32_t identity_pending_views_{0U};
   std::uint32_t identity_close_views_{0U};

@@ -127,6 +127,43 @@ def test_handles_are_pose_gated_and_follow_the_object():
     assert assigner.refusals["outside"] == 1
 
 
+def test_a_replaced_product_is_found_again_at_its_new_pose_under_its_handle():
+    assigner = HandleAssigner(_manifest())
+    # Set down 8 cm toward the robot: outside the gate, so it is nobody's until announced.
+    assert assigner.assign([(0.0, -0.72), (0.0, -0.88)]) == [None, _manifest_object("sim:b")]
+    assert assigner.expect_move("sim:a", 0.12)
+    out = assigner.assign([(0.001, -0.72), (0.0, -0.88)])
+    assert [o.source_object_id for o in out] == ["sim:a", "sim:b"]
+    assert assigner.moving() == {}
+    # The reference followed it: the next look binds normally, and the old spot binds nothing.
+    assert assigner.assign([(0.002, -0.719)])[0].source_object_id == "sim:a"
+    assert assigner.assign([(0.0, -0.80)]) == [None]
+
+
+def test_an_announced_move_never_takes_another_instances_object_or_two_unexplained_ones():
+    assigner = HandleAssigner(_manifest())
+    assigner.expect_move("sim:a", 0.12)
+    # sim:b stands where it was: it keeps its own handle, nothing is left for sim:a.
+    out = assigner.assign([(0.0, -0.88)])
+    assert [o.source_object_id for o in out] == ["sim:b"]
+    assert assigner.moving() == {"sim:a": 0.12}
+    # Two unexplained objects in range: not a safe claim, so neither is named.
+    assert assigner.assign([(0.0, -0.72), (-0.06, -0.74)]) == [None, None]
+    assert "sim:a" in assigner.moving()
+    # The final notice ends the search and moves the reference to where it was set down.
+    assigner.settle_move("sim:a", (0.0, -0.72))
+    assert assigner.moving() == {}
+    assert assigner.assign([(0.0, -0.72)])[0].source_object_id == "sim:a"
+
+
+def test_an_announced_move_of_an_unknown_product_is_ignored():
+    assert not HandleAssigner(_manifest()).expect_move("sim:zzz", 0.12)
+
+
+def _manifest_object(name):
+    return next(o for o in _manifest() if o.source_object_id == name)
+
+
 def test_ambiguous_and_contested_detections_are_refused():
     assigner = HandleAssigner(_manifest())
     assert assigner.assign([(0.0, -0.84)]) == [None]

@@ -9,6 +9,7 @@
 #include "restocker_task_executor/tray_survey_node.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -256,6 +257,21 @@ TraySurveyNode::TraySurveyNode(const rclcpp::NodeOptions & options)
   }
 
   viewpoint_client_ = rclcpp_action::create_client<SurveyViewpoint>(node_, survey_action_name_);
+
+  // CMB-117B: the turn-and-replace action the confirm flow may call. Empty disables it.
+  const std::string turn_action = declare("turn_replace_action", std::string());
+  turn_min_deg_ = declare("turn_min_deg", turn_min_deg_);
+  turn_expected_cycle_s_ = declare("turn_expected_cycle_s", turn_expected_cycle_s_);
+  turn_follow_radius_m_ = declare("turn_follow_radius_m", turn_follow_radius_m_);
+  turn_forward_m_ = declare("turn_forward_m", turn_forward_m_);
+  const std::string replaced_topic = declare("replaced_topic", std::string());
+  if (!turn_action.empty()) {
+    turn_client_ = rclcpp_action::create_client<TurnReplace>(node_, turn_action);
+  }
+  if (!replaced_topic.empty()) {
+    replaced_publisher_ = node_->create_publisher<restocker_interfaces::msg::TrayProductReplaced>(
+      replaced_topic, rclcpp::QoS(rclcpp::KeepLast(10)).reliable());
+  }
 
   // The server's own callbacks stay non-blocking: handle_accepted starts the worker and
   // returns, which frees the default callback group for the cancel callback while a leg is in
@@ -638,24 +654,48 @@ void TraySurveyNode::execute(
     result.detail = transform.error().detail;
     return;
   }
-  const Eigen::Vector3d target(
+  Eigen::Vector3d target(
     selected->pose.pose.position.x, selected->pose.pose.position.y,
     selected->pose.pose.position.z);
+  // The selected candidate as it stands now: a turn-and-replace moves it (CMB-117B), and it is
+  // still the same tracked object.
+  TrayObservation current = *selected;
+  const Eigen::Vector3d selected_origin = target;
+  TurnPolicy turn_policy;
+  turn_policy.max_turns_per_product = goal.max_turns_per_product;
+  turn_policy.budget_s = goal.turn_budget_s;
+  turn_policy.min_turn_deg = turn_min_deg_;
+  turn_policy.expected_cycle_s = turn_expected_cycle_s_;
+  turn_policy.follow_radius_m = turn_follow_radius_m_;
+  turn_ledger_.set_policy(turn_policy);
+  // Turns are taken in place of azimuth moves, and only while the camera stands at the first
+  // look's azimuth (the ladder's suggested turn is relative to that view). A turn the action
+  // refused or could not finish switches them off for the rest of this survey.
+  bool turns_enabled = turn_client_ != nullptr && goal.max_turns_per_product > 0U &&
+    !goal.anchor_lane_id.empty() && !current.source_object_id.empty();
 
   // CMB-117: with a duty that carries an identity verdict, one candidate may need several close
   // views (the identity channel says "not yet"); each extra view stands at another azimuth about
   // the candidate. A duty that always carries an identity looks once, as before.
-  const std::size_t allowed_looks = logic_.identity_from_close_view ?
+  std::size_t allowed_looks = logic_.identity_from_close_view ?
     std::min<std::size_t>(1U + goal.max_relooks, 1U + relook_azimuths_deg_.size()) : 1U;
   ConfirmationEvaluation evaluation;
   // The camera's azimuth offset about the candidate for the next look (degrees), starting where
   // the first look stood. A pending verdict may carry the identity channel's own guidance (the
   // side it wants to see next); without it the configured sequence is used.
   double azimuth_offset_deg = 0.0;
+  std::size_t azimuth_relooks = 0U;
+  bool looked_after_turn = false;
   for (std::size_t look = 0U; look < allowed_looks; ++look) {
     restocker_perception::ConfirmationViewpointConfig look_config = confirm_;
-    if (look > 0U) {
-      double next_deg = relook_azimuths_deg_[look - 1U];
+    if (look > 0U && looked_after_turn) {
+      // After a replace the product is looked at again from the ordinary viewpoint.
+      azimuth_offset_deg = 0.0;
+    } else if (look > 0U) {
+      if (azimuth_relooks >= relook_azimuths_deg_.size()) {
+        break;
+      }
+      double next_deg = relook_azimuths_deg_[azimuth_relooks++];
       if (evaluation.associated_observation) {
         const auto & kinds = evaluation.associated_observation->identity_evidence_kinds;
         const auto & scores = evaluation.associated_observation->identity_evidence_scores;
@@ -675,6 +715,7 @@ void TraySurveyNode::execute(
       look_config.approach_in_shelf =
         Eigen::AngleAxisd(offset, Eigen::Vector3d::UnitZ()) * confirm_.approach_in_shelf;
     }
+    looked_after_turn = false;
     const restocker_perception::Result<restocker_perception::CameraViewpoint> viewpoint =
       restocker_perception::confirmation_viewpoint(
       target, transform.value(), look_config,
@@ -800,7 +841,7 @@ void TraySurveyNode::execute(
       return;
     }
 
-    evaluation = evaluate_confirmation(*selected, confirm_frames, logic_, goal.wanted_skus);
+    evaluation = evaluate_confirmation(current, confirm_frames, logic_, goal.wanted_skus);
     if (evaluation.verdict != ConfirmationVerdict::kIdentityPending) {
       break;
     }
@@ -808,6 +849,100 @@ void TraySurveyNode::execute(
     RCLCPP_INFO(
       node_->get_logger(), "close view %u of '%s' left the identity pending: %s",
       result.close_views, selected->sku.c_str(), evaluation.detail.c_str());
+
+    // CMB-117B: a turn the ladder asked for, if one is allowed, before the azimuth re-looks.
+    if (!turns_enabled || azimuth_offset_deg != 0.0) {
+      continue;
+    }
+    const Eigen::Vector2d at(target.x(), target.y());
+    const std::optional<double> suggestion = evaluation.associated_observation ?
+      suggested_turn_deg(*evaluation.associated_observation) : std::nullopt;
+    const TurnDecision decision = turn_ledger_.decide(at, suggestion);
+    if (decision.kind != TurnDecisionKind::kTurn) {
+      ++result.turns_declined;
+      RCLCPP_INFO(
+        node_->get_logger(), "no turn for '%s': %s", current.source_object_id.c_str(),
+        turn_decision_name(decision.kind));
+      if (decision.kind == TurnDecisionKind::kTurnsExhausted ||
+        decision.kind == TurnDecisionKind::kBudgetExhausted ||
+        decision.kind == TurnDecisionKind::kRefusedBefore)
+      {
+        turns_enabled = false;
+      }
+      continue;
+    }
+    if (stop_requested()) {
+      finish_early_stop(result);
+      return;
+    }
+    feedback->phase = SurveyTray::Feedback::PHASE_CONFIRMING;
+    handle->publish_feedback(feedback);
+    RCLCPP_INFO(
+      node_->get_logger(), "turning '%s' by %.1f deg (suggested %.1f) and setting it down",
+      current.source_object_id.c_str(), decision.turn_deg, *suggestion);
+    const TurnCycle cycle =
+      run_turn_cycle(current.source_object_id, goal.anchor_lane_id, decision.turn_deg, target);
+    if (cycle.unavailable) {
+      turns_enabled = false;
+      continue;
+    }
+    // The arm moved for any outcome but a refusal or failure before the grasp.
+    namespace TR = restocker_interfaces::action;
+    using Out = TR::TurnReplaceProduct::Result;
+    const bool arm_moved = cycle.outcome != Out::OUTCOME_REFUSED_UNCHANGED &&
+      cycle.outcome != Out::OUTCOME_FAILED_UNCHANGED;
+    if (arm_moved) {
+      result.motion_definitely_not_started = false;
+      result.execution_reached_terminal_stop = cycle.outcome != Out::OUTCOME_HELD_OPERATOR_REQUIRED &&
+        cycle.outcome != Out::OUTCOME_CANCELED;
+    }
+    const bool moved = cycle.has_final_pose && (
+      cycle.outcome == Out::OUTCOME_TURNED_AND_REPLACED ||
+      cycle.outcome == Out::OUTCOME_REPLACED_NOT_RETRACKED ||
+      cycle.outcome == Out::OUTCOME_DISPLACED_RELEASED);
+    Eigen::Vector3d placed = target;
+    if (moved) {
+      placed = Eigen::Vector3d(
+        cycle.final_pose.position.x, cycle.final_pose.position.y, target.z());
+    }
+    const bool good = cycle.outcome == Out::OUTCOME_TURNED_AND_REPLACED ||
+      cycle.outcome == Out::OUTCOME_REPLACED_NOT_RETRACKED;
+    turn_ledger_.note_cycle(
+      at, Eigen::Vector2d(placed.x(), placed.y()), cycle.elapsed_s, moved, !good);
+    publish_replaced(current.source_object_id, target, placed, true);
+    if (cycle.stopped_by_cancel || cycle.outcome == Out::OUTCOME_CANCELED) {
+      finish_early_stop(result);
+      return;
+    }
+    if (good) {
+      ++result.turn_cycles;
+    } else {
+      ++result.turn_cycles_unchanged;
+      turns_enabled = false;
+    }
+    if (moved) {
+      // The same tracked object at its new pose: the candidate, the selection and the look target
+      // follow it, so the feed-order judgment and the confirm association use where it stands.
+      relocate_candidate(candidates, target, placed, logic_.association_radius_m);
+      relocate_candidate(result.overview_candidates, target, placed, logic_.association_radius_m);
+      target = placed;
+      current.pose.pose.position.x = placed.x();
+      current.pose.pose.position.y = placed.y();
+      current.pose.pose.position.z = placed.z();
+      result.selected_displacement_m = (placed - selected_origin).norm();
+    }
+    if (cycle.outcome == Out::OUTCOME_HELD_OPERATOR_REQUIRED) {
+      result.outcome = SurveyTray::Result::OUTCOME_UNAVAILABLE;
+      result.failed_station = "turn_replace";
+      result.detail = "the product could not be released by the turn-and-replace cycle: " +
+        cycle.detail;
+      RCLCPP_ERROR(node_->get_logger(), "tray survey aborted: %s", result.detail.c_str());
+      return;
+    }
+    if (good) {
+      ++allowed_looks;  // the replace buys the re-look it exists for
+      looked_after_turn = true;
+    }
   }
 
   if (evaluation.verdict == ConfirmationVerdict::kNoObservation &&
@@ -820,6 +955,7 @@ void TraySurveyNode::execute(
   }
   switch (evaluation.verdict) {
     case ConfirmationVerdict::kConfirmed:
+      result.selected_candidate = current;
       result.outcome = SurveyTray::Result::OUTCOME_CONFIRMED;
       result.detail = evaluation.detail;
       if (evaluation.associated_observation) {
@@ -857,6 +993,7 @@ void TraySurveyNode::execute(
       result.detail = evaluation.detail;
       return;
   }
+  result.selected_candidate = current;
   result.detail = evaluation.detail;
   if (evaluation.associated_observation) {
     result.refuting_observation = *evaluation.associated_observation;
@@ -979,6 +1116,115 @@ TraySurveyNode::LegResult TraySurveyNode::run_leg(const SurveyViewpoint::Goal & 
     outcome.detail += " (this survey was canceled while the leg was finishing)";
   }
   return outcome;
+}
+
+void TraySurveyNode::publish_replaced(
+  const std::string & source_object_id, const Eigen::Vector3d & from, const Eigen::Vector3d & to,
+  const bool final)
+{
+  if (!replaced_publisher_) {
+    return;
+  }
+  restocker_interfaces::msg::TrayProductReplaced message;
+  message.header.stamp = node_->now();
+  message.header.frame_id = planning_frame_;
+  message.source_object_id = source_object_id;
+  message.origin.x = from.x();
+  message.origin.y = from.y();
+  message.origin.z = from.z();
+  message.placed.x = to.x();
+  message.placed.y = to.y();
+  message.placed.z = to.z();
+  message.expect_within_m = turn_forward_m_ + 0.04;
+  message.is_final = final;
+  replaced_publisher_->publish(message);
+}
+
+TraySurveyNode::TurnCycle TraySurveyNode::run_turn_cycle(
+  const std::string & source_object_id, const std::string & anchor_lane_id, const double turn_deg,
+  const Eigen::Vector3d & from)
+{
+  TurnCycle cycle;
+  const auto started = std::chrono::steady_clock::now();
+  const auto finish_timing = [&]() {
+      cycle.elapsed_s = std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - started).count();
+    };
+  if (!turn_client_->wait_for_action_server(std::chrono::seconds(2))) {
+    cycle.unavailable = true;
+    cycle.detail = "the turn-and-replace action server was not available";
+    RCLCPP_WARN(node_->get_logger(), "%s", cycle.detail.c_str());
+    return cycle;
+  }
+  TurnReplace::Goal goal;
+  goal.source_object_id = source_object_id;
+  goal.anchor_lane_id = anchor_lane_id;
+  goal.turn_deg = static_cast<float>(turn_deg);
+  goal.forward_m = static_cast<float>(turn_forward_m_);
+  auto announced = std::make_shared<std::atomic<bool>>(false);
+  rclcpp_action::Client<TurnReplace>::SendGoalOptions options;
+  // From the detach on, the product may be found at its new place: the identity duty is told so
+  // it keeps naming the object there while the replace waits for the world state to re-track it.
+  options.feedback_callback =
+    [this, announced, source_object_id, from](
+    rclcpp_action::ClientGoalHandle<TurnReplace>::SharedPtr,
+    const std::shared_ptr<const TurnReplace::Feedback> feedback) {
+      if (feedback && !announced->load() &&
+        (feedback->state == "detach" || feedback->state == "retreat" ||
+        feedback->state == "await_retrack"))
+      {
+        announced->store(true);
+        publish_replaced(source_object_id, from, from, false);
+      }
+    };
+  auto send = turn_client_->async_send_goal(goal, options);
+  while (send.wait_for(std::chrono::milliseconds(50)) != std::future_status::ready) {
+    if (shutdown_requested()) {
+      cycle.stopped_by_cancel = true;
+      finish_timing();
+      return cycle;
+    }
+  }
+  const auto handle = send.get();
+  if (!handle) {
+    cycle.unavailable = true;
+    cycle.detail = "the turn-and-replace action server rejected the goal";
+    RCLCPP_WARN(node_->get_logger(), "%s", cycle.detail.c_str());
+    finish_timing();
+    return cycle;
+  }
+  auto result_future = turn_client_->async_get_result(handle);
+  bool cancel_sent = false;
+  while (result_future.wait_for(std::chrono::milliseconds(50)) != std::future_status::ready) {
+    if (stop_requested() && !cancel_sent) {
+      // The product may be in the gripper: cancel and wait for the action's own terminal result.
+      cycle.stopped_by_cancel = true;
+      (void)turn_client_->async_cancel_goal(handle);
+      cancel_sent = true;
+    }
+    if (shutdown_requested()) {
+      cycle.stopped_by_cancel = true;
+      finish_timing();
+      return cycle;
+    }
+  }
+  const auto wrapped = result_future.get();
+  if (wrapped.result) {
+    cycle.outcome = wrapped.result->outcome;
+    cycle.detail = wrapped.result->detail;
+    cycle.has_final_pose = wrapped.result->has_final_pose;
+    cycle.final_pose = wrapped.result->final_pose;
+    cycle.retrack_latency_s = wrapped.result->retrack_latency_s;
+  } else {
+    cycle.outcome = TurnReplace::Result::OUTCOME_HELD_OPERATOR_REQUIRED;
+    cycle.detail = "the turn-and-replace goal ended without a result";
+  }
+  finish_timing();
+  RCLCPP_INFO(
+    node_->get_logger(), "turn-and-replace of '%s': outcome %u in %.1f s, re-track %.2f s: %s",
+    source_object_id.c_str(), static_cast<unsigned>(cycle.outcome), cycle.elapsed_s,
+    cycle.retrack_latency_s, cycle.detail.c_str());
+  return cycle;
 }
 
 void TraySurveyNode::note_leg_evidence(const LegResult & leg, SurveyTray::Result & result)

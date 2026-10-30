@@ -12,6 +12,10 @@
 # the instance whose reference position is nearest within ``association_radius_m`` and clear of
 # the runner-up by ``ambiguity_margin_m``; two proposals claiming one instance are both refused.
 # The reference follows the object once bound.
+#
+# A product set down elsewhere on purpose (CMB-117B, the turn-and-replace cycle) is announced: until
+# it is found again, the one unclaimed proposal within the announced radius of where it stood, which
+# no other instance's reference accounts for, is that product.
 
 from __future__ import annotations
 
@@ -76,6 +80,58 @@ class HandleAssigner:
         self.ambiguity_margin_m = ambiguity_margin_m
         self._instances = [_Instance(o, (o.position[0], o.position[1])) for o in manifest]
         self.refusals: dict[str, int] = {"outside": 0, "ambiguous": 0, "contested": 0}
+        # source_object_id -> search radius, for products announced as moving.
+        self._moving: dict[str, float] = {}
+
+    def expect_move(self, source_object_id: str, radius_m: float) -> bool:
+        """Let the instance be found again within ``radius_m`` of its reference."""
+        if not any(inst.obj.source_object_id == source_object_id for inst in self._instances):
+            return False
+        self._moving[source_object_id] = float(radius_m)
+        return True
+
+    def settle_move(self, source_object_id: str, centre: tuple[float, float] | None) -> None:
+        """The product was set down at ``centre`` (None: it did not move): end the search."""
+        self._moving.pop(source_object_id, None)
+        if centre is None:
+            return
+        for inst in self._instances:
+            if inst.obj.source_object_id == source_object_id:
+                inst.reference = (float(centre[0]), float(centre[1]))
+
+    def moving(self) -> dict[str, float]:
+        return dict(self._moving)
+
+    def _claim_moved(self, centres, proposed: list[int | None]) -> None:
+        """Give each announced product the unclaimed proposal nearest to where it stood."""
+        for source_id, radius in list(self._moving.items()):
+            index = next(
+                (
+                    i
+                    for i, inst in enumerate(self._instances)
+                    if inst.obj.source_object_id == source_id
+                ),
+                None,
+            )
+            if index is None or index in proposed:
+                continue
+            ref = self._instances[index].reference
+            options = sorted(
+                (math.hypot(cx - ref[0], cy - ref[1]), c)
+                for c, (cx, cy) in enumerate(centres)
+                if proposed[c] is None
+                and math.hypot(cx - ref[0], cy - ref[1]) <= radius
+                and all(
+                    other is self._instances[index]
+                    or math.hypot(cx - other.reference[0], cy - other.reference[1])
+                    > self.association_radius_m
+                    for other in self._instances
+                )
+            )
+            # Several candidates mean several unexplained objects: not a safe claim.
+            if len(options) == 1:
+                proposed[options[0][1]] = index
+                del self._moving[source_id]
 
     def assign(self, centres: list[tuple[float, float]]) -> list[ManifestObject | None]:
         """The instance each centre takes, decided against the references at the start."""
@@ -95,6 +151,8 @@ class HandleAssigner:
                 proposed.append(None)
                 continue
             proposed.append(distances[0][1])
+        if self._moving:
+            self._claim_moved(centres, proposed)
         out: list[ManifestObject | None] = []
         for (cx, cy), index in zip(centres, proposed, strict=True):
             if index is None:

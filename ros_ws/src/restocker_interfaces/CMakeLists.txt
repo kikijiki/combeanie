@@ -44,6 +44,7 @@ rosidl_generate_interfaces(
   "msg/SimulationAttachmentState.msg"
   "msg/TaskReservation.msg"
   "msg/TrackedObject.msg"
+  "msg/TrayProductReplaced.msg"
   "msg/TrayStationAcquisition.msg"
   "msg/WorldStateEvent.msg"
   "msg/WorldStateOperationStatus.msg"

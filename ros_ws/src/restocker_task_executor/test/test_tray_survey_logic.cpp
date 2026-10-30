@@ -7,6 +7,8 @@
 #include <Eigen/Geometry>
 
 #include <cstdint>
+#include <limits>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -1226,6 +1228,128 @@ TEST(TraySurveyIdentity, AnObservationWithNoVerdictIsPendingOnlyForADutyThatCarr
   EXPECT_EQ(evaluate_confirmation(selected, named, config).verdict, ConfirmationVerdict::kConfirmed);
 }
 
+
+
+// -- turn-and-replace bookkeeping (CMB-117B) ----------------------------------------------------
+
+[[nodiscard]] Observation pending_with_turn(double x, double y, double suggested_turn_deg)
+{
+  Observation message = observation(x, y, 0.8, Observation::PRODUCT_CLASS_CAN);
+  message.identity_evidence_kinds = {"relook_azimuth_delta_deg"};
+  message.identity_evidence_scores = {static_cast<float>(-suggested_turn_deg)};
+  return message;
+}
+
+TEST(TurnLedger, ReadsTheSuggestedTurnFromTheCameraAzimuthDelta)
+{
+  EXPECT_NEAR(*suggested_turn_deg(pending_with_turn(0.0, 0.0, 120.0)), 120.0, 1e-4);
+  EXPECT_NEAR(*suggested_turn_deg(pending_with_turn(0.0, 0.0, -30.0)), -30.0, 1e-4);
+  EXPECT_FALSE(suggested_turn_deg(observation(0.0, 0.0, 0.8, Observation::PRODUCT_CLASS_CAN)));
+}
+
+TEST(TurnLedger, ClampsEveryTurnToFortyFiveDegrees)
+{
+  const TurnLedger ledger;
+  const Eigen::Vector2d at(0.3, -0.6);
+  const TurnDecision big = ledger.decide(at, 170.0);
+  EXPECT_EQ(big.kind, TurnDecisionKind::kTurn);
+  EXPECT_DOUBLE_EQ(big.turn_deg, 45.0);
+  EXPECT_DOUBLE_EQ(ledger.decide(at, -90.0).turn_deg, -45.0);
+  EXPECT_DOUBLE_EQ(ledger.decide(at, 20.0).turn_deg, 20.0);
+}
+
+TEST(TurnLedger, NoTurnWithoutUsableGuidance)
+{
+  const TurnLedger ledger;
+  const Eigen::Vector2d at(0.3, -0.6);
+  EXPECT_EQ(ledger.decide(at, std::nullopt).kind, TurnDecisionKind::kNoGuidance);
+  EXPECT_EQ(ledger.decide(at, 2.0).kind, TurnDecisionKind::kTurnTooSmall);
+  EXPECT_EQ(
+    ledger.decide(at, std::numeric_limits<double>::quiet_NaN()).kind,
+    TurnDecisionKind::kNoGuidance);
+}
+
+TEST(TurnLedger, AProductGetsAtMostThreeTurnsFollowedAcrossItsReplacements)
+{
+  TurnPolicy policy;
+  policy.budget_s = 1000.0;
+  TurnLedger ledger(policy);
+  Eigen::Vector2d at(0.30, -0.60);
+  for (int cycle = 0; cycle < 3; ++cycle) {
+    ASSERT_EQ(ledger.decide(at, 40.0).kind, TurnDecisionKind::kTurn) << cycle;
+    const Eigen::Vector2d next = at + Eigen::Vector2d(0.0, 0.08);
+    ledger.note_cycle(at, next, 62.0, true, false);
+    at = next;
+    EXPECT_EQ(ledger.turns_of(at), static_cast<std::uint32_t>(cycle + 1));
+  }
+  EXPECT_EQ(ledger.decide(at, 40.0).kind, TurnDecisionKind::kTurnsExhausted);
+  // Another product, 10 cm to the side, has its own count.
+  EXPECT_EQ(ledger.decide(at + Eigen::Vector2d(0.10, 0.0), 40.0).kind, TurnDecisionKind::kTurn);
+}
+
+TEST(TurnLedger, ThePerProductCycleBudgetStopsTurnsBeforeTheCountDoes)
+{
+  TurnPolicy policy;
+  policy.budget_s = 150.0;
+  policy.expected_cycle_s = 70.0;
+  TurnLedger ledger(policy);
+  const Eigen::Vector2d at(0.3, -0.6);
+  ledger.note_cycle(at, at, 80.0, true, false);
+  // 80 spent + 70 expected is 150: still within the budget.
+  EXPECT_EQ(ledger.decide(at, 40.0).kind, TurnDecisionKind::kTurn);
+  ledger.note_cycle(at, at, 10.0, true, false);
+  EXPECT_EQ(ledger.decide(at, 40.0).kind, TurnDecisionKind::kBudgetExhausted);
+}
+
+TEST(TurnLedger, ARefusedTurnIsNotRetriedForThatProduct)
+{
+  TurnLedger ledger;
+  const Eigen::Vector2d at(0.3, -0.6);
+  ledger.note_cycle(at, at, 1.0, false, true);
+  EXPECT_EQ(ledger.decide(at, 40.0).kind, TurnDecisionKind::kRefusedBefore);
+  EXPECT_EQ(ledger.turns_of(at), 0U);
+}
+
+TEST(TurnLedger, ARelocatedCandidateIsTheSameObjectAtItsNewPose)
+{
+  std::vector<Observation> candidates{
+    observation(0.30, -0.60, 0.8, Observation::PRODUCT_CLASS_CAN, 0.9F, "SIM-CAN-STD"),
+    observation(0.30, -0.66, 0.8, Observation::PRODUCT_CLASS_CAN),
+    observation(0.40, -0.60, 0.8, Observation::PRODUCT_CLASS_CAN)};
+  candidates[0].source_object_id = "sim:stock_001";
+  ASSERT_TRUE(relocate_candidate(
+      candidates, Eigen::Vector3d(0.30, -0.60, 0.8), Eigen::Vector3d(0.30, -0.52, 0.8), 0.035));
+  EXPECT_EQ(candidates[0].source_object_id, "sim:stock_001");
+  EXPECT_EQ(candidates[0].sku, "SIM-CAN-STD");
+  EXPECT_DOUBLE_EQ(candidates[0].pose.pose.position.y, -0.52);
+  EXPECT_DOUBLE_EQ(candidates[1].pose.pose.position.y, -0.66);
+  EXPECT_FALSE(relocate_candidate(
+      candidates, Eigen::Vector3d(0.9, 0.9, 0.8), Eigen::Vector3d(0.9, 1.0, 0.8), 0.035));
+}
+
+TEST(TurnLedger, ARelocatedFrontStaysTheFrontOfItsColumnAndTheOthersStayBehind)
+{
+  // dense_feed_order: shelf frame at (0, -0.55); the front of a column is the largest shelf y,
+  // i.e. the product nearest the robot, which is the direction a replacement moves a product.
+  std::vector<Observation> column{
+    observation(0.0, -0.05, 0.8, Observation::PRODUCT_CLASS_CAN),
+    observation(0.0, -0.11, 0.8, Observation::PRODUCT_CLASS_CAN),
+    observation(0.0, -0.17, 0.8, Observation::PRODUCT_CLASS_CAN)};
+  const FeedOrder feed = dense_feed_order();
+  const auto before = feed_column_fronts(column, feed);
+  ASSERT_TRUE(relocate_candidate(
+      column, Eigen::Vector3d(0.0, -0.05, 0.8), Eigen::Vector3d(0.0, 0.03, 0.8), 0.035));
+  const auto after = feed_column_fronts(column, feed);
+  EXPECT_EQ(before, after);
+  EXPECT_TRUE(after[0]);
+  EXPECT_FALSE(after[1]);
+  EXPECT_FALSE(after[2]);
+  const CandidateSelection selection = select_feed_front_candidate(
+    column, Observation::PRODUCT_CLASS_CAN, false, "", {}, 0.04, feed);
+  ASSERT_TRUE(selection.selected);
+  EXPECT_DOUBLE_EQ(selection.selected->pose.pose.position.y, 0.03);
+  EXPECT_EQ(selection.feed_blocked_candidates, 2U);
+}
 
 }  // namespace
 }  // namespace restocker_task_executor

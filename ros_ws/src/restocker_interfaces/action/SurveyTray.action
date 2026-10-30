@@ -70,6 +70,17 @@ string[] wanted_skus
 # candidate. Zero looks once. Ignored when the close view always carries an identity (the legacy
 # class-signature duty).
 uint8 max_relooks
+# CMB-117B (additive). Turn-and-replace in the confirm flow: when a close view ends "not yet" and
+# the identity channel suggests a turn, the survey may call /turn_replace_product (at most
+# max_turns_per_product times for one product, each by clamp(suggested, -45, +45) degrees, within
+# turn_budget_s of replace cycles per product) and re-look from the ordinary viewpoint at the
+# product's new pose, which it treats as the same tracked object. Zero max_turns_per_product turns
+# nothing (the azimuth re-looks above are used). anchor_lane_id names a lane the product would be
+# admitted to under the ordinary selection rules; the replace action needs one and never places
+# anything there. An empty anchor_lane_id also turns nothing.
+uint8 max_turns_per_product
+float64 turn_budget_s
+string anchor_lane_id
 
 # Zero takes the /survey_viewpoint server's configured default for each.
 float64 position_tolerance_m
@@ -146,6 +157,15 @@ uint8 refutation
 # and how many of them ended "not yet".
 uint32 close_views
 uint32 identity_pending_views
+# CMB-117B. Replace cycles this survey ran (turned and set down), cycles the replace action refused
+# or failed without moving the product, and the turn decisions refused before calling (no guidance,
+# count or budget exhausted).
+uint32 turn_cycles
+uint32 turn_cycles_unchanged
+uint32 turns_declined
+# The overview candidate and the selected candidate, when the product was replaced, are returned at
+# the pose it was set down at; this is how far it moved in total (meters, 0 when never replaced).
+float64 selected_displacement_m
 # CMB-117. Class/SKU-matching candidates that stand behind a tray product the identity channel left
 # unnamed (a feed column's front the arm will never take). They are not feed-order blocked: nothing
 # will change until a human clears the front, so the caller treats them as stock it cannot reach.

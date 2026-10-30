@@ -672,4 +672,128 @@ AbsenceProbeVerdict classify_absence_probe(
   return framed_unhealthy ? AbsenceProbeVerdict::kNoEvidence : AbsenceProbeVerdict::kNotCovered;
 }
 
+// -- turn-and-replace bookkeeping (CMB-117B) ------------------------------------------------------
+
+const char * turn_decision_name(const TurnDecisionKind kind) noexcept
+{
+  switch (kind) {
+    case TurnDecisionKind::kTurn: return "turn";
+    case TurnDecisionKind::kNoGuidance: return "no turn guidance";
+    case TurnDecisionKind::kTurnTooSmall: return "suggested turn too small";
+    case TurnDecisionKind::kTurnsExhausted: return "turn count exhausted";
+    case TurnDecisionKind::kBudgetExhausted: return "turn budget exhausted";
+    case TurnDecisionKind::kRefusedBefore: return "a turn of this product was refused";
+  }
+  return "unknown";
+}
+
+std::optional<double> suggested_turn_deg(const TrayObservation & observation)
+{
+  const auto & kinds = observation.identity_evidence_kinds;
+  const auto & scores = observation.identity_evidence_scores;
+  for (std::size_t index = 0U; index < kinds.size() && index < scores.size(); ++index) {
+    if (kinds[index] == "relook_azimuth_delta_deg" && std::isfinite(scores[index])) {
+      // The duty stores the camera's azimuth delta, which is the negated product turn.
+      return -static_cast<double>(scores[index]);
+    }
+  }
+  return std::nullopt;
+}
+
+const TurnLedger::Entry * TurnLedger::find(const Eigen::Vector2d & position) const
+{
+  const Entry * best = nullptr;
+  double best_distance = policy_.follow_radius_m;
+  for (const Entry & entry : entries_) {
+    const double distance = (entry.position - position).norm();
+    if (distance <= best_distance) {
+      best = &entry;
+      best_distance = distance;
+    }
+  }
+  return best;
+}
+
+TurnDecision TurnLedger::decide(
+  const Eigen::Vector2d & position, const std::optional<double> suggested_deg) const
+{
+  if (!suggested_deg || !std::isfinite(*suggested_deg)) {
+    return {TurnDecisionKind::kNoGuidance, 0.0};
+  }
+  const double turn = std::clamp(*suggested_deg, -policy_.max_turn_deg, policy_.max_turn_deg);
+  if (std::abs(turn) < policy_.min_turn_deg) {
+    return {TurnDecisionKind::kTurnTooSmall, 0.0};
+  }
+  if (const Entry * entry = find(position); entry != nullptr) {
+    if (entry->refused) {
+      return {TurnDecisionKind::kRefusedBefore, 0.0};
+    }
+    if (entry->turns >= policy_.max_turns_per_product) {
+      return {TurnDecisionKind::kTurnsExhausted, 0.0};
+    }
+    if (entry->spent_s + policy_.expected_cycle_s > policy_.budget_s) {
+      return {TurnDecisionKind::kBudgetExhausted, 0.0};
+    }
+  } else if (policy_.max_turns_per_product == 0U || policy_.expected_cycle_s > policy_.budget_s) {
+    return {TurnDecisionKind::kTurnsExhausted, 0.0};
+  }
+  return {TurnDecisionKind::kTurn, turn};
+}
+
+void TurnLedger::note_cycle(
+  const Eigen::Vector2d & from, const Eigen::Vector2d & to, const double seconds, const bool moved,
+  const bool refused)
+{
+  Entry * entry = nullptr;
+  const Entry * known = find(from);
+  for (Entry & candidate : entries_) {
+    if (&candidate == known) {
+      entry = &candidate;
+    }
+  }
+  if (entry == nullptr) {
+    entries_.push_back(Entry{from, 0U, 0.0, false});
+    entry = &entries_.back();
+  }
+  entry->spent_s += std::max(0.0, seconds);
+  if (!refused) {
+    ++entry->turns;
+  }
+  entry->refused = entry->refused || refused;
+  if (moved) {
+    entry->position = to;
+  }
+}
+
+std::uint32_t TurnLedger::turns_of(const Eigen::Vector2d & position) const
+{
+  const Entry * entry = find(position);
+  return entry != nullptr ? entry->turns : 0U;
+}
+
+bool relocate_candidate(
+  std::vector<TrayObservation> & candidates, const Eigen::Vector3d & from,
+  const Eigen::Vector3d & to, const double radius_m)
+{
+  TrayObservation * best = nullptr;
+  double best_distance = radius_m;
+  for (TrayObservation & candidate : candidates) {
+    const Eigen::Vector3d at(
+      candidate.pose.pose.position.x, candidate.pose.pose.position.y,
+      candidate.pose.pose.position.z);
+    const double distance = (at - from).norm();
+    if (distance <= best_distance) {
+      best = &candidate;
+      best_distance = distance;
+    }
+  }
+  if (best == nullptr) {
+    return false;
+  }
+  best->pose.pose.position.x = to.x();
+  best->pose.pose.position.y = to.y();
+  best->pose.pose.position.z = to.z();
+  return true;
+}
+
 }  // namespace restocker_task_executor

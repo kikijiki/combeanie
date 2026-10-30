@@ -35,7 +35,7 @@ import numpy as np
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
-from restocker_interfaces.msg import ObjectObservation
+from restocker_interfaces.msg import ObjectObservation, TrayProductReplaced
 from restocker_interfaces.srv import IdentifyObject
 from sensor_msgs.msg import CameraInfo, Image
 import tf2_ros
@@ -97,6 +97,7 @@ class LearnedTrayPerception(Node):
             ("overview_topic", "/perception/tray_candidates"),
             ("confirm_topic", "/perception/object_observations"),
             ("target_topic", "/perception/tray_confirm_target"),
+            ("replaced_topic", "/perception/tray_product_replaced"),
             ("overview_backend_name", "wrist_rgbd_tray_overview"),
             ("confirm_backend_name", "wrist_rgbd_tray_confirm"),
             ("backend_version", "learned-1.0.0"),
@@ -157,6 +158,9 @@ class LearnedTrayPerception(Node):
         self.create_subscription(Image, get("colour_topic"), self._on_colour, sensor_qos)
         self.create_subscription(Image, get("depth_topic"), self._on_depth, sensor_qos)
         self.create_subscription(PointStamped, get("target_topic"), self._on_target, qos)
+        self.create_subscription(
+            TrayProductReplaced, get("replaced_topic"), self._on_replaced, qos
+        )
         self._client = None
         if self._source == "learned":
             self._client = self.create_client(IdentifyObject, get("identify_service"))
@@ -180,6 +184,27 @@ class LearnedTrayPerception(Node):
         self._target = _Target(message.point.x, message.point.y, time.monotonic(), state="waiting")
         self.get_logger().info(
             f"confirm target announced at ({message.point.x:.3f}, {message.point.y:.3f})"
+        )
+
+    def _on_replaced(self, message: TrayProductReplaced) -> None:
+        """A product was turned and set down elsewhere: keep naming it at its new pose."""
+        name = message.source_object_id
+        if message.is_final:
+            moved = (
+                math.hypot(
+                    message.placed.x - message.origin.x, message.placed.y - message.origin.y
+                )
+                > 0.01
+            )
+            self._assigner.settle_move(
+                name, (message.placed.x, message.placed.y) if moved else None
+            )
+        else:
+            self._assigner.expect_move(name, float(message.expect_within_m))
+        self.get_logger().info(
+            f"{name} replaced ({'final' if message.is_final else 'released'}): "
+            f"from ({message.origin.x:.3f}, {message.origin.y:.3f}) "
+            f"to ({message.placed.x:.3f}, {message.placed.y:.3f})"
         )
 
     def _on_depth(self, message: Image) -> None:

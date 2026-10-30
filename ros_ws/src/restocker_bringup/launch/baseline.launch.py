@@ -75,7 +75,17 @@ def generate_launch_description() -> LaunchDescription:
     attachment_adapter = LaunchConfiguration("attachment_adapter")
     task_coordinator = LaunchConfiguration("task_coordinator")
     survey_viewpoint = LaunchConfiguration("survey_viewpoint")
-    turn_replace = LaunchConfiguration("turn_replace")
+    survey_turn_replace = LaunchConfiguration("survey_turn_replace")
+    # The turn-and-replace server runs when asked for directly or for the survey's use (CMB-117B).
+    turn_replace = PythonExpression(
+        [
+            "'",
+            LaunchConfiguration("turn_replace"),
+            "' == 'true' or '",
+            survey_turn_replace,
+            "' == 'true'",
+        ]
+    )
     lane_survey = LaunchConfiguration("lane_survey")
     tray_survey = LaunchConfiguration("tray_survey")
     # CMB-117 (see simulation.launch.py): `class`, `learned` or `ground_truth`. The survey and the
@@ -462,6 +472,17 @@ def generate_launch_description() -> LaunchDescription:
                 "confirm_standoff_m": ParameterValue(
                     LaunchConfiguration("tray_confirm_standoff_m"), value_type=float
                 ),
+                # CMB-117B: a "not yet" close view may turn the product (action below) and re-look.
+                "turn_replace_action": PythonExpression(
+                    ["'/turn_replace_product' if '", survey_turn_replace, "' == 'true' else ''"]
+                ),
+                "replaced_topic": PythonExpression(
+                    [
+                        "'/perception/tray_product_replaced' if '",
+                        survey_turn_replace,
+                        "' == 'true' else ''",
+                    ]
+                ),
                 "confirm_target_topic": PythonExpression(
                     ["'/perception/tray_confirm_target' if ", identity_named, " else ''"]
                 ),
@@ -511,6 +532,10 @@ def generate_launch_description() -> LaunchDescription:
                 # A tray whose products are named by the learned duty: an object with no usable
                 # SKU is not a candidate the unpinned skip path may transfer.
                 "require_tray_identity": ParameterValue(identity_named, value_type=bool),
+                "survey_max_turns_per_product": ParameterValue(
+                    PythonExpression(["3 if '", survey_turn_replace, "' == 'true' else 0"]),
+                    value_type=int,
+                ),
             }
         ],
         condition=IfCondition(autonomous_campaign),
@@ -819,6 +844,15 @@ def generate_launch_description() -> LaunchDescription:
                 description=(
                     "Start the turn-and-replace action server (/turn_replace_product). Shares the "
                     "motion backend with the coordinator and the survey: leave those off"
+                ),
+            ),
+            DeclareLaunchArgument(
+                "survey_turn_replace",
+                default_value="false",
+                description=(
+                    "CMB-117B: the tray survey may turn a product its identity channel could not "
+                    "name yet (/turn_replace_product, at most 3 turns per product) and look again. "
+                    "Starts the turn-and-replace server beside the coordinator"
                 ),
             ),
             DeclareLaunchArgument(

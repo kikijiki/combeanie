@@ -68,6 +68,7 @@ template<typename T>
     case ProductClass::Can:
     case ProductClass::SmallBottle:
     case ProductClass::LargeBottle:
+    case ProductClass::ContourBottle:
       return true;
     case ProductClass::Box:
     case ProductClass::Unknown:

@@ -43,6 +43,9 @@ template<typename T>
   if (value == "box") {
     return CatalogProductClass::Box;
   }
+  if (value == "contour_bottle") {
+    return CatalogProductClass::ContourBottle;
+  }
   return std::nullopt;
 }
 
@@ -204,11 +207,6 @@ SceneGeometryResult<ProductCollisionCatalog> ProductCollisionCatalog::load(
     std::set<std::string> skus;
     for (const YAML::Node & node : geometries) {
       ProductCollisionGeometry entry;
-      // Contoured bottles are perception-only (Card 110): the executor refuses them, so the
-      // planning scene has no collision geometry for them.
-      if (node["product_class"].as<std::string>() == "contour_bottle") {
-        continue;
-      }
       entry.geometry_key = node["geometry_key"].as<std::string>();
       const auto product_class = parse_product_class(node["product_class"].as<std::string>());
       if (entry.geometry_key.empty() || !product_class) {
@@ -260,7 +258,16 @@ SceneGeometryResult<ProductCollisionCatalog> ProductCollisionCatalog::load(
         }
         continue;
       }
-      if (entry.class_fallback && !fallback_classes.insert(entry.product_class).second) {
+      if (entry.product_class == CatalogProductClass::ContourBottle) {
+        // No dimensions stand for "a contour bottle" (each SKU is its own shape), so the class has
+        // no fallback and is exempt from the one-fallback-per-class rule.
+        if (entry.class_fallback) {
+          return failure<ProductCollisionCatalog>(
+            SceneGeometryErrorCode::InvalidConfiguration,
+            "catalog geometry " + entry.geometry_key + " must not be a class fallback");
+        }
+        represented_classes.erase(entry.product_class);
+      } else if (entry.class_fallback && !fallback_classes.insert(entry.product_class).second) {
         return failure<ProductCollisionCatalog>(
           SceneGeometryErrorCode::InvalidConfiguration,
           "catalog contains multiple fallbacks for one product class");

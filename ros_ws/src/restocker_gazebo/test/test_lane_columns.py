@@ -305,3 +305,16 @@ def test_a_box_column_packs_by_its_depth_and_the_producer_agrees():
     extent = sy / 2 * math.cos(LANE_INCLINE_RAD) + sz / 2 * math.sin(LANE_INCLINE_RAD)
     centre = column_pose_in_lane(key, 2)[0]
     assert ground_truth_available_depth_m(key, 3) == pytest.approx(centre - extent - 0.01)
+
+
+def test_the_contour_bottle_is_catalogued_as_its_bounding_cylinder():
+    from restocker_gazebo.lane_columns import CONTOUR_CATALOGUE, product_entry
+
+    entry = product_entry("bottle.contour.standard")
+    shape = next(g for g in _catalogue()["geometries"] if g["sku"] == "GEN-013")["shape"]
+    assert entry["radius_m"] == shape["radius_m"]
+    assert entry["height_m"] == shape["height_m"]
+    assert entry["product_class"] == "contour_bottle"
+    assert set(CONTOUR_CATALOGUE) == {"bottle.contour.standard"}
+    with pytest.raises(KeyError):
+        product_entry("no.such.geometry")

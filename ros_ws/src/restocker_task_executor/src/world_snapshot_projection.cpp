@@ -80,6 +80,8 @@ template<typename T>
       return CatalogProductClass::LargeBottle;
     case TrackedObjectMessage::PRODUCT_CLASS_BOX:
       return CatalogProductClass::Box;
+    case TrackedObjectMessage::PRODUCT_CLASS_CONTOUR_BOTTLE:
+      return CatalogProductClass::ContourBottle;
     default:
       return std::nullopt;
   }

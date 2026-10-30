@@ -56,6 +56,9 @@ void require_non_empty(const std::string & value, std::string_view field)
   if (value == "box") {
     return ObjectObservation::PRODUCT_CLASS_BOX;
   }
+  if (value == "contour_bottle") {
+    return ObjectObservation::PRODUCT_CLASS_CONTOUR_BOTTLE;
+  }
   throw std::invalid_argument("unknown product_class: " + value);
 }
 

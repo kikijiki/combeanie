@@ -76,6 +76,8 @@ enum class CatalogProductClass : std::uint8_t
   LargeBottle = 3,
   // A carton or pouch (CMB-119): a BOX primitive. Planning-scene only: no grasp, no placement.
   Box = 4,
+  // A shaped bottle catalogued as its bounding cylinder (CMB-110): grasped and placed as one.
+  ContourBottle = 5,
 };
 
 struct ProductCollisionGeometry

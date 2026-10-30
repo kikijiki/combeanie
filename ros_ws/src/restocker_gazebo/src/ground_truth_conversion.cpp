@@ -35,6 +35,9 @@ using Observation = restocker_interfaces::msg::ObjectObservation;
   if (value == "box") {
     return Observation::PRODUCT_CLASS_BOX;
   }
+  if (value == "contour_bottle") {
+    return Observation::PRODUCT_CLASS_CONTOUR_BOTTLE;
+  }
   throw std::invalid_argument("unknown product_class: " + value);
 }
 

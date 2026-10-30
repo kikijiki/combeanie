@@ -226,6 +226,8 @@ namespace
       return "large bottle";
     case TrayObservation::PRODUCT_CLASS_BOX:
       return "box";
+    case TrayObservation::PRODUCT_CLASS_CONTOUR_BOTTLE:
+      return "contour bottle";
     default:
       return "product";
   }

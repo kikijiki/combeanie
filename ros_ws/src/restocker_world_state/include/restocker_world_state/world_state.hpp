@@ -68,6 +68,9 @@ enum class ProductClass : std::uint8_t
   // A rectangular carton or pouch (CMB-119). Observable and storable; the executor does not
   // plan grasps or placements for it yet.
   Box,
+  // A bottle with a shaped (non-cylindrical) body (CMB-110). Its collision shape is the bounding
+  // cylinder, so the cylinder grasp and lane placement apply; lane policies still decide admission.
+  ContourBottle,
 };
 
 enum class ObjectOrientation : std::uint8_t

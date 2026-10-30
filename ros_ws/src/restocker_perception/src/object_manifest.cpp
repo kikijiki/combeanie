@@ -27,6 +27,7 @@ using ObservationMessage = restocker_interfaces::msg::ObjectObservation;
   if (value == "small_bottle") {return ObservationMessage::PRODUCT_CLASS_SMALL_BOTTLE;}
   if (value == "large_bottle") {return ObservationMessage::PRODUCT_CLASS_LARGE_BOTTLE;}
   if (value == "box") {return ObservationMessage::PRODUCT_CLASS_BOX;}
+  if (value == "contour_bottle") {return ObservationMessage::PRODUCT_CLASS_CONTOUR_BOTTLE;}
   throw std::invalid_argument("unknown product_class in the object manifest: " + value);
 }
 

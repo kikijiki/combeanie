@@ -61,6 +61,21 @@ TEST_F(GroundTruthConversionTest, LoadsPinnedScenarioContract)
   EXPECT_EQ(config_.products[2].product_class, Observation::PRODUCT_CLASS_LARGE_BOTTLE);
 }
 
+TEST_F(GroundTruthConversionTest, LoadsContourBottleAndBoxProducts)
+{
+  YAML::Node root = YAML::LoadFile(RESTOCKER_TEST_SCENARIO);
+  root["products"][0]["product_class"] = "contour_bottle";
+  root["products"][1]["product_class"] = "box";
+  const auto path =
+    std::filesystem::path(::testing::TempDir()) / "restocker_ground_truth_shapes.yaml";
+  std::ofstream stream(path);
+  stream << root;
+  stream.close();
+  const auto config = load_ground_truth_config(path);
+  EXPECT_EQ(config.products[0].product_class, Observation::PRODUCT_CLASS_CONTOUR_BOTTLE);
+  EXPECT_EQ(config.products[1].product_class, Observation::PRODUCT_CLASS_BOX);
+}
+
 TEST_F(GroundTruthConversionTest, RejectsAmbiguousOrInvalidScenarioMetadata)
 {
   const auto write_config = [](const YAML::Node & root, const std::string & suffix) {

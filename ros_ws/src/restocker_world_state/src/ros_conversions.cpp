@@ -129,6 +129,8 @@ template<typename Value>
       return ProductClass::LargeBottle;
     case ObservationMessage::PRODUCT_CLASS_BOX:
       return ProductClass::Box;
+    case ObservationMessage::PRODUCT_CLASS_CONTOUR_BOTTLE:
+      return ProductClass::ContourBottle;
     default:
       return std::nullopt;
   }
@@ -554,12 +556,12 @@ Result<TaskReservation> task_reservation_from_message(
 {
   using ReservationMessage = restocker_interfaces::msg::TaskReservation;
   const auto product_class = bounded_enum<ProductClass>(
-    message.product_class, ReservationMessage::PRODUCT_CLASS_LARGE_BOTTLE);
+    message.product_class, ReservationMessage::PRODUCT_CLASS_CONTOUR_BOTTLE);
   // Captured at grant from the destination lane's policy; Unknown is a wildcard policy, exactly
   // as it is on a lane.
   const auto destination_expected_product_class = bounded_enum<ProductClass>(
     message.destination_expected_product_class,
-    ReservationMessage::PRODUCT_CLASS_LARGE_BOTTLE);
+    ReservationMessage::PRODUCT_CLASS_CONTOUR_BOTTLE);
   const auto stage =
     bounded_enum<ReservationStage>(message.stage, ReservationMessage::STAGE_DETACHED);
   const auto created_at = time_from_message(message.created_at);
@@ -611,7 +613,7 @@ Result<TrackedObject> tracked_object_from_message(
 {
   using ObjectMessage = restocker_interfaces::msg::TrackedObject;
   const auto product_class =
-    bounded_enum<ProductClass>(message.product_class, ObjectMessage::PRODUCT_CLASS_LARGE_BOTTLE);
+    bounded_enum<ProductClass>(message.product_class, ObjectMessage::PRODUCT_CLASS_CONTOUR_BOTTLE);
   const auto orientation =
     bounded_enum<ObjectOrientation>(message.orientation, ObjectMessage::ORIENTATION_TILTED);
   const auto tracking =
@@ -659,7 +661,7 @@ Result<ShelfLane> shelf_lane_from_message(
 {
   using LaneMessage = restocker_interfaces::msg::ShelfLane;
   const auto product_class = bounded_enum<ProductClass>(
-    message.expected_product_class, LaneMessage::PRODUCT_CLASS_LARGE_BOTTLE);
+    message.expected_product_class, LaneMessage::PRODUCT_CLASS_CONTOUR_BOTTLE);
   const auto verified_at = time_from_message(message.last_verified);
   if (message.id.empty() || !product_class || !verified_at ||
     !valid_optional_string(message.has_expected_sku, message.expected_sku) ||

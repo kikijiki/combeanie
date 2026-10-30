@@ -96,9 +96,32 @@ BOX_CATALOGUE: dict[str, dict[str, Any]] = {
 }
 
 
+# The contour bottle (CMB-123): a waisted bottle catalogued as its bounding cylinder (the mesh's
+# maximum radius and full height, tools/label_factory.py SHAPES), so every cylinder formula here
+# applies and the cylinder grasp does too. The `sku` is a placeholder like the boxes'.
+_CONTOUR_RADIUS_M = 0.036
+CONTOUR_CATALOGUE: dict[str, dict[str, Any]] = {
+    "bottle.contour.standard": {
+        "product_class": "contour_bottle",
+        "sku": "SIM-BOTTLE-CONTOUR",
+        "radius_m": _CONTOUR_RADIUS_M,
+        "height_m": 0.230,
+        "mass_kg": 0.750,
+        "friction": 0.72,
+        "rgba": [1.0, 1.0, 1.0, 1.0],
+        "lane_capacity": int(
+            (0.85 - 0.06) / (2.0 * _CONTOUR_RADIUS_M * math.cos(math.radians(4.0)))
+        ),
+    },
+}
+
+
 def product_entry(geometry_key: str) -> dict[str, Any]:
-    """The base-geometry entry for a cylinder or a box variant."""
-    return CATALOGUE[geometry_key] if geometry_key in CATALOGUE else BOX_CATALOGUE[geometry_key]
+    """The base-geometry entry for a cylinder, a contour bottle or a box variant."""
+    for catalogue in (CATALOGUE, CONTOUR_CATALOGUE, BOX_CATALOGUE):
+        if geometry_key in catalogue:
+            return catalogue[geometry_key]
+    raise KeyError(geometry_key)
 
 
 # The shipped workcell, restated. test_lane_columns.py checks each value against
@@ -179,9 +202,10 @@ def lane_column_scenario(columns: list[LaneColumn]) -> dict[str, Any]:
     # may settle, roll, or merge into a heap.
     products: list[dict[str, Any]] = []
     for column in columns:
-        if column.geometry_key not in CATALOGUE and column.geometry_key not in BOX_CATALOGUE:
-            raise ValueError(f"unknown geometry {column.geometry_key}")
-        entry = product_entry(column.geometry_key)
+        try:
+            entry = product_entry(column.geometry_key)
+        except KeyError:
+            raise ValueError(f"unknown geometry {column.geometry_key}") from None
         if column.count < 0 or column.count > entry["lane_capacity"]:
             raise ValueError(
                 f"{column.lane_id} cannot hold {column.count} of {column.geometry_key}: "

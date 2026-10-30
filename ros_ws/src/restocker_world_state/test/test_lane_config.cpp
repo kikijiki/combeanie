@@ -5,6 +5,7 @@
 #include <gtest/gtest.h>
 #include <yaml-cpp/yaml.h>
 
+#include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -93,6 +94,34 @@ TEST(LaneConfig, RejectsMissingOrExtraSemanticLanes)
   EXPECT_THROW(
     static_cast<void>(load_lane_definitions(extra, RESTOCKER_TEST_WORKCELL_GEOMETRY)),
     std::invalid_argument);
+}
+
+TEST(LaneConfig, AdmitsContourBottleAndBoxLanePolicies)
+{
+  for (const auto & [name, expected] :
+    {std::pair<const char *, ProductClass>{"contour_bottle", ProductClass::ContourBottle},
+      std::pair<const char *, ProductClass>{"box", ProductClass::Box}})
+  {
+    YAML::Node semantics = YAML::LoadFile(RESTOCKER_TEST_LANE_SEMANTICS);
+    semantics["lanes"]["lane_01"]["expected_product_class"] = name;
+    semantics["lanes"]["lane_01"]["expected_sku"] = "GEN-013";
+    const auto definitions = load_lane_definitions(
+      write_yaml(semantics, std::string("admit_") + name + ".yaml"),
+      RESTOCKER_TEST_WORKCELL_GEOMETRY);
+    EXPECT_EQ(definitions[0].expected_product_class, expected);
+  }
+}
+
+TEST(LaneConfig, ContourBottleProfilesAsItsBoundingCylinder)
+{
+  const auto profiles = load_product_lane_profiles(
+    RESTOCKER_TEST_PRODUCT_CATALOG, RESTOCKER_TEST_WORKCELL_GEOMETRY);
+  const auto contour = std::find_if(
+    profiles.begin(), profiles.end(), [](const auto & profile) {
+      return profile.product_class == ProductClass::ContourBottle && profile.sku == "GEN-013";
+    });
+  ASSERT_NE(contour, profiles.end());
+  EXPECT_GT(contour->required_rear_depth_m, 2.0 * 0.036);
 }
 
 TEST(LaneConfig, RejectsUnknownClassAndEmptySku)
@@ -283,12 +312,12 @@ TEST(LaneConfig, DerivesTheLaneDepthEachCataloguedProductCosts)
   // was added for the same-shape recognition work after this test was written, and a hardcoded
   // three failed on a tree where nothing about lane depth had changed.
   const YAML::Node catalog = YAML::LoadFile(RESTOCKER_TEST_PRODUCT_CATALOG);
-  // The contour bottle is perception-only (Card 110) and a box has no lane placement model yet
-  // (CMB-119 stage 1): the loader skips both, so neither has a profile.
+  // A box has no lane placement model yet (CMB-119 stage 1): the loader skips it, so it has no
+  // profile. A contour bottle is catalogued as its bounding cylinder and profiles like a bottle.
   size_t laneable = 0;
   for (const auto & geometry : catalog["geometries"]) {
     const std::string product_class = geometry["product_class"].as<std::string>();
-    if (product_class != "contour_bottle" && product_class != "box") {
+    if (product_class != "box") {
       ++laneable;
     }
   }

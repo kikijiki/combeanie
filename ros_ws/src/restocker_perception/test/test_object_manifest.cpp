@@ -142,6 +142,19 @@ TEST(ObjectManifest, RefusesAMultiInstanceEntryWithoutAUsableDeclaredPose)
   EXPECT_THROW(ObservationIdentityAssigner{config}, std::invalid_argument);
 }
 
+TEST(ObjectManifest, ReadsBoxAndContourBottleProducts)
+{
+  const auto manifest = load_object_manifest(
+    write_temporary(
+      "box_and_contour.yaml",
+      "products:\n"
+      "  - source_object_id: sim:a\n    product_class: contour_bottle\n"
+      "  - source_object_id: sim:b\n    product_class: box\n"));
+  ASSERT_EQ(manifest.size(), 2U);
+  EXPECT_EQ(manifest[0].product_class, ObservationMessage::PRODUCT_CLASS_CONTOUR_BOTTLE);
+  EXPECT_EQ(manifest[1].product_class, ObservationMessage::PRODUCT_CLASS_BOX);
+}
+
 TEST(ObjectManifest, RefusesADocumentItCannotTrust)
 {
   EXPECT_THROW(

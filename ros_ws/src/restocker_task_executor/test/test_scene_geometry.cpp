@@ -64,13 +64,8 @@ TEST(SceneGeometryCatalogTest, LoadsPinnedCatalogAndResolvesExactThenFallback)
   auto catalog = ProductCollisionCatalog::load(RESTOCKER_TEST_PRODUCT_CATALOG);
   ASSERT_TRUE(catalog) << catalog.error().detail;
   // Counted from the file: the catalogue grows (the generated SKUs and, with CMB-119, the boxes
-  // were added after this test pinned four). The contour bottle is perception-only and skipped.
-  size_t loadable = 0;
-  for (const auto & geometry : YAML::LoadFile(RESTOCKER_TEST_PRODUCT_CATALOG)["geometries"]) {
-    if (geometry["product_class"].as<std::string>() != "contour_bottle") {
-      ++loadable;
-    }
-  }
+  // were added after this test pinned four). Contour bottles load as bounding cylinders.
+  const size_t loadable = YAML::LoadFile(RESTOCKER_TEST_PRODUCT_CATALOG)["geometries"].size();
   EXPECT_EQ(catalog.value().entries().size(), loadable);
   EXPECT_GT(loadable, 4U);
 
@@ -349,6 +344,20 @@ TEST(SceneGeometryCatalogTest, ABoxIsABoxPrimitiveWithNoClassFallback)
     7U, "world", Eigen::Isometry3d::Identity(), box.value());
   ASSERT_TRUE(collision) << collision.error().detail;
   EXPECT_EQ(collision.value().primitives.front().type, shape_msgs::msg::SolidPrimitive::BOX);
+}
+
+TEST(SceneGeometryCatalogTest, AContourBottleIsItsBoundingCylinderWithNoClassFallback)
+{
+  auto catalog = ProductCollisionCatalog::load(RESTOCKER_TEST_PRODUCT_CATALOG);
+  ASSERT_TRUE(catalog) << catalog.error().detail;
+  auto bottle = catalog.value().resolve(CatalogProductClass::ContourBottle, "GEN-013");
+  ASSERT_TRUE(bottle) << bottle.error().detail;
+  EXPECT_EQ(bottle.value().primitive.type, shape_msgs::msg::SolidPrimitive::CYLINDER);
+  ASSERT_EQ(bottle.value().primitive.dimensions.size(), 2U);
+  EXPECT_DOUBLE_EQ(bottle.value().primitive.dimensions[0], 0.23);
+  EXPECT_DOUBLE_EQ(bottle.value().primitive.dimensions[1], 0.036);
+  EXPECT_FALSE(catalog.value().resolve(CatalogProductClass::ContourBottle, "NO-SUCH-SKU"));
+  EXPECT_FALSE(catalog.value().resolve(CatalogProductClass::ContourBottle, std::nullopt));
 }
 
 TEST(SceneGeometryCatalogTest, ABoxCatalogEntryNeedsThreePositiveSizes)

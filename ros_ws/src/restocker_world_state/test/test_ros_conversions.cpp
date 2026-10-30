@@ -689,6 +689,37 @@ TEST(RosSnapshotDecoding, RoundTripsCompleteAuthoritativeSnapshot)
   EXPECT_EQ(result.value().events.front().kind, EventKind::TaskReserved);
 }
 
+// Boxes and contour bottles are valid world-state classes on objects and lane policies: the
+// decoder must carry them (it bounded the enum at LargeBottle and refused the whole snapshot).
+TEST(RosSnapshotDecoding, AdmitsBoxAndContourBottleObjectsAndLanePolicies)
+{
+  using Tracked = restocker_interfaces::msg::TrackedObject;
+  using Lane = restocker_interfaces::msg::ShelfLane;
+  const std::pair<std::uint8_t, ProductClass> cases[] = {
+    {Tracked::PRODUCT_CLASS_BOX, ProductClass::Box},
+    {Tracked::PRODUCT_CLASS_CONTOUR_BOTTLE, ProductClass::ContourBottle}};
+  for (const auto & [code, expected] : cases) {
+    auto message = valid_snapshot_message();
+    message.objects.at(0).product_class = code;
+    message.active_reservation.product_class = code;
+    message.active_reservation.destination_expected_product_class = code;
+    static_assert(Tracked::PRODUCT_CLASS_BOX == Lane::PRODUCT_CLASS_BOX);
+    static_assert(Tracked::PRODUCT_CLASS_CONTOUR_BOTTLE == Lane::PRODUCT_CLASS_CONTOUR_BOTTLE);
+    for (auto & lane : message.lanes) {
+      lane.expected_product_class = code;
+    }
+    const auto result = snapshot_from_message(message, "world");
+    ASSERT_TRUE(result) << result.error().detail;
+    EXPECT_EQ(result.value().objects.at(ObjectId{1}).product_class, expected);
+    for (const auto & [id, lane] : result.value().lanes) {
+      EXPECT_EQ(lane.expected_product_class, expected) << id.value;
+    }
+  }
+  auto beyond = valid_snapshot_message();
+  beyond.objects.at(0).product_class = Tracked::PRODUCT_CLASS_CONTOUR_BOTTLE + 1;
+  EXPECT_FALSE(snapshot_from_message(beyond, "world"));
+}
+
 // Ledger identity trust crosses the boundary as a plain flag plus its appended event kind: the
 // withdrawal must survive snapshot decode (that is how the executor and operators see it) and
 // no unknown kind may be admitted beside it.

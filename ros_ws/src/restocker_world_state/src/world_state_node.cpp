@@ -547,6 +547,8 @@ private:
         return ProductClass::LargeBottle;
       case restocker_interfaces::msg::ShelfLane::PRODUCT_CLASS_BOX:
         return ProductClass::Box;
+      case restocker_interfaces::msg::ShelfLane::PRODUCT_CLASS_CONTOUR_BOTTLE:
+        return ProductClass::ContourBottle;
       default:
         return std::nullopt;
     }

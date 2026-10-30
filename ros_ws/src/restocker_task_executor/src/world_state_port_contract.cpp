@@ -180,7 +180,8 @@ template<typename T>
   const bool known_product_class =
     reservation.product_class == restocker_world_state::ProductClass::Can ||
     reservation.product_class == restocker_world_state::ProductClass::SmallBottle ||
-    reservation.product_class == restocker_world_state::ProductClass::LargeBottle;
+    reservation.product_class == restocker_world_state::ProductClass::LargeBottle ||
+    reservation.product_class == restocker_world_state::ProductClass::ContourBottle;
   const bool known_stage = reservation.stage == ReservationStage::Reserved ||
     reservation.stage == ReservationStage::Attached ||
     reservation.stage == ReservationStage::Detached;

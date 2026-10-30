@@ -92,11 +92,12 @@ using restocker_world_state::ProductClass;
 using restocker_world_state::TrackingState;
 using restocker_world_state::GraspState;
 
-constexpr std::array<std::uint8_t, 3> kKnownProductClasses{
+constexpr std::array<std::uint8_t, 4> kKnownProductClasses{
   CampaignStatus::PRODUCT_CLASS_CAN,
   CampaignStatus::PRODUCT_CLASS_SMALL_BOTTLE,
-  CampaignStatus::PRODUCT_CLASS_LARGE_BOTTLE};
-constexpr std::size_t kProductClassSlots = 4U;
+  CampaignStatus::PRODUCT_CLASS_LARGE_BOTTLE,
+  CampaignStatus::PRODUCT_CLASS_CONTOUR_BOTTLE};
+constexpr std::size_t kProductClassSlots = 6U;
 constexpr char kPlanningFrame[] = "world";
 // Milestone 10 §6 rung 5 (Card 051): a skip mark clears when the product is re-observed
 // farther than this from where it was when skipped — the evidence changed, so the loop
@@ -137,6 +138,7 @@ constexpr double kSkipMarkClearRadiusM = 0.04;
     case CampaignStatus::PRODUCT_CLASS_SMALL_BOTTLE: return "small_bottle";
     case CampaignStatus::PRODUCT_CLASS_LARGE_BOTTLE: return "large_bottle";
     case CampaignStatus::PRODUCT_CLASS_BOX: return "box";
+    case CampaignStatus::PRODUCT_CLASS_CONTOUR_BOTTLE: return "contour_bottle";
     default: return "unknown";
   }
 }

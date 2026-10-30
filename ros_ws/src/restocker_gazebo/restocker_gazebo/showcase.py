@@ -36,12 +36,12 @@ from __future__ import annotations
 
 import hashlib
 import math
-from typing import Any
+from typing import Any, NamedTuple
 
 from restocker_gazebo.lane_columns import (  # noqa: I100,I101
-    CATALOGUE,
     TRAY_SURFACE_Z_M,
     WORKCELL_POSE,
+    product_entry,
     spawn_pose_in_world,
 )
 from restocker_gazebo.scenario_random import SplitMix64
@@ -51,12 +51,25 @@ BASE_GEOMETRY = {
     "can": "can.standard",
     "small_bottle": "bottle.small.standard",
     "large_bottle": "bottle.large.standard",
+    "contour_bottle": "bottle.contour.standard",
 }
+# A box is laid out on its variant's geometry (lane_columns.BOX_CATALOGUE key "box.<variant>").
+# The robot does not manipulate boxes (CMB-124): they are shelf stock and reserve that stays put.
+UNMANIPULABLE_SHAPES = ("box",)
+CONTOUR_VISUAL_MESH = "contour_bottle.obj"
 
 # Lane targets, per base geometry. The dense fixture's measured regime: short of surveyed capacity
 # (12/11/8) so every placement is a clean mouth insertion whose column growth the depth deficit
 # can see (restocker_world_state/config/dense_restock_lanes.yaml carries the measurement).
-TARGET_COUNT = {"can.standard": 10, "bottle.small.standard": 9, "bottle.large.standard": 6}
+TARGET_COUNT = {
+    "can.standard": 10,
+    "bottle.small.standard": 9,
+    "bottle.large.standard": 6,
+    "bottle.contour.standard": 8,
+    "box.carton_200": 6,
+    "box.carton_1000": 6,
+    "box.slim_box": 6,
+}
 
 # (lane, SKU, products standing on the shelf at the start). The shelf alternates shape along the
 # row; the large SKU holds two facings (lanes 3 and 6), as a popular product does.
@@ -93,6 +106,46 @@ ROW_GAP_M = 0.012
 FRONT_ROW_Y_M = -0.68
 # The far row stays inside the surveyed tray and inside the band the arm finishes the approach in.
 FAR_ROW_LIMIT_Y_M = -1.0
+
+
+
+class Layout(NamedTuple):
+    """One scene: the shelf columns and the back-room blocks."""
+
+    shelf: tuple[tuple[str, str, int], ...]
+    back_room: tuple[tuple[str, int], ...]
+
+
+SHOWCASE = Layout(SHELF, BACK_ROOM)
+
+# CMB-123 scene: the contour bottle through the full stack. lane_01 is a contour-bottle lane three
+# short of its target; the back room holds the contour bottles that cover it, plus cans as reserve.
+CONTOUR_SCENE = Layout(
+    shelf=(
+        ("lane_01", "GEN-013", 5),
+        ("lane_02", "GEN-005", 9),
+        ("lane_03", "GEN-009", 6),
+        ("lane_04", "GEN-003", 10),
+        ("lane_05", "GEN-007", 9),
+        ("lane_06", "GEN-009", 6),
+    ),
+    back_room=(("GEN-013", 4), ("GEN-001", 4)),
+)
+
+# CMB-123 scene: boxes beside manipulable stock. lane_05 and lane_06 stand boxes at their targets
+# and the back room holds two box blocks; the only deficit is lane_01's can, so the campaign has
+# one pick to make and must leave every box where it stands.
+BOX_SCENE = Layout(
+    shelf=(
+        ("lane_01", "GEN-001", 9),
+        ("lane_02", "GEN-005", 9),
+        ("lane_03", "GEN-009", 6),
+        ("lane_04", "GEN-003", 10),
+        ("lane_05", "GEN-017", 6),
+        ("lane_06", "GEN-019", 6),
+    ),
+    back_room=(("GEN-001", 2), ("GEN-017", 4), ("GEN-019", 4)),
+)
 
 # Which way a product faces, as a rotation about its own axis. The fixtures' zero faces the label
 # toward -Y, the back room, so the shelf and the tray are turned half a turn to face +Y.
@@ -163,8 +216,15 @@ def tray_columns_x(block_radii_m: list[float]) -> list[float]:
     return [round(value, 6) for value in positions]
 
 
+def _base(row: dict[str, Any]) -> str:
+    """The base geometry a label row's product is laid out on."""
+    if row["shape"] == "box":
+        return f"box.{row['box_variant']}"
+    return BASE_GEOMETRY[row["shape"]]
+
+
 def _entry(row: dict[str, Any]) -> dict[str, Any]:
-    return CATALOGUE[BASE_GEOMETRY[row["shape"]]]
+    return product_entry(_base(row))
 
 
 def _product(
@@ -185,29 +245,35 @@ def _product(
         "friction": entry["friction"],
         "spawn_pose": pose,
     }
+    if row["shape"] == "box":
+        product["visual_mesh"] = row["visual_mesh"]
+    elif row["shape"] == "contour_bottle":
+        product["visual_mesh"] = CONTOUR_VISUAL_MESH
     if static:
         product["static"] = True
     return product
 
 
-def _labels_by_sku(labels: dict[str, Any]) -> dict[str, dict[str, Any]]:
+def _labels_by_sku(
+    labels: dict[str, Any], layout: Layout = SHOWCASE
+) -> dict[str, dict[str, Any]]:
     rows = {row["sku"]: row for row in labels["products"]}
-    for sku in {sku for _, sku, _ in SHELF} | {sku for sku, _ in BACK_ROOM}:
+    for sku in {sku for _, sku, _ in layout.shelf} | {sku for sku, _ in layout.back_room}:
         if sku not in rows:
             raise ValueError(f"unknown SKU {sku}")
-        if rows[sku]["shape"] not in BASE_GEOMETRY:
-            raise ValueError(f"{sku} is a {rows[sku]['shape']}, which the robot cannot manipulate")
+        if rows[sku]["shape"] not in BASE_GEOMETRY and rows[sku]["shape"] != "box":
+            raise ValueError(f"{sku} is a {rows[sku]['shape']}, which no scene can stock")
     return rows
 
 
-def shelf_products(labels: dict[str, Any]) -> list[dict[str, Any]]:
+def shelf_products(labels: dict[str, Any], layout: Layout = SHOWCASE) -> list[dict[str, Any]]:
     """The six lane columns, pinned, frontmost product first."""
-    rows = _labels_by_sku(labels)
+    rows = _labels_by_sku(labels, layout)
     products: list[dict[str, Any]] = []
-    for lane_id, sku, count in SHELF:
+    for lane_id, sku, count in layout.shelf:
         row = rows[sku]
-        base = BASE_GEOMETRY[row["shape"]]
-        capacity = CATALOGUE[base]["lane_capacity"]
+        base = _base(row)
+        capacity = product_entry(base)["lane_capacity"]
         if not 0 < count <= TARGET_COUNT[base] <= capacity:
             raise ValueError(f"{lane_id} cannot start with {count} {sku}")
         for index in range(count):
@@ -216,12 +282,12 @@ def shelf_products(labels: dict[str, Any]) -> list[dict[str, Any]]:
     return products
 
 
-def back_room_products(labels: dict[str, Any]) -> list[dict[str, Any]]:
+def back_room_products(labels: dict[str, Any], layout: Layout = SHOWCASE) -> list[dict[str, Any]]:
     """The packed tray blocks: one SKU per block, filled row by row from the front."""
-    rows = _labels_by_sku(labels)
-    columns = tray_columns_x([_entry(rows[sku])["radius_m"] for sku, _ in BACK_ROOM])
+    rows = _labels_by_sku(labels, layout)
+    columns = tray_columns_x([_entry(rows[sku])["radius_m"] for sku, _ in layout.back_room])
     products: list[dict[str, Any]] = []
-    for block, (sku, count) in enumerate(BACK_ROOM):
+    for block, (sku, count) in enumerate(layout.back_room):
         row = rows[sku]
         entry = _entry(row)
         radius = entry["radius_m"]
@@ -239,30 +305,31 @@ def back_room_products(labels: dict[str, Any]) -> list[dict[str, Any]]:
                 round(TRAY_SURFACE_Z_M + (entry["height_m"] / 2.0), 6),
                 0.0,
                 0.0,
-                tray_yaw_rad(name),
+                # A box is not symmetric about its axis: it keeps its front toward the +Y camera.
+                LANE_LABEL_SPIN_RAD if row["shape"] == "box" else tray_yaw_rad(name),
             ]
             products.append(_product(name, row, pose, static=False))
     return products
 
 
-def lane_policy(labels: dict[str, Any]) -> dict[str, Any]:
+def lane_policy(labels: dict[str, Any], layout: Layout = SHOWCASE) -> dict[str, Any]:
     """The lane semantics document: each lane's SKU, class and target."""
-    rows = _labels_by_sku(labels)
+    rows = _labels_by_sku(labels, layout)
     lanes: dict[str, Any] = {}
-    for lane_id, sku, _ in SHELF:
+    for lane_id, sku, _ in layout.shelf:
         row = rows[sku]
-        base = BASE_GEOMETRY[row["shape"]]
+        base = _base(row)
         lanes[lane_id] = {
-            "expected_product_class": CATALOGUE[base]["product_class"],
+            "expected_product_class": product_entry(base)["product_class"],
             "expected_sku": sku,
             "target_count": TARGET_COUNT[base],
         }
     return {"schema_version": 1, "lanes": lanes}
 
 
-def showcase_scenario(labels: dict[str, Any]) -> dict[str, Any]:
+def showcase_scenario(labels: dict[str, Any], layout: Layout = SHOWCASE) -> dict[str, Any]:
     """The showcase scenario document for the generated label manifest ``labels``."""
-    products = shelf_products(labels) + back_room_products(labels)
+    products = shelf_products(labels, layout) + back_room_products(labels, layout)
     names = [product["model_name"] for product in products]
     if len(names) != len(set(names)):
         raise ValueError("scenario model names must be unique")
@@ -277,11 +344,11 @@ def showcase_scenario(labels: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def deficits(labels: dict[str, Any]) -> dict[str, int]:
+def deficits(labels: dict[str, Any], layout: Layout = SHOWCASE) -> dict[str, int]:
     """Products each SKU's lanes are short of their target, summed over its lanes."""
-    rows = _labels_by_sku(labels)
+    rows = _labels_by_sku(labels, layout)
     short: dict[str, int] = {}
-    for _, sku, count in SHELF:
-        target = TARGET_COUNT[BASE_GEOMETRY[rows[sku]["shape"]]]
+    for _, sku, count in layout.shelf:
+        target = TARGET_COUNT[_base(rows[sku])]
         short[sku] = short.get(sku, 0) + (target - count)
     return short

@@ -427,6 +427,11 @@ private:
       }
       feedback->state = to_string(transition.state);
       feedback->attempt = static_cast<std::uint8_t>(std::min<std::size_t>(transition.attempt, 255U));
+      feedback->has_target = cycle.poses.has_value();
+      if (cycle.poses) {
+        feedback->target_x = cycle.poses->target_xy.x();
+        feedback->target_y = cycle.poses->target_xy.y();
+      }
       try {
         handle->publish_feedback(feedback);
       } catch (...) {

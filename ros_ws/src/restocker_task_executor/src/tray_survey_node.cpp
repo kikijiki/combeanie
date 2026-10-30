@@ -1174,7 +1174,11 @@ TraySurveyNode::TurnCycle TraySurveyNode::run_turn_cycle(
         feedback->state == "await_retrack"))
       {
         announced->store(true);
-        publish_replaced(source_object_id, from, from, false);
+        // Where the product is being set down, when the action has planned it: the perception
+        // that sees the tray names the object there and tells the world state.
+        const Eigen::Vector3d placed = feedback->has_target ?
+          Eigen::Vector3d(feedback->target_x, feedback->target_y, from.z()) : from;
+        publish_replaced(source_object_id, from, placed, false);
       }
     };
   auto send = turn_client_->async_send_goal(goal, options);

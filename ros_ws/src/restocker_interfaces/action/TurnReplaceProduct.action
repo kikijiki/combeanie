@@ -61,3 +61,8 @@ float64 retrack_latency_s
 ---
 string state
 uint8 attempt
+# The planned target spot (planning frame x, y), once validated; false before that. Lets the caller
+# tell the perception that sees the tray where the product is about to stand (CMB-117B).
+bool has_target
+float64 target_x
+float64 target_y

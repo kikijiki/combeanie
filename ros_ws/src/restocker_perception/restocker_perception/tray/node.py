@@ -23,6 +23,7 @@
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field
 import math
 from pathlib import Path
@@ -142,6 +143,7 @@ class LearnedTrayPerception(Node):
         self._stats = _Stats()
         self._verdicts: dict[str, _Verdict] = {}
         self._last_ingest: dict[str, float] = {}
+        self._last_confirm: dict[str, ObjectObservation] = {}
         self._target: _Target | None = None
         self._colour: dict[tuple[int, int], Image] = {}
         self._info: CameraInfo | None = None
@@ -201,10 +203,37 @@ class LearnedTrayPerception(Node):
             )
         else:
             self._assigner.expect_move(name, float(message.expect_within_m))
+            self._announce_placed(name, message)
         self.get_logger().info(
             f"{name} replaced ({'final' if message.is_final else 'released'}): "
             f"from ({message.origin.x:.3f}, {message.origin.y:.3f}) "
             f"to ({message.placed.x:.3f}, {message.placed.y:.3f})"
+        )
+
+    def _announce_placed(self, name: str, message: TrayProductReplaced) -> None:
+        """Tell the world state where the arm has just set the product down.
+
+        The arm's own placement is known as well as the commanded pose: the world state must hold
+        the product there before the arm backs away, or its stale pose in the planning scene
+        collides with the gripper. This is the single authorized publisher of object poses, so the
+        product's last published observation is re-sent at the placed position; the next camera
+        look replaces it with a measured pose.
+        """
+        last = self._last_confirm.get(name)
+        if last is None:
+            return
+        moved = math.hypot(
+            message.placed.x - message.origin.x, message.placed.y - message.origin.y
+        )
+        if moved < 0.01:
+            return
+        hint = copy.deepcopy(last)
+        hint.header.stamp = self.get_clock().now().to_msg()
+        hint.pose.pose.position.x = float(message.placed.x)
+        hint.pose.pose.position.y = float(message.placed.y)
+        self._confirm_pub.publish(hint)
+        self.get_logger().info(
+            f"{name} placed at ({message.placed.x:.3f}, {message.placed.y:.3f}): pose published"
         )
 
     def _on_depth(self, message: Image) -> None:
@@ -563,6 +592,8 @@ class LearnedTrayPerception(Node):
         observation.identity_evidence_scores = list(fields["identity_evidence_scores"])
         observation.identity_reason = fields["identity_reason"]
         publisher.publish(observation)
+        if not overview:
+            self._last_confirm[handle.source_object_id] = observation
         if overview:
             self._stats.overview_published += 1
         else:

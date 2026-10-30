@@ -18,6 +18,7 @@ rosidl_generate_interfaces(
   "action/SurveyLane.action"
   "action/SurveyTray.action"
   "action/SurveyViewpoint.action"
+  "action/TurnReplaceProduct.action"
   "msg/AutonomousRestockCampaignStatus.msg"
   "msg/Inventory.msg"
   "msg/InventoryLane.msg"

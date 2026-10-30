@@ -1,0 +1,63 @@
+# Turn a tray product about its own vertical axis and put it back on the tray (CMB-124 step 1).
+#
+# The product is picked with the shipped grasp and weld hold (world-state reservation, planning
+# scene lease and attach transaction), lifted, carried forward_m toward the robot, turned by
+# turn_deg about its vertical axis in straight legs, set down, released and left for the normal
+# observation path to re-track. It exists so that a label facing away from the camera can be
+# shown to the identity ladder (whose guidance names the turn that shows the readable side).
+#
+# Nothing is placed in a lane. The world-state reservation protocol needs a destination lane, so
+# anchor_lane_id names one the product would be admitted to under the ordinary selection rules;
+# the release commits RELEASE_WITHOUT_MEMBERSHIP and the lane is never touched.
+#
+# Refused without any motion: a product that selection refuses (boxes and non-manipulable
+# products among them), a turn above 45 degrees, a target spot that is not free of other tray
+# products or keeps less than 2 cm to the tray edge. A refusal leaves the product where it was.
+
+# Resolve the product by its source id (for example sim:stock_gen_001_02), or by world-state id
+# when object_id is non-zero.
+string source_object_id
+uint64 object_id
+string anchor_lane_id
+# Counter-clockwise seen from above; |turn_deg| <= 45. Zero is a pick-up and put-back.
+float32 turn_deg
+# Zero takes the node's default (0.08 m). Bounded to [0.02, 0.10] m.
+float32 forward_m
+---
+uint8 OUTCOME_UNSET=0
+# Turned and set down at the target spot.
+uint8 OUTCOME_TURNED_AND_REPLACED=1
+# As above, but the world state did not report the product at the new pose in time.
+uint8 OUTCOME_REPLACED_NOT_RETRACKED=2
+# Refused before the arm moved. The product is where it was.
+uint8 OUTCOME_REFUSED_UNCHANGED=3
+# Failed before the grasp committed. The product was not moved.
+uint8 OUTCOME_FAILED_UNCHANGED=4
+# Failed after the grasp and put back at its original pose.
+uint8 OUTCOME_RETURNED_TO_ORIGINAL=5
+# Failed after the grasp, could not be put back, released where it stood; final_pose says where.
+uint8 OUTCOME_DISPLACED_RELEASED=6
+# The product could not be released or the attach saga is indeterminate. The only outcome that
+# leaves it held; an operator is needed.
+uint8 OUTCOME_HELD_OPERATOR_REQUIRED=7
+uint8 OUTCOME_CANCELED=8
+
+uint8 outcome
+string detail
+bool object_held
+bool product_displaced
+bool reservation_active
+# World-state pose of the product before the cycle and after it (the last snapshot).
+geometry_msgs/Pose original_pose
+geometry_msgs/Pose final_pose
+bool has_final_pose
+# Planned target spot (planning frame x, y), and the occupancy check's verdict and margin.
+float64 target_x
+float64 target_y
+string spot_verdict
+float64 spot_margin_m
+# Seconds from the release to the world state reporting the product at the target, or -1.
+float64 retrack_latency_s
+---
+string state
+uint8 attempt

@@ -2016,7 +2016,7 @@ public:
       (detached && active_reservation->placed_in_destination &&
       request.outcome != ReservationOutcome::Succeeded) ||
       (detached && !active_reservation->placed_in_destination &&
-      request.outcome != ReservationOutcome::FailedSafe))
+      request.outcome == ReservationOutcome::Canceled))
     {
       return failure<MutationReceipt>(
         WorldStateErrorCode::InvalidTransition,

@@ -1,0 +1,167 @@
+// Copyright 2026 Matteo Bernacchia <dev@kikijiki.com>
+//
+// SPDX-License-Identifier: MIT
+
+#include <gtest/gtest.h>
+
+#include <Eigen/Geometry>
+
+#include <cmath>
+#include <limits>
+
+#include "restocker_task_executor/turn_replace_geometry.hpp"
+#ifndef TURN_REPLACE_GEOMETRY_ONLY
+#include "restocker_task_executor/grasp_candidates.hpp"
+#include "restocker_world_state/world_state.hpp"
+#endif
+
+namespace restocker_task_executor
+{
+namespace
+{
+
+constexpr double kPi = 3.14159265358979323846;
+
+// The executor's side grasp: +x up, +z the horizontal approach, +y closing; the grasp centre sits
+// 0.14 m along tool0 +z.
+Eigen::Isometry3d tool0_from_center()
+{
+  Eigen::Isometry3d t = Eigen::Isometry3d::Identity();
+  t.translation().z() = 0.14;
+  return t;
+}
+
+Eigen::Isometry3d grasp_tool0_straight_out(const Eigen::Vector3d & center)
+{
+  const Eigen::Vector3d approach(0.0, -1.0, 0.0);  // from the robot toward the tray
+  Eigen::Isometry3d g = Eigen::Isometry3d::Identity();
+  g.translation() = center;
+  g.linear().col(0) = Eigen::Vector3d::UnitZ();
+  g.linear().col(1) = approach.cross(Eigen::Vector3d::UnitZ());
+  g.linear().col(2) = approach;
+  return g * tool0_from_center().inverse();
+}
+
+TEST(TurnReplaceGeometry, RequestBoundsRefuseTooLargeTurnsAndOutOfRangeForwardDistance)
+{
+  const TurnReplaceGeometryConfig config;
+  EXPECT_FALSE(validate_turn_request(45.0, 0.08, config).has_value());
+  EXPECT_FALSE(validate_turn_request(-45.0, 0.08, config).has_value());
+  EXPECT_FALSE(validate_turn_request(0.0, 0.08, config).has_value());
+  EXPECT_TRUE(validate_turn_request(45.5, 0.08, config).has_value());
+  EXPECT_TRUE(validate_turn_request(-90.0, 0.08, config).has_value());
+  EXPECT_TRUE(validate_turn_request(std::numeric_limits<double>::quiet_NaN(), 0.08, config).has_value());
+  EXPECT_TRUE(validate_turn_request(10.0, 0.0, config).has_value());
+  EXPECT_TRUE(validate_turn_request(10.0, 0.2, config).has_value());
+}
+
+TEST(TurnReplaceGeometry, TheLegsLiftCarryTowardTheRobotTurnAboutTheProductAxisAndSetDown)
+{
+  const Eigen::Vector3d center(-0.2115, -0.68, 0.681);
+  const auto grasp = grasp_tool0_straight_out(center);
+  const TurnReplaceGeometryConfig config;
+  const double turn = -45.0 * kPi / 180.0;
+  const auto poses = build_turn_replace_poses(grasp, tool0_from_center(), turn, config);
+  ASSERT_TRUE(poses.has_value());
+
+  const auto center_of = [&](const Eigen::Isometry3d & tool0) {
+      return Eigen::Vector3d((tool0 * tool0_from_center()).translation());
+    };
+  EXPECT_NEAR((center_of(poses->lift) - center).z(), config.lift_m, 1e-9);
+  EXPECT_NEAR((center_of(poses->lift) - center).head<2>().norm(), 0.0, 1e-9);
+  // Toward the robot is +y here (the grasp approaches along -y).
+  EXPECT_NEAR((center_of(poses->forward) - center).y(), config.forward_m, 1e-9);
+  EXPECT_NEAR((center_of(poses->forward) - center).x(), 0.0, 1e-9);
+  // The turn keeps the grasp centre where it is and rotates the frame about vertical.
+  EXPECT_NEAR((center_of(poses->turned) - center_of(poses->forward)).norm(), 0.0, 1e-9);
+  const Eigen::Matrix3d delta = poses->turned.linear() * poses->forward.linear().transpose();
+  const Eigen::AngleAxisd angle(delta);
+  EXPECT_NEAR(std::abs(angle.angle()), 45.0 * kPi / 180.0, 1e-9);
+  EXPECT_NEAR(std::abs(angle.axis().z()), 1.0, 1e-9);
+  // The product axis (tool0 +x) stays vertical through the turn.
+  EXPECT_NEAR(poses->turned.linear().col(0).z(), 1.0, 1e-12);
+  // Descent ends set_down_clearance above the original height, at the target spot.
+  EXPECT_NEAR(center_of(poses->descended).z() - center.z(), config.set_down_clearance_m, 1e-9);
+  EXPECT_NEAR(
+    (poses->target_xy - (center.head<2>() + Eigen::Vector2d(0.0, config.forward_m))).norm(), 0.0, 1e-9);
+  // The retreat backs out along the turned approach.
+  const Eigen::Vector3d back = poses->retreat.translation() - poses->descended.translation();
+  EXPECT_NEAR(back.norm(), config.retreat_m, 1e-9);
+  EXPECT_NEAR(back.dot(poses->turned.linear().col(2)), -config.retreat_m, 1e-9);
+  // The ladder goes back over the original spot at the original orientation.
+  EXPECT_NEAR((center_of(poses->return_over) - center).head<2>().norm(), 0.0, 1e-9);
+  EXPECT_NEAR((poses->return_over.linear() - grasp.linear()).norm(), 0.0, 1e-12);
+  EXPECT_NEAR(center_of(poses->return_descended).z() - center.z(), config.set_down_clearance_m, 1e-9);
+}
+
+TEST(TurnReplaceGeometry, ANonHorizontalGraspIsNotATurnCandidate)
+{
+  Eigen::Isometry3d tilted = grasp_tool0_straight_out(Eigen::Vector3d(0, -0.7, 0.7));
+  tilted.linear() = Eigen::AngleAxisd(0.3, Eigen::Vector3d::UnitX()) * tilted.linear();
+  EXPECT_FALSE(build_turn_replace_poses(tilted, tool0_from_center(), 0.1, {}).has_value());
+}
+
+TEST(TurnReplaceGeometry, TheOccupancyCheckRefusesAnOccupiedSpot)
+{
+  const TurnReplaceGeometryConfig config;
+  const Eigen::AlignedBox2d tray(Eigen::Vector2d(-0.68, -1.055), Eigen::Vector2d(0.68, -0.545));
+  const std::vector<TrayFootprint> others{{"sim:neighbour", Eigen::Vector2d(-0.2115, -0.62), 0.033}};
+  // 0.06 m centre distance, 0.066 m of footprints: overlapping.
+  const auto check = check_target_spot(Eigen::Vector2d(-0.2115, -0.68), 0.033, others, tray, config);
+  EXPECT_EQ(check.verdict, SpotVerdict::kOccupied);
+  EXPECT_NE(check.detail.find("sim:neighbour"), std::string::npos);
+}
+
+TEST(TurnReplaceGeometry, TheOccupancyCheckRefusesALessThanTwoCentimetreEdgeMargin)
+{
+  const TurnReplaceGeometryConfig config;
+  const Eigen::AlignedBox2d tray(Eigen::Vector2d(-0.68, -1.055), Eigen::Vector2d(0.68, -0.545));
+  // 0.02 m margin needs the centre at least 0.053 m inside the front edge: -0.60 passes, -0.57 not.
+  EXPECT_EQ(check_target_spot(Eigen::Vector2d(0.0, -0.60), 0.033, {}, tray, config).verdict, SpotVerdict::kFree);
+  const auto edge = check_target_spot(Eigen::Vector2d(0.0, -0.57), 0.033, {}, tray, config);
+  EXPECT_EQ(edge.verdict, SpotVerdict::kEdgeMargin);
+  EXPECT_LT(edge.margin_m, 0.02);
+  // A larger product (0.045 m large bottle) at the same centre no longer fits.
+  EXPECT_EQ(check_target_spot(Eigen::Vector2d(0.0, -0.60), 0.045, {}, tray, config).verdict, SpotVerdict::kEdgeMargin);
+}
+
+TEST(TurnReplaceGeometry, ASpotBesideNeighboursAtTheShowcasePitchIsFree)
+{
+  const TurnReplaceGeometryConfig config;
+  const Eigen::AlignedBox2d tray(Eigen::Vector2d(-0.68, -1.055), Eigen::Vector2d(0.68, -0.545));
+  // The Tier 1 spot: the can at (-0.2115, -0.60) with its former row mates 0.13 m to the side and
+  // the next row 0.158 m behind.
+  const std::vector<TrayFootprint> others{
+    {"a", Eigen::Vector2d(-0.341, -0.68), 0.033}, {"b", Eigen::Vector2d(-0.2115, -0.758), 0.033},
+    {"c", Eigen::Vector2d(-0.07, -0.68), 0.045}};
+  const auto check = check_target_spot(Eigen::Vector2d(-0.2115, -0.60), 0.033, others, tray, config);
+  EXPECT_EQ(check.verdict, SpotVerdict::kFree) << check.detail;
+}
+
+#ifndef TURN_REPLACE_GEOMETRY_ONLY
+TEST(TurnReplaceGeometry, ABoxOrUnknownProductIsNeverGraspedSoNeverTurned)
+{
+  using restocker_world_state::ObjectId;
+  using restocker_world_state::ProductClass;
+  using restocker_world_state::TrackedObject;
+  for (const auto product_class : {ProductClass::Box, ProductClass::Unknown}) {
+    TrackedObject object;
+    object.id = ObjectId{4};
+    object.product_class = product_class;
+    object.pose_in_world = Eigen::Isometry3d::Identity();
+    object.pose_in_world.translation() = Eigen::Vector3d(0.3, -0.8, 0.631);
+    object.orientation = restocker_world_state::ObjectOrientation::Upright;
+    object.observation_time = rclcpp::Time(9'900'000'000LL, RCL_ROS_TIME);
+    SelectedTaskPair selection{ObjectId{4}, restocker_world_state::LaneId{"lane_01"}, 20, 12, 13, {0.033, 0.122}};
+    GraspGenerationConfig config{
+      {0.0}, 0.071, 0.080, 0.10, 0.12, 0.005, 0.001, 0.035, 0.0, 1.0, 1.0, 1.0, 0.05};
+    const auto grasps = generate_upright_cylinder_grasps(
+      object, selection, ParallelJawGeometry{0.042, 0.0, 0.035}, tool0_from_center(), config);
+    EXPECT_FALSE(grasps.has_value()) << "class " << static_cast<int>(product_class);
+  }
+}
+
+#endif
+
+}  // namespace
+}  // namespace restocker_task_executor

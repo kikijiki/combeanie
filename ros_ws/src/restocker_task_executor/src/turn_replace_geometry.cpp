@@ -1,0 +1,172 @@
+// Copyright 2026 Matteo Bernacchia <dev@kikijiki.com>
+//
+// SPDX-License-Identifier: MIT
+
+#include "restocker_task_executor/turn_replace_geometry.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <sstream>
+
+namespace restocker_task_executor
+{
+
+namespace
+{
+
+[[nodiscard]] bool finite_pose(const Eigen::Isometry3d & pose)
+{
+  return pose.matrix().allFinite();
+}
+
+}  // namespace
+
+std::optional<std::string> validate_turn_request(
+  double turn_deg, double forward_m, const TurnReplaceGeometryConfig & config)
+{
+  if (!std::isfinite(turn_deg) || !std::isfinite(forward_m)) {
+    return "turn and forward distance must be finite";
+  }
+  // A small epsilon so exactly 45 degrees passes the floating point round trip through radians.
+  if (std::abs(turn_deg) > config.maximum_turn_deg + 1.0e-9) {
+    std::ostringstream out;
+    out << "turn of " << turn_deg << " deg exceeds the " << config.maximum_turn_deg
+        << " deg limit of one cycle";
+    return out.str();
+  }
+  if (forward_m < config.minimum_forward_m || forward_m > config.maximum_forward_m) {
+    std::ostringstream out;
+    out << "forward distance " << forward_m << " m is outside [" << config.minimum_forward_m << ", "
+        << config.maximum_forward_m << "] m";
+    return out.str();
+  }
+  return std::nullopt;
+}
+
+std::optional<TurnReplacePoses> build_turn_replace_poses(
+  const Eigen::Isometry3d & world_from_grasp_tool0,
+  const Eigen::Isometry3d & tool0_from_grasp_center, double turn_rad,
+  const TurnReplaceGeometryConfig & config)
+{
+  if (!finite_pose(world_from_grasp_tool0) || !finite_pose(tool0_from_grasp_center) ||
+    !std::isfinite(turn_rad))
+  {
+    return std::nullopt;
+  }
+  const Eigen::Isometry3d grasp_center = world_from_grasp_tool0 * tool0_from_grasp_center;
+  const Eigen::Vector3d approach = grasp_center.linear().col(2);
+  // A side grasp: the approach is horizontal. Anything else is not what this cycle is built for.
+  if (std::abs(approach.z()) > 1.0e-3) {
+    return std::nullopt;
+  }
+  const Eigen::Vector3d toward_robot = -Eigen::Vector3d(approach.x(), approach.y(), 0.0).normalized();
+  const Eigen::Isometry3d center_from_tool0 = tool0_from_grasp_center.inverse();
+  const Eigen::Vector3d up = Eigen::Vector3d::UnitZ();
+
+  TurnReplacePoses poses;
+  poses.grasp = world_from_grasp_tool0;
+
+  const auto at = [&](const Eigen::Isometry3d & center_pose) {
+      return Eigen::Isometry3d(center_pose * center_from_tool0);
+    };
+  const auto shifted = [&](const Eigen::Isometry3d & pose, const Eigen::Vector3d & delta) {
+      Eigen::Isometry3d moved = pose;
+      moved.translation() += delta;
+      return moved;
+    };
+
+  const Eigen::Isometry3d lifted_center = shifted(grasp_center, config.lift_m * up);
+  poses.lift = at(lifted_center);
+  const Eigen::Isometry3d forward_center =
+    shifted(lifted_center, config.forward_m * toward_robot);
+  poses.forward = at(forward_center);
+
+  // Turn about the vertical axis through the grasp centre.
+  Eigen::Isometry3d turned_center = forward_center;
+  turned_center.linear() = Eigen::AngleAxisd(turn_rad, up).toRotationMatrix() *
+    forward_center.linear();
+  poses.turned = at(turned_center);
+
+  const Eigen::Isometry3d set_down_center =
+    shifted(turned_center, (config.set_down_clearance_m - config.lift_m) * up);
+  poses.descended = at(set_down_center);
+  const Eigen::Vector3d turned_approach = turned_center.linear().col(2);
+  poses.retreat = shifted(poses.descended, -config.retreat_m * turned_approach);
+
+  poses.return_over = poses.lift;
+  poses.return_descended = shifted(poses.grasp, config.set_down_clearance_m * up);
+  poses.return_retreat = shifted(poses.return_descended, -config.retreat_m * approach);
+
+  poses.original_xy = grasp_center.translation().head<2>();
+  poses.target_xy = forward_center.translation().head<2>();
+  const bool all_finite = finite_pose(poses.lift) && finite_pose(poses.forward) &&
+    finite_pose(poses.turned) && finite_pose(poses.descended) && finite_pose(poses.retreat) &&
+    finite_pose(poses.return_descended) && finite_pose(poses.return_retreat);
+  if (!all_finite) {
+    return std::nullopt;
+  }
+  return poses;
+}
+
+SpotCheck check_target_spot(
+  const Eigen::Vector2d & target_xy, double radius_m, const std::vector<TrayFootprint> & others,
+  const Eigen::AlignedBox2d & tray_bounds, const TurnReplaceGeometryConfig & config)
+{
+  SpotCheck check;
+  if (!target_xy.allFinite() || !std::isfinite(radius_m) || radius_m <= 0.0 ||
+    tray_bounds.isEmpty() || !tray_bounds.min().allFinite() || !tray_bounds.max().allFinite())
+  {
+    check.verdict = SpotVerdict::kInvalid;
+    check.detail = "target spot, product radius or tray bounds are not usable";
+    return check;
+  }
+  double nearest_edge = std::numeric_limits<double>::infinity();
+  nearest_edge = std::min(nearest_edge, target_xy.x() - radius_m - tray_bounds.min().x());
+  nearest_edge = std::min(nearest_edge, tray_bounds.max().x() - (target_xy.x() + radius_m));
+  nearest_edge = std::min(nearest_edge, target_xy.y() - radius_m - tray_bounds.min().y());
+  nearest_edge = std::min(nearest_edge, tray_bounds.max().y() - (target_xy.y() + radius_m));
+  if (nearest_edge < config.edge_margin_m) {
+    check.verdict = SpotVerdict::kEdgeMargin;
+    check.margin_m = nearest_edge;
+    std::ostringstream out;
+    out << "target spot keeps " << nearest_edge << " m to the tray edge, less than the "
+        << config.edge_margin_m << " m required";
+    check.detail = out.str();
+    return check;
+  }
+  double nearest_gap = std::numeric_limits<double>::infinity();
+  std::string nearest_id;
+  for (const auto & other : others) {
+    const double gap = (target_xy - other.center).norm() - radius_m - other.radius_m;
+    if (gap < nearest_gap) {
+      nearest_gap = gap;
+      nearest_id = other.id;
+    }
+  }
+  if (nearest_gap < config.product_gap_m) {
+    check.verdict = SpotVerdict::kOccupied;
+    check.margin_m = nearest_gap;
+    std::ostringstream out;
+    out << "target spot is " << nearest_gap << " m from tray product " << nearest_id
+        << ", less than the " << config.product_gap_m << " m required";
+    check.detail = out.str();
+    return check;
+  }
+  check.verdict = SpotVerdict::kFree;
+  check.margin_m = std::min(nearest_edge, nearest_gap);
+  return check;
+}
+
+const char * to_string(SpotVerdict verdict) noexcept
+{
+  switch (verdict) {
+    case SpotVerdict::kFree: return "free";
+    case SpotVerdict::kOccupied: return "occupied";
+    case SpotVerdict::kEdgeMargin: return "edge_margin";
+    case SpotVerdict::kInvalid: return "invalid";
+  }
+  return "unknown";
+}
+
+}  // namespace restocker_task_executor

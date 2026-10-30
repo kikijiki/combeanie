@@ -2058,6 +2058,50 @@ TEST(WorldStateReservations, SupportsVerifiedFreeRecoveryAndFaultRelease)
   EXPECT_TRUE(snapshot.lanes.at(LaneId{"lane_01"}).contents.empty());
 }
 
+TEST(WorldStateReservations, AFreeReleaseMayEndAsASucceededTurnAndReplaceButNeverAsCanceled)
+{
+  // CMB-124: an intentional put-back on the tray is a free release that ends the task cleanly, so
+  // the robot is idle again and can be reserved for the next task. An abandoned or failed free
+  // release still ends FailedSafe in a fault; Canceled stays reserved for a task that never
+  // attached.
+  for (const bool succeeded : {true, false}) {
+    WorldStateStore store(config());
+    const FixtureState state = populate(store);
+    const ReservationReceipt reserved = reserve(store, state);
+    ASSERT_TRUE(
+      store.commit_reserved_attachment(
+        ReservedAttachmentRequest{reserved.token, "attach-turn"}, ros_time(9'700'000'000)));
+    const auto detached = store.commit_reserved_detachment(
+      ReservedDetachmentRequest{reserved.token, "detach-turn",
+        DetachmentDisposition::ReleaseWithoutMembership},
+      ros_time(9'800'000'000));
+    ASSERT_TRUE(detached) << detached.error().detail;
+    const auto canceled = store.release_task_reservation(
+      release_request(
+        detached.value(), "release-turn-canceled", ReservationOutcome::Canceled,
+        TaskPhase::Idle, FaultState::None),
+      ros_time(9'900'000'000));
+    EXPECT_FALSE(canceled);
+    const auto released = succeeded ?
+      store.release_task_reservation(
+      release_request(
+        detached.value(), "release-turn-ok", ReservationOutcome::Succeeded,
+        TaskPhase::Idle, FaultState::None),
+      ros_time(9'900'000'000)) :
+      store.release_task_reservation(
+      release_request(
+        detached.value(), "release-turn-fail", ReservationOutcome::FailedSafe,
+        TaskPhase::Fault, FaultState::Recoverable),
+      ros_time(9'900'000'000));
+    ASSERT_TRUE(released) << released.error().detail;
+    const auto snapshot = store.snapshot();
+    EXPECT_FALSE(snapshot.active_reservation);
+    EXPECT_FALSE(snapshot.robot.held_object);
+    EXPECT_EQ(snapshot.robot.task_phase, succeeded ? TaskPhase::Idle : TaskPhase::Fault);
+    EXPECT_TRUE(snapshot.lanes.at(LaneId{"lane_01"}).contents.empty());
+  }
+}
+
 TEST(WorldStateReservations, FencesLegacyObjectMutationsButPermitsUnrelatedEvidence)
 {
   WorldStateStore store(config());

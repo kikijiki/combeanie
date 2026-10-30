@@ -126,6 +126,28 @@ target_include_directories(
 )
 target_compile_options(restock_task_machine PRIVATE -Wall -Wextra -Wpedantic)
 
+# CMB-124 step 1: turn-and-replace policy (pure; no ROS).
+add_library(turn_replace_machine src/turn_replace_machine.cpp)
+add_library(restocker_task_executor::turn_replace_machine ALIAS turn_replace_machine)
+target_include_directories(
+  turn_replace_machine
+  PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:include>
+)
+target_compile_options(turn_replace_machine PRIVATE -Wall -Wextra -Wpedantic)
+
+add_library(turn_replace_geometry src/turn_replace_geometry.cpp)
+add_library(restocker_task_executor::turn_replace_geometry ALIAS turn_replace_geometry)
+target_include_directories(
+  turn_replace_geometry
+  PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:include>
+)
+target_compile_options(turn_replace_geometry PRIVATE -Wall -Wextra -Wpedantic)
+target_link_libraries(turn_replace_geometry PUBLIC Eigen3::Eigen)
+
 add_library(motion_operation_evidence src/motion_operation_evidence.cpp)
 add_library(
   restocker_task_executor::motion_operation_evidence ALIAS motion_operation_evidence)
@@ -914,6 +936,24 @@ ament_target_dependencies(
   tf2_ros
 )
 
+# CMB-124 step 1: turn-and-replace action server (not wired into the campaign).
+add_executable(turn_replace_node src/turn_replace_node.cpp)
+target_link_libraries(
+  turn_replace_node turn_replace_machine turn_replace_geometry grasp_candidates
+  gripper_geometry scene_geometry manipulation_geometry task_selection moveit_motion_port
+  ros_gripper_port ros_attachment_port world_state_async_port world_state_port_contract
+  restocker_world_state::ros_conversions Eigen3::Eigen)
+target_compile_options(turn_replace_node PRIVATE -Wall -Wextra -Wpedantic)
+ament_target_dependencies(
+  turn_replace_node
+  geometry_msgs
+  rclcpp
+  rclcpp_action
+  restocker_interfaces
+  tf2_eigen
+  tf2_ros
+)
+
 add_executable(lane_survey_node src/lane_survey_node.cpp)
 target_link_libraries(
   lane_survey_node viewpoint_survey survey_submit_refusal moveit_motion_port
@@ -1107,6 +1147,7 @@ install(
     planning_only_benchmark
     restock_action_coordinator
           survey_viewpoint_node lane_survey_node tray_survey_node autonomous_restock_campaign
+    turn_replace_node
   RUNTIME DESTINATION lib/${PROJECT_NAME}
 )
 
@@ -1614,6 +1655,17 @@ if(BUILD_TESTING)
     PROPERTIES
       ENVIRONMENT "RESTOCKER_PACKAGE_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
       TIMEOUT 30)
+
+  ament_add_gtest(test_turn_replace_machine test/test_turn_replace_machine.cpp)
+  target_link_libraries(
+    test_turn_replace_machine restocker_task_executor::turn_replace_machine)
+  target_compile_options(test_turn_replace_machine PRIVATE -Wall -Wextra -Wpedantic)
+
+  ament_add_gtest(test_turn_replace_geometry test/test_turn_replace_geometry.cpp)
+  target_link_libraries(
+    test_turn_replace_geometry restocker_task_executor::turn_replace_geometry
+    restocker_task_executor::grasp_candidates)
+  target_compile_options(test_turn_replace_geometry PRIVATE -Wall -Wextra -Wpedantic)
 
   ament_add_gtest(test_restock_task_machine test/test_restock_task_machine.cpp)
   target_link_libraries(

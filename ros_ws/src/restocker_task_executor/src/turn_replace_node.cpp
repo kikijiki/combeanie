@@ -1,0 +1,1059 @@
+// Copyright 2026 Matteo Bernacchia <dev@kikijiki.com>
+//
+// SPDX-License-Identifier: MIT
+
+// CMB-124 step 1: the turn_replace_product action server.
+//
+// A tray product is picked with the executor's own grasp and hold (the generated side-grasp
+// candidate, the world-state reservation, the planning-scene lease and the attach transaction),
+// lifted, carried a short way toward the robot, turned about its vertical axis in straight legs,
+// set down, released and left for the ordinary observation path to re-track. The order of the legs
+// and the failure ladder are owned by TurnReplaceMachine; this file only carries them out through
+// the same ports the coordinator uses. It is not wired into the campaign or the learned duty.
+//
+// Every leg after the grasp is a straight line (the motion port checks a linear path against the
+// scene with the product attached and bounds the held product's tilt), so the held axis stays
+// vertical by construction. The turn is split into legs of at most 15 degrees so that the chord
+// of the tool's arc keeps the product within about a millimetre of its spot.
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <filesystem>
+#include <future>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include <geometry_msgs/msg/pose.hpp>
+#include <rclcpp/rclcpp.hpp>
+#include <rclcpp_action/rclcpp_action.hpp>
+#include <restocker_interfaces/action/turn_replace_product.hpp>
+#include <restocker_world_state/ros_conversions.hpp>
+#include <tf2_eigen/tf2_eigen.hpp>
+#include <tf2_ros/buffer.hpp>
+#include <tf2_ros/transform_listener.hpp>
+
+#include "restocker_task_executor/grasp_candidates.hpp"
+#include "restocker_task_executor/gripper_geometry.hpp"
+#include "restocker_task_executor/gripper_port.hpp"
+#include "restocker_task_executor/manipulation_geometry.hpp"
+#include "restocker_task_executor/moveit_motion_port.hpp"
+#include "restocker_task_executor/ros_attachment_port.hpp"
+#include "restocker_task_executor/ros_gripper_port.hpp"
+#include "restocker_task_executor/scene_geometry.hpp"
+#include "restocker_task_executor/task_selection.hpp"
+#include "restocker_task_executor/transfer_path_constraints.hpp"
+#include "restocker_task_executor/turn_replace_geometry.hpp"
+#include "restocker_task_executor/turn_replace_machine.hpp"
+#include "restocker_task_executor/world_state_async_port.hpp"
+#include "restocker_task_executor/world_state_port_contract.hpp"
+
+namespace restocker_task_executor
+{
+namespace
+{
+
+using Action = restocker_interfaces::action::TurnReplaceProduct;
+using GoalHandle = rclcpp_action::ServerGoalHandle<Action>;
+using restocker_world_state::GraspState;
+using restocker_world_state::ObjectId;
+using restocker_world_state::TrackedObject;
+using restocker_world_state::WorldStateSnapshot;
+using namespace std::chrono_literals;
+
+constexpr double kTurnLegDeg = 15.0;
+
+[[nodiscard]] Action::Result::_outcome_type outcome_of(TurnReplaceResult result)
+{
+  switch (result) {
+    case TurnReplaceResult::kTurnedAndReplaced: return Action::Result::OUTCOME_TURNED_AND_REPLACED;
+    case TurnReplaceResult::kReplacedNotRetracked:
+      return Action::Result::OUTCOME_REPLACED_NOT_RETRACKED;
+    case TurnReplaceResult::kRefusedUnchanged: return Action::Result::OUTCOME_REFUSED_UNCHANGED;
+    case TurnReplaceResult::kFailedUnchanged: return Action::Result::OUTCOME_FAILED_UNCHANGED;
+    case TurnReplaceResult::kReturnedToOriginal:
+      return Action::Result::OUTCOME_RETURNED_TO_ORIGINAL;
+    case TurnReplaceResult::kDisplacedReleased: return Action::Result::OUTCOME_DISPLACED_RELEASED;
+    case TurnReplaceResult::kHeldOperatorRequired:
+      return Action::Result::OUTCOME_HELD_OPERATOR_REQUIRED;
+    case TurnReplaceResult::kCanceled: return Action::Result::OUTCOME_CANCELED;
+    case TurnReplaceResult::kNone: break;
+  }
+  return Action::Result::OUTCOME_UNSET;
+}
+
+[[nodiscard]] geometry_msgs::msg::Pose pose_msg(const Eigen::Isometry3d & pose)
+{
+  return tf2::toMsg(pose);
+}
+
+// What one command reported, in the machine's two words plus a reason.
+struct StepVerdict
+{
+  TurnReplaceEvent event{TurnReplaceEvent::kFailed};
+  std::string detail;
+};
+
+class TurnReplaceNode
+{
+public:
+  explicit TurnReplaceNode(const rclcpp::NodeOptions & options)
+  : node_(std::make_shared<rclcpp::Node>("turn_replace", options))
+  {
+    load_configuration();
+    tf_buffer_ = std::make_unique<tf2_ros::Buffer>(node_->get_clock());
+    tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_, node_, true);
+    completion_group_ = node_->create_callback_group(rclcpp::CallbackGroupType::Reentrant);
+    world_state_ = std::make_unique<WorldStateAsyncPort>(*node_, completion_group_, service_names_);
+
+    rclcpp::NodeOptions motion_options;
+    motion_options.automatically_declare_parameters_from_overrides(true);
+    motion_options.parameter_overrides(node_->get_node_options().parameter_overrides());
+    MoveItMotionPortConfig motion_config;
+    motion_config.planning_frame = planning_frame_;
+    motion_config.require_planning_scene_authority = require_scene_authority_;
+    motion_ = std::make_unique<MoveItMotionPort>(
+      motion_options, motion_config, "turn_replace_motion_client");
+    rclcpp::NodeOptions manipulation_options;
+    manipulation_options.automatically_declare_parameters_from_overrides(true);
+    gripper_ = std::make_unique<RosGripperPort>(
+      manipulation_options, RosGripperPortConfig{}, "turn_replace_gripper_client");
+    attachment_ = std::make_unique<RosAttachmentPort>(
+      manipulation_options, RosAttachmentPortConfig{}, "turn_replace_attachment_client");
+
+    server_ = rclcpp_action::create_server<Action>(
+      node_, "turn_replace_product",
+      [this](const rclcpp_action::GoalUUID &, std::shared_ptr<const Action::Goal> goal) {
+        return handle_goal(*goal);
+      },
+      [this](const std::shared_ptr<GoalHandle> &) {
+        cancel_requested_.store(true);
+        return rclcpp_action::CancelResponse::ACCEPT;
+      },
+      [this](const std::shared_ptr<GoalHandle> handle) {
+        worker_ = std::thread([this, handle]() {run_cycle(handle);});
+      });
+    RCLCPP_INFO(node_->get_logger(), "turn_replace_product server ready");
+  }
+
+  ~TurnReplaceNode()
+  {
+    cancel_requested_.store(true);
+    if (worker_.joinable()) {
+      worker_.join();
+    }
+    if (motion_) {motion_->shutdown();}
+    if (gripper_) {gripper_->shutdown();}
+    if (attachment_) {attachment_->shutdown();}
+  }
+
+  TurnReplaceNode(const TurnReplaceNode &) = delete;
+  TurnReplaceNode & operator=(const TurnReplaceNode &) = delete;
+
+  [[nodiscard]] rclcpp::Node::SharedPtr node() const {return node_;}
+
+private:
+  template<typename Value>
+  [[nodiscard]] Value declare(const std::string & name, const Value & fallback)
+  {
+    return node_->has_parameter(name) ? node_->get_parameter(name).get_value<Value>() :
+           node_->declare_parameter<Value>(name, fallback);
+  }
+
+  void load_configuration()
+  {
+    planning_frame_ = declare("planning_frame", std::string("world"));
+    workcell_root_frame_ = declare("workcell_root_frame", std::string("shelf"));
+    require_scene_authority_ = declare("require_planning_scene_authority", true);
+    const auto catalog_path = declare("product_catalog_path", std::string());
+    const auto geometry_path = declare("workcell_geometry_path", std::string());
+    const auto gripper_path = declare("gripper_geometry_path", std::string());
+    if (catalog_path.empty() || geometry_path.empty() || gripper_path.empty()) {
+      throw std::invalid_argument(
+              "product_catalog_path, workcell_geometry_path and gripper_geometry_path must be set");
+    }
+    auto catalog = ProductCollisionCatalog::load(std::filesystem::path(catalog_path));
+    if (!catalog) {
+      throw std::invalid_argument("invalid product catalog: " + catalog.error().detail);
+    }
+    catalog_ = std::make_unique<ProductCollisionCatalog>(std::move(catalog.value()));
+    auto geometry = load_manipulation_geometry(std::filesystem::path(geometry_path));
+    if (!geometry) {
+      throw std::invalid_argument("invalid workcell geometry: " + geometry.error().detail);
+    }
+    workcell_ = std::move(geometry.value());
+    auto gripper = load_gripper_staging_geometry(std::filesystem::path(gripper_path));
+    if (!gripper) {
+      throw std::invalid_argument("invalid gripper geometry: " + gripper.error().detail);
+    }
+    gripper_geometry_ = std::move(gripper.value());
+
+    // The same parameters, with the same defaults, as the coordinator's grasp and selection
+    // configuration, so a grasp generated here is the grasp the coordinator would generate.
+    constexpr double kHalfPi = 1.5707963267948966;
+    selection_.maximum_object_age =
+      std::chrono::milliseconds(declare("selection.maximum_object_age_ms", 500));
+    selection_.lane_evidence_validity =
+      std::chrono::milliseconds(declare("selection.lane_evidence_validity_ms", 60000));
+    selection_.maximum_robot_age =
+      std::chrono::milliseconds(declare("selection.maximum_robot_age_ms", 500));
+    selection_.maximum_future_skew =
+      std::chrono::milliseconds(declare("selection.maximum_future_skew_ms", 50));
+    selection_.stock_containment_margin_m = declare("selection.stock_containment_margin_m", 0.0);
+    selection_.stock_boundary_tolerance_m = declare("selection.stock_boundary_tolerance_m", 0.002);
+    selection_.maximum_upright_tilt_rad = declare("selection.maximum_upright_tilt_rad", 0.05);
+    selection_.destination_entry_depth_tolerance_m =
+      declare("selection.destination_entry_depth_tolerance_m", 0.010);
+    grasp_.approach_yaws_rad = declare(
+      "grasp.approach_yaws_rad", std::vector<double>{kHalfPi, -kHalfPi, 0.0});
+    grasp_.minimum_center_height_above_base_m =
+      declare("grasp.minimum_center_height_above_base_m", 0.111);
+    grasp_.maximum_top_above_center_m = declare("grasp.maximum_top_above_center_m", 0.080);
+    grasp_.pregrasp_distance_m = declare("grasp.pregrasp_distance_m", 0.18);
+    grasp_.retract_distance_m = declare("grasp.retract_distance_m", 0.12);
+    grasp_.retract_lift_m = declare("grasp.retract_lift_m", 0.010);
+    grasp_.open_clearance_per_side_m = gripper_geometry_.open_clearance_per_side_m;
+    grasp_.hold_clearance_per_side_m = gripper_geometry_.hold_clearance_per_side_m;
+    grasp_.physical_hold = gripper_geometry_.physical_hold;
+    grasp_.hold_interference_per_side_m = gripper_geometry_.hold_interference_per_side_m;
+    grasp_.maximum_open_joint_position_m = gripper_geometry_.maximum_open_target_m;
+    grasp_.rail_travel_weight = declare("grasp.score.rail_travel_weight", 1.0);
+    grasp_.rear_access_weight = declare("grasp.score.rear_access_weight", 1.0);
+    grasp_.wrist_clearance_weight = declare("grasp.score.wrist_clearance_weight", 1.0);
+    grasp_.maximum_upright_tilt_rad = selection_.maximum_upright_tilt_rad;
+    pregrasp_margin_m_ = declare("motion.pregrasp_continuation_vertical_margin_m", 0.005);
+    planning_time_ = std::chrono::milliseconds(declare("task.planning_timeout_ms", 20000));
+    segment_wait_ = std::chrono::milliseconds(declare("task.segment_wait_ms", 240000));
+    retrack_timeout_ = std::chrono::milliseconds(declare("retrack_timeout_ms", 5000));
+    retrack_tolerance_m_ = declare("retrack_tolerance_m", 0.015);
+    geometry_.lift_m = declare("turn.lift_m", geometry_.lift_m);
+    geometry_.forward_m = declare("turn.forward_m", geometry_.forward_m);
+    geometry_.edge_margin_m = declare("turn.edge_margin_m", geometry_.edge_margin_m);
+    geometry_.product_gap_m = declare("turn.product_gap_m", geometry_.product_gap_m);
+    grasp_escape_links_ = declare(
+      "grasp_escape_finger_links", std::vector<std::string>{"left_finger", "right_finger"});
+  }
+
+  [[nodiscard]] rclcpp_action::GoalResponse handle_goal(const Action::Goal & goal)
+  {
+    if (goal.source_object_id.empty() && goal.object_id == 0U) {
+      RCLCPP_WARN(node_->get_logger(), "rejecting a goal that names no product");
+      return rclcpp_action::GoalResponse::REJECT;
+    }
+    if (goal.anchor_lane_id.empty()) {
+      RCLCPP_WARN(node_->get_logger(), "rejecting a goal without an anchor lane");
+      return rclcpp_action::GoalResponse::REJECT;
+    }
+    bool expected = false;
+    if (!busy_.compare_exchange_strong(expected, true)) {
+      RCLCPP_WARN(node_->get_logger(), "rejecting a goal while another is outstanding");
+      return rclcpp_action::GoalResponse::REJECT;
+    }
+    cancel_requested_.store(false);
+    return rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE;
+  }
+
+  // ---- blocking wrappers over the asynchronous ports ----------------------------------------
+
+  [[nodiscard]] OperationCorrelation next_correlation()
+  {
+    return OperationCorrelation{goal_generation_, ++operation_generation_};
+  }
+
+  [[nodiscard]] std::optional<WorldStateSnapshot> read_snapshot(std::string & detail)
+  {
+    auto request = std::make_shared<WorldStateAsyncPort::GetSnapshot::Request>();
+    request->include_removed = false;
+    request->include_events = false;
+    auto promise = std::make_shared<std::promise<
+        AsyncServiceCompletion<WorldStateAsyncPort::GetSnapshot::Response>>>();
+    auto future = promise->get_future();
+    const auto sent = world_state_->get_snapshot(
+      next_correlation(), request,
+      [promise](AsyncServiceCompletion<WorldStateAsyncPort::GetSnapshot::Response> completion) {
+        promise->set_value(std::move(completion));
+      });
+    if (!sent) {
+      detail = "snapshot request refused: " + sent.detail;
+      return std::nullopt;
+    }
+    if (future.wait_for(3s) != std::future_status::ready) {
+      (void)world_state_->remove_pending_request(*sent.handle);
+      detail = "snapshot request timed out";
+      return std::nullopt;
+    }
+    const auto completion = future.get();
+    if (!completion.has_response()) {
+      detail = "snapshot transport failed: " + completion.transport_error;
+      return std::nullopt;
+    }
+    auto converted = restocker_world_state::snapshot_from_message(
+      completion.response->snapshot, planning_frame_);
+    if (!converted) {
+      detail = "snapshot is invalid: " + converted.error().detail;
+      return std::nullopt;
+    }
+    return std::move(converted.value());
+  }
+
+  [[nodiscard]] MotionCompletion run_motion(MotionGoal goal)
+  {
+    auto promise = std::make_shared<std::promise<MotionCompletion>>();
+    auto future = promise->get_future();
+    const auto sent = motion_->submit(
+      next_correlation(), std::move(goal),
+      [promise](MotionCompletion completion) {promise->set_value(std::move(completion));});
+    if (!sent) {
+      MotionCompletion refused;
+      refused.outcome = MotionOutcome::kUnavailable;
+      refused.detail = "motion submission refused: " + sent.detail;
+      return refused;
+    }
+    if (future.wait_for(segment_wait_) != std::future_status::ready) {
+      motion_->cancel();
+      future.wait_for(30s);
+      MotionCompletion timed_out;
+      timed_out.outcome = MotionOutcome::kTimedOut;
+      timed_out.detail = "motion did not complete inside the node's wait";
+      return timed_out;
+    }
+    return future.get();
+  }
+
+  [[nodiscard]] GripperCompletion run_gripper(GripperGoal goal)
+  {
+    auto promise = std::make_shared<std::promise<GripperCompletion>>();
+    auto future = promise->get_future();
+    const auto sent = gripper_->submit(
+      next_correlation(), std::move(goal),
+      [promise](GripperCompletion completion) {promise->set_value(std::move(completion));});
+    if (!sent) {
+      GripperCompletion refused;
+      refused.outcome = GripperOutcome::kUnavailable;
+      refused.detail = "gripper submission refused: " + sent.detail;
+      return refused;
+    }
+    if (future.wait_for(60s) != std::future_status::ready) {
+      gripper_->cancel();
+      future.wait_for(15s);
+      GripperCompletion timed_out;
+      timed_out.outcome = GripperOutcome::kTimedOut;
+      timed_out.detail = "gripper did not complete inside the node's wait";
+      return timed_out;
+    }
+    return future.get();
+  }
+
+  [[nodiscard]] AttachmentCompletion run_attachment(AttachmentGoal goal)
+  {
+    auto promise = std::make_shared<std::promise<AttachmentCompletion>>();
+    auto future = promise->get_future();
+    const auto sent = attachment_->submit(
+      next_correlation(), std::move(goal),
+      [promise](AttachmentCompletion completion) {promise->set_value(std::move(completion));});
+    if (!sent) {
+      AttachmentCompletion refused;
+      refused.outcome = AttachmentOutcome::kUnavailable;
+      refused.detail = "attachment submission refused: " + sent.detail;
+      return refused;
+    }
+    // The saga must run to a terminal state; only the port's own deadlines end it.
+    return future.get();
+  }
+
+  // ---- one cycle ---------------------------------------------------------------------------
+
+  struct Cycle
+  {
+    Action::Goal goal;
+    std::optional<WorldStateSnapshot> snapshot;
+    std::optional<SelectedTaskPair> selection;
+    std::optional<GraspCandidate> grasp;
+    std::optional<TurnReplacePoses> poses;
+    std::optional<TaskReservationCapability> reservation;
+    Eigen::Isometry3d world_from_shelf{Eigen::Isometry3d::Identity()};
+    Eigen::AlignedBox2d tray_bounds;
+    double turn_rad{0.0};
+    double forward_m{0.0};
+    std::optional<geometry_msgs::msg::Pose> original_pose;
+    std::optional<geometry_msgs::msg::Pose> final_pose;
+    SpotCheck spot;
+    // Attachment bookkeeping: which half of the cycle the reservation is in.
+    bool attach_applied{false};
+    bool detach_applied{false};
+    std::chrono::steady_clock::time_point released_at;
+    double retrack_latency_s{-1.0};
+    // The turn is carried out leg by leg; a retried turn resumes where it stopped.
+    std::size_t turn_legs_done{0U};
+  };
+
+  void run_cycle(std::shared_ptr<GoalHandle> handle)
+  {
+    ++goal_generation_;
+    operation_generation_ = 0U;
+    Cycle cycle;
+    cycle.goal = *handle->get_goal();
+    TurnReplaceMachine machine;
+    auto transition = machine.begin();
+    TurnReplaceTransition last = transition;
+    auto feedback = std::make_shared<Action::Feedback>();
+    bool cancel_forwarded = false;
+    while (!machine.terminal()) {
+      if (cancel_requested_.load() && !cancel_forwarded) {
+        cancel_forwarded = true;
+        transition = machine.dispatch(TurnReplaceEvent::kCancelRequested);
+        last = transition;
+        continue;
+      }
+      feedback->state = to_string(transition.state);
+      feedback->attempt = static_cast<std::uint8_t>(std::min<std::size_t>(transition.attempt, 255U));
+      try {
+        handle->publish_feedback(feedback);
+      } catch (...) {
+      }
+      RCLCPP_INFO(
+        node_->get_logger(), "turn_replace: %s (attempt %zu)%s%s", to_string(transition.state),
+        transition.attempt, transition.detail.empty() ? "" : " - ", transition.detail.c_str());
+      const StepVerdict verdict = execute(transition, cycle);
+      transition = machine.dispatch(verdict.event, verdict.detail);
+      if (!transition.accepted) {
+        RCLCPP_ERROR(
+          node_->get_logger(), "turn_replace machine refused an event: %s", transition.detail.c_str());
+        break;
+      }
+      last = transition;
+      if (!verdict.detail.empty()) {
+        RCLCPP_INFO(
+          node_->get_logger(), "  -> %s: %s",
+          verdict.event == TurnReplaceEvent::kSucceeded ? "ok" : "not ok", verdict.detail.c_str());
+      }
+    }
+
+    // A last read of the product so the result reports where it ended up.
+    std::string detail;
+    if (const auto snapshot = read_snapshot(detail); snapshot && cycle.selection) {
+      const auto found = snapshot->objects.find(cycle.selection->object_id);
+      if (found != snapshot->objects.end()) {
+        cycle.final_pose = pose_msg(found->second.pose_in_world);
+      }
+    }
+    auto result = std::make_shared<Action::Result>();
+    result->outcome = outcome_of(last.result);
+    result->detail = last.detail;
+    result->object_held = last.object_held;
+    result->product_displaced = last.product_displaced;
+    result->reservation_active = last.reservation_active;
+    if (cycle.original_pose) {result->original_pose = *cycle.original_pose;}
+    if (cycle.final_pose) {
+      result->final_pose = *cycle.final_pose;
+      result->has_final_pose = true;
+    }
+    if (cycle.poses) {
+      result->target_x = cycle.poses->target_xy.x();
+      result->target_y = cycle.poses->target_xy.y();
+    }
+    result->spot_verdict = to_string(cycle.spot.verdict);
+    result->spot_margin_m = cycle.spot.margin_m;
+    result->retrack_latency_s = cycle.retrack_latency_s;
+    RCLCPP_INFO(
+      node_->get_logger(), "turn_replace finished: %s held=%d displaced=%d - %s",
+      to_string(last.result), last.object_held, last.product_displaced, last.detail.c_str());
+    try {
+      if (last.result == TurnReplaceResult::kCanceled) {
+        handle->canceled(result);
+      } else {
+        handle->succeed(result);
+      }
+    } catch (const std::exception & error) {
+      RCLCPP_WARN(node_->get_logger(), "result could not be delivered: %s", error.what());
+    }
+    busy_.store(false);
+  }
+
+  [[nodiscard]] StepVerdict ok(std::string detail = {}) const
+  {
+    return StepVerdict{TurnReplaceEvent::kSucceeded, std::move(detail)};
+  }
+  [[nodiscard]] StepVerdict fail(std::string detail) const
+  {
+    return StepVerdict{TurnReplaceEvent::kFailed, std::move(detail)};
+  }
+
+  [[nodiscard]] StepVerdict execute(const TurnReplaceTransition & t, Cycle & cycle)
+  {
+    switch (t.state) {
+      case TurnReplaceState::kValidate: return do_validate(cycle);
+      case TurnReplaceState::kReserve: return do_reserve(cycle);
+      case TurnReplaceState::kPreGrasp: return do_pregrasp(cycle);
+      case TurnReplaceState::kOpenForApproach:
+        return gripper_step(cycle.grasp->open_joint_position_m, 0.0);
+      case TurnReplaceState::kApproach:
+        return motion_step(cycle, cycle.poses->grasp, "approach", false, true);
+      case TurnReplaceState::kClose: return do_close(cycle);
+      case TurnReplaceState::kAttach: return do_attach(cycle);
+      case TurnReplaceState::kLift:
+        return motion_step(cycle, cycle.poses->lift, "turn lift", true, false);
+      case TurnReplaceState::kForward:
+        return motion_step(cycle, cycle.poses->forward, "turn forward", true, false);
+      case TurnReplaceState::kRecheckSpot: return do_recheck(cycle);
+      case TurnReplaceState::kTurn: return do_turn(cycle);
+      case TurnReplaceState::kDescend:
+        return motion_step(cycle, cycle.poses->descended, "turn descend", true, false);
+      case TurnReplaceState::kReturnOver:
+        return motion_step(cycle, cycle.poses->return_over, "return over original spot", true, false);
+      case TurnReplaceState::kReturnDescend:
+        return motion_step(cycle, cycle.poses->return_descended, "return descend", true, false);
+      case TurnReplaceState::kRelease:
+      case TurnReplaceState::kOpenForEscape:
+        return gripper_step(
+          t.state == TurnReplaceState::kRelease ? grasp_.maximum_open_joint_position_m :
+          cycle.grasp->open_joint_position_m, 0.0);
+      case TurnReplaceState::kDetach: return do_detach(cycle);
+      case TurnReplaceState::kRetreat:
+        return motion_step(
+          cycle, t.returning ? cycle.poses->return_retreat : cycle.poses->retreat, "retreat",
+          false, false);
+      case TurnReplaceState::kEscapeRetreat:
+        return motion_step(cycle, cycle.grasp->poses.world_from_pregrasp_tool0, "escape", false, false, true);
+      case TurnReplaceState::kReleaseReservation: return do_release_reservation(cycle, t);
+      case TurnReplaceState::kAwaitRetrack: return do_await_retrack(cycle);
+      case TurnReplaceState::kIdle:
+      case TurnReplaceState::kDone:
+        break;
+    }
+    return fail("state has no work");
+  }
+
+  // The tray's usable footprint in the planning frame: the surveyed stock region's corners
+  // carried through the shelf transform.
+  [[nodiscard]] Eigen::AlignedBox2d tray_bounds(const Eigen::Isometry3d & world_from_shelf) const
+  {
+    Eigen::AlignedBox2d box;
+    const auto & region = workcell_.stock_region_in_shelf;
+    for (int corner = 0; corner < 8; ++corner) {
+      const Eigen::Vector3d p = world_from_shelf * region.corner(
+        static_cast<Eigen::AlignedBox3d::CornerType>(corner));
+      box.extend(Eigen::Vector2d(p.x(), p.y()));
+    }
+    return box;
+  }
+
+  [[nodiscard]] double footprint_radius(const TrackedObject & object) const
+  {
+    using restocker_world_state::ProductClass;
+    CatalogProductClass cls = CatalogProductClass::Can;
+    switch (object.product_class) {
+      case ProductClass::Can: cls = CatalogProductClass::Can; break;
+      case ProductClass::SmallBottle: cls = CatalogProductClass::SmallBottle; break;
+      case ProductClass::LargeBottle: cls = CatalogProductClass::LargeBottle; break;
+      case ProductClass::ContourBottle: cls = CatalogProductClass::ContourBottle; break;
+      case ProductClass::Box: cls = CatalogProductClass::Box; break;
+      case ProductClass::Unknown: return 0.06;
+    }
+    const auto resolved = catalog_->resolve(cls, object.sku);
+    if (!resolved) {
+      return 0.06;
+    }
+    const auto & dims = resolved.value().primitive.dimensions;
+    if (resolved.value().primitive.type == shape_msgs::msg::SolidPrimitive::BOX && dims.size() >= 2U) {
+      return 0.5 * std::hypot(dims[0], dims[1]);
+    }
+    return dims.size() >= 2U ? dims[1] : 0.06;
+  }
+
+  [[nodiscard]] std::vector<TrayFootprint> other_tray_products(
+    const WorldStateSnapshot & snapshot, ObjectId self, const Eigen::Isometry3d & world_from_shelf)
+  const
+  {
+    std::vector<TrayFootprint> others;
+    const Eigen::Isometry3d shelf_from_world = world_from_shelf.inverse();
+    for (const auto & [id, object] : snapshot.objects) {
+      if (id.value == self.value ||
+        object.tracking_state != restocker_world_state::TrackingState::Tracked ||
+        object.grasp_state != GraspState::Free)
+      {
+        continue;
+      }
+      const Eigen::Vector3d in_shelf = shelf_from_world * object.pose_in_world.translation();
+      if (!workcell_.stock_region_in_shelf.contains(in_shelf)) {
+        continue;  // on a lane or elsewhere: not a tray product
+      }
+      others.push_back(
+        TrayFootprint{
+          object.source_object_id, object.pose_in_world.translation().head<2>(),
+          footprint_radius(object)});
+    }
+    return others;
+  }
+
+  [[nodiscard]] StepVerdict do_validate(Cycle & cycle)
+  {
+    const auto refuse = [](std::string detail) {
+        return StepVerdict{TurnReplaceEvent::kRefused, std::move(detail)};
+      };
+    cycle.turn_rad = static_cast<double>(cycle.goal.turn_deg) * 3.14159265358979323846 / 180.0;
+    cycle.forward_m = cycle.goal.forward_m > 0.0F ? static_cast<double>(cycle.goal.forward_m) :
+      geometry_.forward_m;
+    if (const auto bad = validate_turn_request(cycle.goal.turn_deg, cycle.forward_m, geometry_)) {
+      return refuse(*bad);
+    }
+    std::string detail;
+    cycle.snapshot = read_snapshot(detail);
+    if (!cycle.snapshot) {
+      return fail(detail);
+    }
+    // Resolve the product.
+    std::optional<ObjectId> object_id;
+    for (const auto & [id, object] : cycle.snapshot->objects) {
+      if ((cycle.goal.object_id != 0U && id.value == cycle.goal.object_id) ||
+        (cycle.goal.object_id == 0U && object.source_object_id == cycle.goal.source_object_id))
+      {
+        object_id = id;
+      }
+    }
+    if (!object_id) {
+      return refuse("no such product in the world state");
+    }
+    try {
+      const auto transform = tf_buffer_->lookupTransform(
+        planning_frame_, workcell_root_frame_, tf2::TimePointZero, tf2::durationFromSec(3.0));
+      cycle.world_from_shelf = tf2::transformToEigen(transform.transform);
+    } catch (const tf2::TransformException & error) {
+      return fail(std::string("planning frame to shelf transform unavailable: ") + error.what());
+    }
+    // The ordinary selection rules decide whether this product may be handled at all: boxes,
+    // unknown classes, tilted products, products outside the tray, products with another product
+    // ahead of them in the feed queue are all refused there, exactly as for a transfer.
+    auto config = selection_;
+    config.now = node_->now();
+    const auto selected = select_task_pair(
+      *cycle.snapshot, *catalog_, workcell_, cycle.world_from_shelf, config,
+      SelectionRequest{*object_id, restocker_world_state::LaneId{cycle.goal.anchor_lane_id}});
+    if (!selected) {
+      return refuse("selection refuses this product: " + selected.error().detail);
+    }
+    cycle.selection = selected.value();
+    const auto & object = cycle.snapshot->objects.at(*object_id);
+    cycle.original_pose = pose_msg(object.pose_in_world);
+
+    auto authority = grasp_;
+    authority.current_rail_position_m = cycle.snapshot->robot.rail_position;
+    const auto batch = generate_grasp_candidate_batch(
+      *cycle.snapshot, *cycle.selection, gripper_geometry_.jaw,
+      gripper_geometry_.tool0_from_grasp_center, authority, config.now,
+      config.maximum_object_age, config.maximum_robot_age, config.maximum_future_skew);
+    if (!batch) {
+      return refuse("no grasp: " + batch.error().detail);
+    }
+    // The candidate that reaches straight out from the carriage: "toward the robot" is its retract
+    // direction, and a sideways or backward grasp has no free tray in that direction.
+    const GraspCandidate * best = nullptr;
+    for (const auto & candidate : batch.value().candidates) {
+      if (best == nullptr || candidate.score.rear_access_penalty < best->score.rear_access_penalty ||
+        (candidate.score.rear_access_penalty == best->score.rear_access_penalty &&
+        candidate.score.total < best->score.total))
+      {
+        best = &candidate;
+      }
+    }
+    if (best == nullptr || best->score.rear_access_penalty > 0.25) {
+      return refuse("no side grasp reaches straight out from the carriage for this product");
+    }
+    cycle.grasp = *best;
+    cycle.poses = build_turn_replace_poses(
+      best->poses.world_from_grasp_tool0, gripper_geometry_.tool0_from_grasp_center, cycle.turn_rad,
+      [&]() {auto g = geometry_; g.forward_m = cycle.forward_m; return g;}());
+    if (!cycle.poses) {
+      return refuse("the turn legs could not be derived from the grasp");
+    }
+    cycle.tray_bounds = tray_bounds(cycle.world_from_shelf);
+    cycle.spot = check_target_spot(
+      cycle.poses->target_xy, cycle.selection->product_envelope.radius_m,
+      other_tray_products(*cycle.snapshot, *object_id, cycle.world_from_shelf), cycle.tray_bounds,
+      geometry_);
+    if (cycle.spot.verdict != SpotVerdict::kFree) {
+      return refuse(cycle.spot.detail);
+    }
+    return ok("target spot free, margin " + std::to_string(cycle.spot.margin_m) + " m");
+  }
+
+  [[nodiscard]] StepVerdict do_reserve(Cycle & cycle)
+  {
+    // A fresh snapshot: the reservation is bound to the revisions it was selected against.
+    std::string detail;
+    const auto snapshot = read_snapshot(detail);
+    if (!snapshot) {
+      return fail(detail);
+    }
+    auto config = selection_;
+    config.now = node_->now();
+    const auto selected = select_task_pair(
+      *snapshot, *catalog_, workcell_, cycle.world_from_shelf, config,
+      SelectionRequest{cycle.selection->object_id, cycle.selection->lane_id});
+    if (!selected) {
+      return fail("selection no longer holds: " + selected.error().detail);
+    }
+    cycle.selection = selected.value();
+    cycle.snapshot = *snapshot;
+    auto request = make_reserve_task_request(
+      *snapshot, *cycle.selection, "turn-replace-" + std::to_string(goal_generation_));
+    if (!request) {
+      return fail("reserve request: " + to_string(request.error().code));
+    }
+    auto promise = std::make_shared<std::promise<
+        AsyncServiceCompletion<WorldStateAsyncPort::ReserveTask::Response>>>();
+    auto future = promise->get_future();
+    auto shared_request = std::make_shared<WorldStateAsyncPort::ReserveTask::Request>(request.value());
+    const auto sent = world_state_->reserve_task(
+      next_correlation(), shared_request,
+      [promise](AsyncServiceCompletion<WorldStateAsyncPort::ReserveTask::Response> completion) {
+        promise->set_value(std::move(completion));
+      });
+    if (!sent) {
+      return fail("reserve refused: " + sent.detail);
+    }
+    if (future.wait_for(5s) != std::future_status::ready) {
+      (void)world_state_->remove_pending_request(*sent.handle);
+      return fail("reserve timed out");
+    }
+    const auto completion = future.get();
+    if (!completion.has_response()) {
+      return fail("reserve transport: " + completion.transport_error);
+    }
+    auto capability = validate_reserve_task_response(*shared_request, *snapshot, *completion.response);
+    if (!capability) {
+      return fail("reserve refused by the world state: " + capability.error().detail);
+    }
+    cycle.reservation = std::move(capability.value());
+    return ok("reservation " + std::to_string(cycle.reservation->reservation.reservation_id));
+  }
+
+  [[nodiscard]] MotionGoal base_goal(const Eigen::Isometry3d & target, const std::string & label) const
+  {
+    MotionGoal goal;
+    goal.planning_frame_from_tool0 = target;
+    goal.planning_time = planning_time_;
+    goal.label = label;
+    return goal;
+  }
+
+  [[nodiscard]] StepVerdict motion_verdict(const MotionCompletion & completion) const
+  {
+    if (completion.outcome == MotionOutcome::kSucceeded) {
+      return ok();
+    }
+    return fail(
+      std::string(motion_outcome_name(completion.outcome)) + ": " + completion.detail);
+  }
+
+  [[nodiscard]] StepVerdict do_pregrasp(Cycle & cycle)
+  {
+    MotionGoal goal = base_goal(cycle.grasp->poses.world_from_pregrasp_tool0, "turn pre-grasp");
+    goal.path = MotionPathKind::kFreeSpace;
+    goal.reset_planning_interface_before_plan = true;
+    goal.required_linear_continuation_pose = cycle.grasp->poses.world_from_grasp_tool0;
+    goal.required_linear_continuation_gripper_joint_position_m = cycle.grasp->open_joint_position_m;
+    goal.required_linear_continuation_vertical_margin_m = pregrasp_margin_m_;
+    // The held product leaves along the turn lift and forward legs; prove the first of them from
+    // this branch before committing to it.
+    goal.required_postcontinuation_linear_retract_pose = cycle.poses->lift;
+    goal.required_postcontinuation_linear_egress_pose = cycle.poses->forward;
+    goal.required_postcontinuation_gripper_joint_position_m =
+      cycle.grasp->planning_hold_joint_position_m;
+    goal.free_space_plan_candidates = 4U;
+    return motion_verdict(run_motion(std::move(goal)));
+  }
+
+  // One straight segment. `held` bounds the held product's tilt; `escape` is the scoped contact
+  // allowance of a grasp escape (the jaws closed on a product that is not held): the target's
+  // contact with the finger links is tolerated, nothing else.
+  [[nodiscard]] StepVerdict motion_step(
+    Cycle & cycle, const Eigen::Isometry3d & target, const std::string & label, bool held,
+    bool approach, bool escape = false)
+  {
+    (void)approach;
+    MotionGoal goal = base_goal(target, label);
+    goal.path = MotionPathKind::kLinear;
+    if (held) {
+      goal.maximum_tool0_x_axis_tilt_rad = kHeldProductMaximumUprightTiltRad;
+    }
+    if (escape && cycle.selection) {
+      goal.grasp_escape = GraspEscape{
+        cycle.grasp->poses.world_from_pregrasp_tool0,
+        "restocker/object/" + std::to_string(cycle.selection->object_id.value),
+        grasp_escape_links_};
+    }
+    return motion_verdict(run_motion(std::move(goal)));
+  }
+
+  [[nodiscard]] StepVerdict gripper_step(double target_m, double stall_band_m)
+  {
+    GripperGoal goal;
+    goal.target_position_m = target_m;
+    goal.stall_band_m = stall_band_m;
+    const auto completion = run_gripper(goal);
+    if (completion.outcome == GripperOutcome::kSucceeded) {
+      return ok();
+    }
+    return fail(std::string(gripper_outcome_name(completion.outcome)) + ": " + completion.detail);
+  }
+
+  [[nodiscard]] StepVerdict do_close(Cycle & cycle)
+  {
+    double stall = 0.0;
+    if (grasp_.physical_hold) {
+      stall = grasp_.hold_interference_per_side_m + kAttachmentJointToleranceM;
+    }
+    return gripper_step(cycle.grasp->hold_joint_position_m, stall);
+  }
+
+  [[nodiscard]] StepVerdict do_attach(Cycle & cycle)
+  {
+    std::string detail;
+    const auto snapshot = read_snapshot(detail);
+    if (!snapshot) {
+      return fail(detail);
+    }
+    const auto found = snapshot->objects.find(cycle.selection->object_id);
+    if (found == snapshot->objects.end()) {
+      return fail("the product is gone from the world state");
+    }
+    AttachmentGoal goal;
+    goal.direction = AttachmentDirection::kAttach;
+    goal.scope = AttachmentScope::kFull;
+    goal.object_id = cycle.selection->object_id.value;
+    goal.reservation_token = cycle.reservation->token;
+    goal.grasp_center_to_child =
+      cycle.grasp->poses.world_from_grasp_center.inverse() * found->second.pose_in_world;
+    for (std::size_t row = 0; row < 6; ++row) {
+      for (std::size_t column = 0; column < 6; ++column) {
+        goal.expected_pose_covariance[row * 6 + column] = found->second.pose_covariance(
+          static_cast<Eigen::Index>(row), static_cast<Eigen::Index>(column));
+      }
+    }
+    return attachment_verdict(run_attachment(goal), cycle, true);
+  }
+
+  [[nodiscard]] StepVerdict attachment_verdict(
+    const AttachmentCompletion & completion, Cycle & cycle, bool attaching)
+  {
+    if (completion.outcome == AttachmentOutcome::kSucceeded) {
+      (attaching ? cycle.attach_applied : cycle.detach_applied) = true;
+      if (!attaching) {
+        cycle.released_at = std::chrono::steady_clock::now();
+      }
+      return ok();
+    }
+    if (attachment_definitely_not_applied(completion.outcome)) {
+      return fail(
+        std::string(attachment_outcome_name(completion.outcome)) + ": " + completion.detail);
+    }
+    return StepVerdict{
+      TurnReplaceEvent::kIndeterminate,
+      std::string(attachment_outcome_name(completion.outcome)) + ": " + completion.detail};
+  }
+
+  [[nodiscard]] StepVerdict do_recheck(Cycle & cycle)
+  {
+    std::string detail;
+    const auto snapshot = read_snapshot(detail);
+    if (!snapshot) {
+      return StepVerdict{TurnReplaceEvent::kFailed, detail};
+    }
+    cycle.snapshot = *snapshot;
+    cycle.spot = check_target_spot(
+      cycle.poses->target_xy, cycle.selection->product_envelope.radius_m,
+      other_tray_products(*snapshot, cycle.selection->object_id, cycle.world_from_shelf),
+      cycle.tray_bounds, geometry_);
+    if (cycle.spot.verdict != SpotVerdict::kFree) {
+      return StepVerdict{TurnReplaceEvent::kRefused, cycle.spot.detail};
+    }
+    return ok("target spot still free, margin " + std::to_string(cycle.spot.margin_m) + " m");
+  }
+
+  // The turn is a run of straight legs about the vertical axis through the grasp centre.
+  [[nodiscard]] StepVerdict do_turn(Cycle & cycle)
+  {
+    const double total_deg = std::abs(static_cast<double>(cycle.goal.turn_deg));
+    const std::size_t legs = total_deg < 1.0e-6 ? 0U :
+      static_cast<std::size_t>(std::ceil(total_deg / kTurnLegDeg - 1.0e-9));
+    for (std::size_t leg = cycle.turn_legs_done; leg < legs; ++leg) {
+      const double fraction = static_cast<double>(leg + 1U) / static_cast<double>(legs);
+      const auto poses = build_turn_replace_poses(
+        cycle.grasp->poses.world_from_grasp_tool0, gripper_geometry_.tool0_from_grasp_center,
+        cycle.turn_rad * fraction, [&]() {auto g = geometry_; g.forward_m = cycle.forward_m; return g;}());
+      if (!poses) {
+        return fail("turn leg could not be derived");
+      }
+      const auto verdict = motion_step(
+        cycle, poses->turned, "turn leg " + std::to_string(leg + 1U), true, false);
+      if (verdict.event != TurnReplaceEvent::kSucceeded) {
+        return verdict;
+      }
+      cycle.turn_legs_done = leg + 1U;
+    }
+    return ok();
+  }
+
+  [[nodiscard]] StepVerdict do_detach(Cycle & cycle)
+  {
+    AttachmentGoal goal;
+    goal.direction = AttachmentDirection::kDetach;
+    goal.scope = AttachmentScope::kFull;
+    goal.object_id = cycle.selection->object_id.value;
+    goal.reservation_token = cycle.reservation->token;
+    goal.detach_disposition = DetachDisposition::kReleaseWithoutMembership;
+    return attachment_verdict(run_attachment(goal), cycle, false);
+  }
+
+  [[nodiscard]] StepVerdict do_release_reservation(Cycle & cycle, const TurnReplaceTransition & t)
+  {
+    if (!cycle.reservation) {
+      return ok("no reservation");
+    }
+    // The stage decides which terminal the world state accepts. Never attached: the reservation
+    // is canceled. Attached and released: a completed cycle ends clean, anything else ends as a
+    // safe failure that leaves the world state in a recoverable fault for an operator.
+    restocker_world_state::ReservationOutcome outcome;
+    restocker_world_state::TaskPhase phase = restocker_world_state::TaskPhase::Idle;
+    restocker_world_state::FaultState fault = restocker_world_state::FaultState::None;
+    if (!cycle.attach_applied) {
+      outcome = restocker_world_state::ReservationOutcome::Canceled;
+    } else if (t.pending_result == TurnReplaceResult::kTurnedAndReplaced) {
+      outcome = restocker_world_state::ReservationOutcome::Succeeded;
+    } else {
+      outcome = restocker_world_state::ReservationOutcome::FailedSafe;
+      phase = restocker_world_state::TaskPhase::Fault;
+      fault = restocker_world_state::FaultState::Recoverable;
+    }
+    std::string detail;
+    const auto fresh = read_snapshot(detail);
+    auto request = make_release_task_reservation_request(
+      *cycle.reservation, "turn-replace-release-" + std::to_string(goal_generation_), outcome, phase,
+      fault);
+    if (!request) {
+      return fail("release request: " + to_string(request.error().code));
+    }
+    auto shared_request =
+      std::make_shared<WorldStateAsyncPort::ReleaseReservation::Request>(request.value());
+    auto promise = std::make_shared<std::promise<
+        AsyncServiceCompletion<WorldStateAsyncPort::ReleaseReservation::Response>>>();
+    auto future = promise->get_future();
+    const auto sent = world_state_->release_reservation(
+      next_correlation(), shared_request,
+      [promise](AsyncServiceCompletion<WorldStateAsyncPort::ReleaseReservation::Response> c) {
+        promise->set_value(std::move(c));
+      });
+    if (!sent) {
+      return fail("release refused: " + sent.detail);
+    }
+    if (future.wait_for(5s) != std::future_status::ready) {
+      (void)world_state_->remove_pending_request(*sent.handle);
+      return fail("release timed out");
+    }
+    const auto completion = future.get();
+    if (!completion.has_response()) {
+      return fail("release transport: " + completion.transport_error);
+    }
+    const auto ack = validate_release_task_reservation_response(*cycle.reservation, *completion.response);
+    if (!ack) {
+      return fail("release refused by the world state: " + ack.error().detail);
+    }
+    (void)fresh;
+    cycle.reservation.reset();
+    return ok("reservation released");
+  }
+
+  [[nodiscard]] StepVerdict do_await_retrack(Cycle & cycle)
+  {
+    const auto deadline = std::chrono::steady_clock::now() + retrack_timeout_;
+    const auto started = cycle.released_at;
+    std::string last_detail = "no snapshot";
+    while (std::chrono::steady_clock::now() < deadline) {
+      std::string detail;
+      const auto snapshot = read_snapshot(detail);
+      if (snapshot) {
+        const auto found = snapshot->objects.find(cycle.selection->object_id);
+        if (found != snapshot->objects.end()) {
+          const auto & object = found->second;
+          const double error =
+            (object.pose_in_world.translation().head<2>() - cycle.poses->target_xy).norm();
+          const bool fresh = object.grasp_state == GraspState::Free &&
+            object.tracking_state == restocker_world_state::TrackingState::Tracked;
+          last_detail = "tracked " + std::to_string(error) + " m from the target";
+          if (fresh && error <= retrack_tolerance_m_) {
+            cycle.final_pose = pose_msg(object.pose_in_world);
+            cycle.retrack_latency_s = std::chrono::duration<double>(
+              std::chrono::steady_clock::now() - started).count();
+            return ok(last_detail);
+          }
+        }
+      } else {
+        last_detail = detail;
+      }
+      std::this_thread::sleep_for(200ms);
+    }
+    return fail(last_detail);
+  }
+
+  rclcpp::Node::SharedPtr node_;
+  std::string planning_frame_;
+  std::string workcell_root_frame_;
+  bool require_scene_authority_{true};
+  std::unique_ptr<ProductCollisionCatalog> catalog_;
+  WorkcellManipulationGeometry workcell_;
+  GripperStagingGeometry gripper_geometry_;
+  SelectionConfig selection_;
+  GraspGenerationConfig grasp_;
+  TurnReplaceGeometryConfig geometry_;
+  double pregrasp_margin_m_{0.005};
+  std::chrono::milliseconds planning_time_{20000};
+  std::chrono::milliseconds segment_wait_{240000};
+  std::chrono::milliseconds retrack_timeout_{5000};
+  double retrack_tolerance_m_{0.015};
+  std::vector<std::string> grasp_escape_links_;
+  WorldStateServiceNames service_names_;
+  std::unique_ptr<tf2_ros::Buffer> tf_buffer_;
+  std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
+  rclcpp::CallbackGroup::SharedPtr completion_group_;
+  std::unique_ptr<WorldStateAsyncPort> world_state_;
+  std::unique_ptr<MoveItMotionPort> motion_;
+  std::unique_ptr<RosGripperPort> gripper_;
+  std::unique_ptr<RosAttachmentPort> attachment_;
+  rclcpp_action::Server<Action>::SharedPtr server_;
+  std::thread worker_;
+  std::atomic<bool> busy_{false};
+  std::atomic<bool> cancel_requested_{false};
+  GoalGeneration goal_generation_{0};
+  OperationGeneration operation_generation_{0};
+};
+
+}  // namespace
+}  // namespace restocker_task_executor
+
+int main(int argc, char ** argv)
+{
+  rclcpp::init(argc, argv);
+  rclcpp::NodeOptions options;
+  options.automatically_declare_parameters_from_overrides(true);
+  int status = 0;
+  try {
+    auto server = std::make_shared<restocker_task_executor::TurnReplaceNode>(options);
+    rclcpp::executors::MultiThreadedExecutor executor;
+    executor.add_node(server->node());
+    executor.spin();
+  } catch (const std::exception & error) {
+    RCLCPP_ERROR(rclcpp::get_logger("turn_replace"), "turn_replace node failed: %s", error.what());
+    status = 1;
+  }
+  rclcpp::shutdown();
+  return status;
+}

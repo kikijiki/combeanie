@@ -46,6 +46,10 @@ struct RosAttachmentPortConfig
   std::chrono::milliseconds poll_period{std::chrono::milliseconds(50)};
   // Bound on releasing the lease once the transaction is otherwise finished.
   std::chrono::milliseconds release_timeout{std::chrono::seconds(5)};
+  // Prefix of the operation ids this port issues. Ids are journalled by the services, so two
+  // processes sharing them (the coordinator and the turn-and-replace node, each counting from one)
+  // must not issue the same id for different payloads.
+  std::string operation_id_prefix{"restock"};
 };
 
 // Injectable I/O boundary for the same worker/saga used by the live port. Production binds these

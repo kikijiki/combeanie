@@ -878,7 +878,7 @@ std::string RosAttachmentPort::next_operation_id(
     sequence = ++operation_sequence_;
   }
   // Unique within this process only; replay across a coordinator restart needs a persisted id.
-  return "restock-" + std::string(attachment_direction_name(goal.direction)) + "-" +
+  return config_.operation_id_prefix + "-" + std::string(attachment_direction_name(goal.direction)) + "-" +
          std::to_string(correlation.goal_generation) + "-" +
          std::to_string(correlation.operation_generation) + "-" + std::to_string(sequence);
 }

@@ -126,8 +126,10 @@ public:
     manipulation_options.automatically_declare_parameters_from_overrides(true);
     gripper_ = std::make_unique<RosGripperPort>(
       manipulation_options, RosGripperPortConfig{}, "turn_replace_gripper_client");
+    RosAttachmentPortConfig attachment_config;
+    attachment_config.operation_id_prefix = "turn-replace";
     attachment_ = std::make_unique<RosAttachmentPort>(
-      manipulation_options, RosAttachmentPortConfig{}, "turn_replace_attachment_client");
+      manipulation_options, attachment_config, "turn_replace_attachment_client");
 
     server_ = rclcpp_action::create_server<Action>(
       node_, "turn_replace_product",

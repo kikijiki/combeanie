@@ -103,6 +103,31 @@ TEST(AttachmentPhysics, AcceptsFiniteCenteredCanWithPositiveClearance)
   EXPECT_DOUBLE_EQ(result.evidence->rotation_error_rad, 0.0);
 }
 
+TEST(AttachmentPhysics, ATurnAboutTheAxisIsAdmittedOnlyWhenTheEstimateSaysItNeverMeasuredIt)
+{
+  // A surface of revolution: a depth estimate cannot see the turn about the axis (CMB-117).
+  auto unmeasured = request();
+  unmeasured.expected_pose_covariance[0] = unmeasured.expected_pose_covariance[7] =
+    unmeasured.expected_pose_covariance[14] = 1.0e-5;
+  unmeasured.expected_pose_covariance[21] = unmeasured.expected_pose_covariance[28] =
+    unmeasured.expected_pose_covariance[35] = 3.29;
+  auto observation = attach_observation();
+  observation.grasp_center_from_child.linear() =
+    Eigen::AngleAxisd(2.0, Eigen::Vector3d::UnitZ()).toRotationMatrix();
+  const auto turned = validate_physical_attach(
+    unmeasured, gripper(), product(), tolerances(), observation, AttachmentHoldMode::kWeld);
+  EXPECT_TRUE(turned) << turned.status.detail;
+  // The same turn with no stated uncertainty is a disagreement, as before.
+  EXPECT_FALSE(validate_physical_attach(
+      request(), gripper(), product(), tolerances(), observation, AttachmentHoldMode::kWeld));
+
+  observation.grasp_center_from_child.linear() =
+    Eigen::AngleAxisd(0.8, Eigen::Vector3d::UnitX()).toRotationMatrix();
+  const auto tilted = validate_physical_attach(
+    unmeasured, gripper(), product(), tolerances(), observation, AttachmentHoldMode::kWeld);
+  EXPECT_FALSE(tilted);
+}
+
 TEST(AttachmentPhysics, RejectsInvalidConfigurationBeforeObservations)
 {
   auto invalid = gripper();

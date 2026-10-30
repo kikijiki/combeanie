@@ -357,8 +357,24 @@ AttachValidationResult validate_physical_attach(
   const Eigen::Isometry3d expected = transform(*canonical_expected);
   const double translation_error =
     (expected.translation() - observation.grasp_center_from_child.translation()).norm();
-  const double rotation_error = Eigen::Quaterniond(expected.linear()).angularDistance(
+  // A product is a surface of revolution: a turn about its own axis changes neither where it is
+  // held nor what it collides with, and a depth fit cannot observe it (only a printed label
+  // would show it). An estimate that says so, by stating the full-turn variance (about 3.3 rad^2,
+  // the sensor-driven duties' "not measured") for the turn about the vertical, is judged on the
+  // tilt of the axis alone. Any estimate that claims to have measured it, and any request that
+  // states no uncertainty, keeps the full rotation check (CMB-117: a tray product at a random yaw,
+  // estimated at yaw zero by a duty that says it never measured yaw, was refused every time).
+  constexpr double kTurnUnmeasuredVariance = 1.0;
+  const bool turn_unmeasured =
+    request.expected_pose_covariance[35] >= kTurnUnmeasuredVariance;
+  double rotation_error = Eigen::Quaterniond(expected.linear()).angularDistance(
     Eigen::Quaterniond(observation.grasp_center_from_child.linear()));
+  if (turn_unmeasured) {
+    const Eigen::Vector3d expected_axis = expected.linear().col(2).normalized();
+    const Eigen::Vector3d observed_axis =
+      observation.grasp_center_from_child.linear().col(2).normalized();
+    rotation_error = std::acos(std::clamp(expected_axis.dot(observed_axis), -1.0, 1.0));
+  }
 
   // The four checks above are physical predicates on the gripper and product. This one asks
   // whether the estimate that authorized the grasp is as accurate as it claimed, so it is

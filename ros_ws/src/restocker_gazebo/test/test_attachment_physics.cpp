@@ -118,7 +118,8 @@ TEST(AttachmentPhysics, ATurnAboutTheAxisIsAdmittedOnlyWhenTheEstimateSaysItNeve
     unmeasured, gripper(), product(), tolerances(), observation, AttachmentHoldMode::kWeld);
   EXPECT_TRUE(turned) << turned.status.detail;
   // The same turn with no stated uncertainty is a disagreement, as before.
-  EXPECT_FALSE(validate_physical_attach(
+  EXPECT_FALSE(
+    validate_physical_attach(
       request(), gripper(), product(), tolerances(), observation, AttachmentHoldMode::kWeld));
 
   observation.grasp_center_from_child.linear() =

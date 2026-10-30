@@ -518,6 +518,7 @@ WorldStatePortResult<restocker_interfaces::srv::ReserveTask::Request> make_reser
   }
   request.destination_lane_id = selection.lane_id.value;
   request.destination_lane_revision = selection.lane_revision;
+  request.anchor_only = selection.lane_is_anchor_only;
   return WorldStatePortResult<restocker_interfaces::srv::ReserveTask::Request>::success(
     std::move(request));
 }

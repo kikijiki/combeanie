@@ -898,6 +898,7 @@ Result<ReserveTaskRequest> reserve_task_request_from_message(
   }
   request.destination_lane = LaneId{message.destination_lane_id};
   request.destination_lane_revision = message.destination_lane_revision;
+  request.anchor_only = message.anchor_only;
   return Result<ReserveTaskRequest>::success(std::move(request));
 }
 

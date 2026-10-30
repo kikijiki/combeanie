@@ -611,6 +611,8 @@ struct ReserveTaskRequest
   std::optional<Revision> source_lane_revision;
   LaneId destination_lane;
   Revision destination_lane_revision{0};
+  // The lane only anchors the reservation (turn and replace); see ReserveTask.srv.
+  bool anchor_only{false};
 };
 
 struct ReservationReceipt

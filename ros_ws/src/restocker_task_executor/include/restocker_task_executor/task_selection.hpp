@@ -185,6 +185,8 @@ struct SelectedTaskPair
   // Reported copy of the destination's ledger identity trust. An unreliable ledger does not bar
   // the pair — geometry stands — but every consumer can see that contents are withdrawn.
   bool destination_ledger_unreliable{false};
+  // Selected with SelectionRequest::lane_is_anchor_only: the lane anchors a reservation only.
+  bool lane_is_anchor_only{false};
 };
 
 [[nodiscard]] SelectionResult<SelectedTaskPair> select_task_pair(

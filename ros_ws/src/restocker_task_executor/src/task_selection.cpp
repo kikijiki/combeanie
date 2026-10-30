@@ -384,6 +384,21 @@ void note_pair_refusal(
     return failure<SelectedTaskPair>(
       SelectionErrorCode::InvalidConfiguration, context + "lane has no manipulation geometry");
   }
+  if (lane_is_anchor_only) {
+    // Nothing is placed in the lane, so neither its evidence, depth, obstruction nor expected SKU
+    // matter: only that the object's class agrees with the lane's.
+    if (lane.expected_product_class != ProductClass::Unknown &&
+      lane.expected_product_class != object.product_class)
+    {
+      return failure<SelectedTaskPair>(
+        SelectionErrorCode::IncompatiblePair,
+        context + "product identity is incompatible with lane policy");
+    }
+    return SelectionResult<SelectedTaskPair>::success(
+      SelectedTaskPair{
+        object.id, lane.id, snapshot.revision, object.revision, lane.revision,
+        object_result.value(), SelectionScore{}, 0U, 0.0, lane.ledger_unreliable, true});
+  }
   if (!std::isfinite(lane.depth_m) || lane.depth_m <= 0.0 ||
     !std::isfinite(lane.available_depth_m) || lane.available_depth_m < 0.0 ||
     lane.available_depth_m > lane.depth_m || lane.evidence_revision == 0)

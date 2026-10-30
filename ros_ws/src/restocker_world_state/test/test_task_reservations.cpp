@@ -619,6 +619,44 @@ TEST(WorldStateReservations, RequiresRealLaneEvidenceAndExactEntityRevisions)
   EXPECT_EQ(stale.error().code, WorldStateErrorCode::RevisionConflict);
 }
 
+TEST(WorldStateReservations, AnAnchorOnlyReservationDoesNotHoldTheLanePolicyAgainstAnUnnamedProduct)
+{
+  WorldStateStore store(config());
+  const auto configured = store.configure_lane(
+    LaneDefinition{LaneId{"lane_01"}, ProductClass::Can, "SIM-CAN-STD", 0.85},
+    ros_time(9'000'000'000));
+  ASSERT_TRUE(configured);
+  // The lane has no evidence at all, and the product's SKU is not known (pose-only ingest).
+  auto unnamed = can_observation(9'500'000'000);
+  unnamed.sku.reset();
+  const auto observed = store.observe_object(unnamed, ros_time(10'000'000'000));
+  ASSERT_TRUE(observed);
+  ASSERT_TRUE(
+    store.observe_robot_telemetry(
+      RobotTelemetryObservation{{0.0, 0.0, 0.0, 0.0, 0.0, 0.0}, {}, 0.0, 0.0,
+        ros_time(9'550'000'000), {}, {}, "test/reservations"},
+      ros_time(10'000'000'000)));
+  ReserveTaskRequest request{"task-anchor",
+    store.snapshot().revision,
+    observed.value().object_id,
+    observed.value().revision,
+    std::nullopt,
+    std::nullopt,
+    LaneId{"lane_01"},
+    configured.value().revision};
+  const auto refused = store.reserve_task(request, ros_time(9'600'000'000));
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error().code, WorldStateErrorCode::PredicateFailed);
+
+  request.request_id = "task-anchor-only";
+  request.anchor_only = true;
+  const auto anchored = store.reserve_task(request, ros_time(9'600'000'000));
+  ASSERT_TRUE(anchored) << anchored.error().detail;
+  // The captured policy carries the class but no SKU, so a placement is still not authorized by it.
+  EXPECT_EQ(anchored.value().reservation.destination_expected_product_class, ProductClass::Can);
+  EXPECT_FALSE(anchored.value().reservation.destination_expected_sku.has_value());
+}
+
 TEST(WorldStateReservations, RejectsUnobservedRobotTelemetryWithoutMutation)
 {
   WorldStateStore store(config());

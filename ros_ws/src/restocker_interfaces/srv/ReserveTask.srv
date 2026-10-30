@@ -8,6 +8,12 @@ string source_lane_id
 uint64 source_lane_revision
 string destination_lane_id
 uint64 destination_lane_revision
+# CMB-124/CMB-117B. The destination lane only anchors the reservation: nothing will be placed in it
+# (a turn-and-replace cycle releases without membership). The lane's expected SKU, depth, evidence
+# freshness and obstruction are then not held against the object, whose SKU may be unknown; the
+# object's class must still agree with the lane's, and the captured destination policy carries no
+# SKU, so a placement into the lane still has to pass the live lane policy.
+bool anchor_only
 ---
 restocker_interfaces/WorldStateOperationStatus status
 uint64 world_revision

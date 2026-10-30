@@ -266,7 +266,7 @@ void append_revision(std::ostringstream & stream, const std::optional<Revision> 
   append_lane(stream, request.source_lane);
   append_revision(stream, request.source_lane_revision);
   append_text(stream, request.destination_lane.value);
-  stream << request.destination_lane_revision;
+  stream << request.destination_lane_revision << ';' << request.anchor_only;
   return stream.str();
 }
 
@@ -1466,8 +1466,11 @@ public:
       object.tracking_state != TrackingState::Tracked || object.grasp_state != GraspState::Free ||
       robot.held_object || robot.fault_state != FaultState::None ||
       (robot.task_phase != TaskPhase::Idle && robot.task_phase != TaskPhase::ValidatingScene) ||
-      !lane_accepts_object(destination, object) ||
-      destination.evidence_revision == 0 || destination.obstructed)
+      (request.anchor_only ?
+      (destination.expected_product_class != ProductClass::Unknown &&
+      destination.expected_product_class != object.product_class) :
+      (!lane_accepts_object(destination, object) ||
+      destination.evidence_revision == 0 || destination.obstructed)))
     {
       return failure<ReservationReceipt>(
         WorldStateErrorCode::PredicateFailed,
@@ -1475,14 +1478,15 @@ public:
     }
     // A gravity-fed lane holds a column against the front rail, so a placement needs the free
     // depth behind it to take one more of this product.
-    const auto profile = resolve_product_lane_profile(
+    const auto profile = request.anchor_only ? std::nullopt : resolve_product_lane_profile(
       config.product_lane_profiles, object.product_class, object.sku);
-    if (!profile) {
+    if (!request.anchor_only && !profile) {
       return failure<ReservationReceipt>(
         WorldStateErrorCode::PredicateFailed,
         "selected product has no catalogued lane depth, so no lane can be shown to hold it");
     }
-    if (destination.available_depth_m + config.placement_entry_depth_tolerance_m <
+    if (!request.anchor_only &&
+      destination.available_depth_m + config.placement_entry_depth_tolerance_m <
       profile->required_rear_depth_m)
     {
       return failure<ReservationReceipt>(
@@ -1507,7 +1511,8 @@ public:
         "selected object evidence is stale at reservation");
     }
     if (auto error = lane_evidence_validity_error(
-        destination, reserved_at, config, "destination"))
+        destination, reserved_at, config, "destination");
+      error && !request.anchor_only)
     {
       return Result<ReservationReceipt>::failure(std::move(*error));
     }
@@ -1555,7 +1560,7 @@ public:
       destination.observed_source_object_ids,
       new_revision,
       destination.expected_product_class,
-      destination.expected_sku};
+      request.anchor_only ? std::optional<std::string>() : destination.expected_sku};
     robot.task_phase = TaskPhase::Executing;
     robot.revision = new_revision;
     clock_authority_armed = true;

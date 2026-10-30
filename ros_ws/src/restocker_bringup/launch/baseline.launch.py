@@ -64,6 +64,7 @@ def generate_launch_description() -> LaunchDescription:
     attachment_adapter = LaunchConfiguration("attachment_adapter")
     task_coordinator = LaunchConfiguration("task_coordinator")
     survey_viewpoint = LaunchConfiguration("survey_viewpoint")
+    turn_replace = LaunchConfiguration("turn_replace")
     lane_survey = LaunchConfiguration("lane_survey")
     tray_survey = LaunchConfiguration("tray_survey")
     autonomous_campaign = LaunchConfiguration("autonomous_campaign")
@@ -322,6 +323,42 @@ def generate_launch_description() -> LaunchDescription:
         ],
         condition=IfCondition(task_coordinator),
         on_exit=Shutdown(reason="restock action coordinator exited"),
+    )
+
+    # CMB-124 step 1: turn a tray product about its vertical axis and put it back (action
+    # /turn_replace_product). It uses the shipped grasp, weld hold, reservation and attach
+    # protocol, takes the same motion backend as the coordinator and survey, and so excludes both
+    # (run it with task_coordinator:=false and no concurrent survey). Off unless asked for; not
+    # part of the campaign.
+    turn_replace_node = Node(
+        package="restocker_task_executor",
+        executable="turn_replace_node",
+        name="turn_replace",
+        output="screen",
+        parameters=[
+            moveit_config.robot_description,
+            moveit_config.robot_description_semantic,
+            moveit_config.robot_description_kinematics,
+            moveit_config.joint_limits,
+            free_space_race_parameters,
+            {
+                "use_sim_time": True,
+                "product_catalog_path": product_catalog,
+                "workcell_geometry_path": workcell_geometry,
+                "gripper_geometry_path": gripper_geometry,
+                "selection.maximum_object_age_ms": ParameterValue(
+                    selection_object_max_age_ms, value_type=int
+                ),
+                "selection.lane_evidence_validity_ms": ParameterValue(
+                    lane_evidence_validity_ms, value_type=int
+                ),
+                "require_planning_scene_authority": ParameterValue(
+                    planning_scene_projection, value_type=bool
+                ),
+            },
+        ],
+        condition=IfCondition(turn_replace),
+        on_exit=Shutdown(reason="turn replace node exited"),
     )
 
     # Aims the wrist camera. Read-only: plans and executes free-space segments through the same
@@ -732,6 +769,14 @@ def generate_launch_description() -> LaunchDescription:
                 description="Start the fail-closed pre-motion restock action coordinator",
             ),
             DeclareLaunchArgument(
+                "turn_replace",
+                default_value="false",
+                description=(
+                    "Start the turn-and-replace action server (/turn_replace_product). Shares the "
+                    "motion backend with the coordinator and the survey: leave those off"
+                ),
+            ),
+            DeclareLaunchArgument(
                 "autonomous_campaign",
                 default_value="false",
                 description=(
@@ -856,6 +901,7 @@ def generate_launch_description() -> LaunchDescription:
             attachment_adapter_node,
             task_coordinator_node,
             survey_viewpoint_node,
+            turn_replace_node,
             lane_survey_node,
             tray_survey_node,
             autonomous_campaign_node,

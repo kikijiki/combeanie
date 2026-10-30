@@ -375,9 +375,12 @@ template<typename T>
          (capability.reservation.stage == ReservationStage::Detached &&
          capability.reservation.placed_in_destination &&
          outcome == ReservationOutcome::Succeeded) ||
+         // A free release (no lane membership) is a failure end, or since CMB-124 the clean end of
+         // an intentional put-back on the tray; it is never a cancellation.
          (capability.reservation.stage == ReservationStage::Detached &&
          !capability.reservation.placed_in_destination &&
-         outcome == ReservationOutcome::FailedSafe);
+         (outcome == ReservationOutcome::FailedSafe ||
+         outcome == ReservationOutcome::Succeeded));
 }
 
 [[nodiscard]] bool valid_terminal_state(

@@ -697,6 +697,19 @@ TEST(WorldStatePortReleaseRequest, EncodesEveryLegalTerminalDisposition)
     failed.value().outcome,
     restocker_interfaces::srv::ReleaseTaskReservation::Request::OUTCOME_FAILED_SAFE);
 
+  // CMB-124: a deliberate put-back ends a free release cleanly; a cancellation never fits it.
+  const auto put_back = make_release_task_reservation_request(
+    safely_detached, "goal/release/put-back", ReservationOutcome::Succeeded,
+    TaskPhase::Idle, FaultState::None);
+  ASSERT_TRUE(put_back) << put_back.error().detail;
+  EXPECT_EQ(
+    put_back.value().outcome,
+    restocker_interfaces::srv::ReleaseTaskReservation::Request::OUTCOME_SUCCEEDED);
+  EXPECT_FALSE(
+    make_release_task_reservation_request(
+      safely_detached, "goal/release/put-back-canceled", ReservationOutcome::Canceled,
+      TaskPhase::Idle, FaultState::None));
+
   auto placed = safely_detached;
   placed.reservation.placed_in_destination = true;
   const auto succeeded = make_release_task_reservation_request(

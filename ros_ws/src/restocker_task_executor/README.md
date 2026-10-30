@@ -276,6 +276,40 @@ is delivered only after its reservation release is proven, an allocation failure
 latches the coordinator against further goals, and a clean-shutdown claim requires that no
 reservation, handle, mutation or transport request remains.
 
+## Turn and replace (CMB-124)
+
+`turn_replace_node` serves the `/turn_replace_product` action (`restocker_interfaces/action/TurnReplaceProduct`).
+For one named tray product it picks the product with the generated side grasp and the shipped hold
+(world-state reservation, planning-scene lease and attach transaction, weld mode), lifts it 3 cm, carries it
+0.08 m toward the robot (the grasp's retract direction), turns it about its own vertical axis by at most 45 degrees
+in straight legs of at most 15 degrees, sets it down, releases it, retreats, and leaves it for the ordinary
+observation path to re-track. It exists so that a label facing away from the camera can be shown to the identity
+ladder. It is not wired into the autonomous campaign or the learned duty and shares the motion backend with the
+coordinator and the survey, so start it with `task_coordinator:=false turn_replace:=true`.
+
+The parts, each with its own tests:
+
+* `TurnReplaceMachine` (`turn_replace_machine.hpp`) owns the order of the legs and the failure ladder. Before the
+  grasp commits, a failure opens the jaws if they closed and backs out, leaving the product untouched. After it,
+  any failure returns the product to its original pose; if that fails too it is released where it stands and
+  reported displaced with its pose; only a failed release or an indeterminate attach saga ends with the product
+  held (`HELD_OPERATOR_REQUIRED`, reservation kept). A cancel while held takes the same way back.
+* `turn_replace_geometry.hpp` derives the legs from the grasp, bounds the request (`|turn| <= 45` degrees, forward
+  distance in [0.02, 0.10] m) and checks the target spot: the product's footprint must be at least 3 cm clear of every
+  other tray product and at least 2 cm inside the tray's usable bounds, checked before anything moves and again
+  with the product in the air. A refused request leaves the product where it was.
+* Product eligibility is the coordinator's own `select_task_pair` rules (boxes, unknown and non-manipulable products,
+  tilted products, products with another ahead of them in the feed queue are refused) plus the grasp generator's
+  upright-cylinder gate.
+* The world state needs a destination lane to reserve against. `anchor_lane_id` names one the product would be admitted
+  to; nothing is ever placed there, the release commits `RELEASE_WITHOUT_MEMBERSHIP`, and a clean end releases the
+  reservation as `Succeeded` (accepted for a free release since CMB-124; a failed free release still ends `FailedSafe`
+  in a fault, and `Canceled` is never valid after an attach).
+
+Why a turn in place is not used: the Tier 0 and Tier 1 pilots (evidence-out/cmb-124) found the packed neighbours leave
+about a millimetre around the closed jaws, so any rotation at the product's own spot is blocked; the 8 cm of free tray
+ahead of a front product is what makes plus or minus 45 degrees possible.
+
 ## Running the tests
 
 From the repository root, inside the Nix shell:

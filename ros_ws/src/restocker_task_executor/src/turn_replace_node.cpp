@@ -934,8 +934,18 @@ private:
       phase = restocker_world_state::TaskPhase::Fault;
       fault = restocker_world_state::FaultState::Recoverable;
     }
+    // The capability carries the reservation as the reserve reply described it. The release is
+    // judged against the stage the world state holds now (Detached after the semantic detach),
+    // so take the current record from a fresh snapshot, keeping only the token.
     std::string detail;
     const auto fresh = read_snapshot(detail);
+    if (!fresh || !fresh->active_reservation ||
+      fresh->active_reservation->reservation_id != cycle.reservation->reservation.reservation_id)
+    {
+      return fail("the active reservation could not be read back: " + detail);
+    }
+    cycle.reservation->reservation = *fresh->active_reservation;
+    cycle.reservation->world_revision = fresh->revision;
     auto request = make_release_task_reservation_request(
       *cycle.reservation, "turn-replace-release-" + std::to_string(goal_generation_), outcome, phase,
       fault);
@@ -967,7 +977,6 @@ private:
     if (!ack) {
       return fail("release refused by the world state: " + ack.error().detail);
     }
-    (void)fresh;
     cycle.reservation.reset();
     return ok("reservation released");
   }

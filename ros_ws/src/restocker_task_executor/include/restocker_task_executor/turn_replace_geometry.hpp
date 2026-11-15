@@ -40,6 +40,15 @@ struct TurnReplaceGeometryConfig
   // CMB-117B: the carry direction, counter-clockwise from "toward the robot" seen from above. Zero
   // is the pilot's straight carry; the executor tries others when the straight spot is refused.
   double carry_heading_deg{0.0};
+  // CMB-117B: the open fingers at the release (gripper_geometry.yaml: finger 0.035 x 0.018 x 0.14,
+  // origins +-0.03 from the axis, the release opens each joint to 0.032): from the grasp centre back
+  // along the approach for finger_length_m, between finger_inner_half_m and finger_outer_half_m to
+  // either side. Turned with the gripper, they sweep sideways: a row mate that clears the straight
+  // jaws is struck by turned ones. Other products must keep finger_clearance_m from them.
+  double finger_length_m{0.14};
+  double finger_inner_half_m{0.053};
+  double finger_outer_half_m{0.071};
+  double finger_clearance_m{0.01};
 };
 
 // A refusal detail, or nullopt when the request is within bounds. Refused: a non-finite or too
@@ -62,6 +71,8 @@ struct TurnReplacePoses
   Eigen::Isometry3d return_descended{Eigen::Isometry3d::Identity()};
   Eigen::Isometry3d return_retreat{Eigen::Isometry3d::Identity()};
   // Where the product's axis stands before and after, in the plane.
+  // The gripper's approach direction at the set-down, in the plane (from the robot toward the tray).
+  Eigen::Vector2d set_down_approach_xy{Eigen::Vector2d::UnitX()};
   Eigen::Vector2d original_xy{Eigen::Vector2d::Zero()};
   Eigen::Vector2d target_xy{Eigen::Vector2d::Zero()};
 };
@@ -106,6 +117,16 @@ struct SpotCheck
   const Eigen::Vector2d & target_xy, double radius_m, const std::vector<TrayFootprint> & others,
   const Eigen::AlignedBox2d & tray_bounds, const TurnReplaceGeometryConfig & config);
 
+// Do the open fingers, turned with the gripper, keep their clearance from every other product?
+[[nodiscard]] SpotCheck check_finger_clearance(
+  const Eigen::Vector2d & target_xy, const Eigen::Vector2d & approach_xy, double radius_m,
+  const std::vector<TrayFootprint> & others, const TurnReplaceGeometryConfig & config);
+
+// The footprint check and the finger check together, for a built set of legs.
+[[nodiscard]] SpotCheck check_set_down(
+  const TurnReplacePoses & poses, double radius_m, const std::vector<TrayFootprint> & others,
+  const Eigen::AlignedBox2d & tray_bounds, const TurnReplaceGeometryConfig & config);
+
 struct SetDownChoice
 {
   double forward_m{0.0};
@@ -122,8 +143,7 @@ struct SetDownSearch
 };
 
 // CMB-117B: the set-down spot of a turn-and-replace. Tries the straight carry at the preferred
-// forward distance first, then shorter distances, then carry headings of +-35, +-70 and +-90
-// degrees, and takes the first candidate whose footprint is free of the others and inside the tray
+// forward distance first, then shorter distances, then carry headings of +-35 degrees, and takes the first candidate whose footprint is free of the others and inside the tray
 // margins. Preference order: the longest distance, then the smallest heading. Pure geometry.
 [[nodiscard]] SetDownSearch choose_set_down(
   const Eigen::Isometry3d & world_from_grasp_tool0,

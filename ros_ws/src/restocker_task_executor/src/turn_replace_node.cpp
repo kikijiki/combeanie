@@ -938,10 +938,10 @@ private:
       return StepVerdict{TurnReplaceEvent::kFailed, detail};
     }
     cycle.snapshot = *snapshot;
-    cycle.spot = check_target_spot(
-      cycle.poses->target_xy, cycle.selection->product_envelope.radius_m,
+    cycle.spot = check_set_down(
+      *cycle.poses, cycle.selection->product_envelope.radius_m,
       other_tray_products(*snapshot, cycle.selection->object_id, cycle.world_from_shelf),
-      cycle.tray_bounds, geometry_);
+      cycle.tray_bounds, cycle.geometry);
     if (cycle.spot.verdict != SpotVerdict::kFree) {
       return StepVerdict{TurnReplaceEvent::kRefused, cycle.spot.detail};
     }

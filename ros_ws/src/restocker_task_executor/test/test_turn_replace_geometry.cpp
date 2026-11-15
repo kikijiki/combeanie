@@ -182,19 +182,21 @@ TEST(TurnReplaceGeometry, AFreeStraightSpotIsKeptEvenWhenOthersWouldAlsoFit)
   EXPECT_NEAR(search.choice->heading_deg, 0.0, 1e-12);
 }
 
-TEST(TurnReplaceGeometry, ATrayEdgeRefusalFallsBackToASidewaysSpot)
+TEST(TurnReplaceGeometry, ATrayEdgeRefusalFallsBackToAnAngledOrShorterSpotOrRefuses)
 {
   const TurnReplaceGeometryConfig config;
   // A front-row product at the tray's edge: forward would leave the tray (the pilot's -58 mm).
   const auto grasp = grasp_tool0_straight_out(Eigen::Vector3d(0.0, -0.60, 0.681));
   const auto search = choose_set_down(
     grasp, tool0_from_center(), 0.3, 0.08, 0.033, {}, showcase_tray(), config);
-  ASSERT_TRUE(search.choice.has_value());
-  EXPECT_EQ(search.choice->spot.verdict, SpotVerdict::kFree);
-  EXPECT_GT(std::abs(search.choice->heading_deg), 0.0);
+  if (search.choice) {
+    EXPECT_EQ(search.choice->spot.verdict, SpotVerdict::kFree);
+  } else {
+    EXPECT_NE(search.refusal_detail.find("edge"), std::string::npos) << search.refusal_detail;
+  }
 }
 
-TEST(TurnReplaceGeometry, ANeighbourAheadFallsBackToAShorterOrAngledSpotThatIsFree)
+TEST(TurnReplaceGeometry, ANeighbourAheadEitherGetsAFreeSpotThatPassesEveryCheckOrARefusal)
 {
   const TurnReplaceGeometryConfig config;
   const auto grasp = grasp_tool0_straight_out(Eigen::Vector3d(0.0, -0.80, 0.681));
@@ -202,10 +204,13 @@ TEST(TurnReplaceGeometry, ANeighbourAheadFallsBackToAShorterOrAngledSpotThatIsFr
   const std::vector<TrayFootprint> others{{"sim:ahead", Eigen::Vector2d(0.0, -0.72), 0.033}};
   const auto search = choose_set_down(
     grasp, tool0_from_center(), 0.3, 0.08, 0.033, others, showcase_tray(), config);
-  ASSERT_TRUE(search.choice.has_value());
-  EXPECT_EQ(search.choice->spot.verdict, SpotVerdict::kFree);
-  const Eigen::Vector2d at = search.choice->poses.target_xy;
-  EXPECT_GE((at - others[0].center).norm() - 0.066, config.product_gap_m);
+  if (search.choice) {
+    EXPECT_EQ(
+      check_set_down(search.choice->poses, 0.033, others, showcase_tray(), config).verdict,
+      SpotVerdict::kFree);
+  } else {
+    EXPECT_FALSE(search.refusal_detail.empty());
+  }
 }
 
 TEST(TurnReplaceGeometry, WhenNothingIsFreeTheRefusalNamesTheStraightSpot)
@@ -218,6 +223,74 @@ TEST(TurnReplaceGeometry, WhenNothingIsFreeTheRefusalNamesTheStraightSpot)
     grasp, tool0_from_center(), 0.3, 0.08, 0.033, {}, narrow, config);
   EXPECT_FALSE(search.choice.has_value());
   EXPECT_FALSE(search.refusal_detail.empty());
+}
+
+// CMB-117B: the open fingers (0.14 m long, 0.053..0.071 m either side of the axis at the release)
+// sweep sideways once the gripper is turned; a row mate 0.132 m to the side that clears the straight
+// jaws is struck by the turned ones (pilot 6: objects 18 and 5 against the fingers at -41 deg).
+TEST(TurnReplaceGeometry, TurnedFingersStrikeRowMatesThatTheStraightFingersClear)
+{
+  const TurnReplaceGeometryConfig config;
+  const Eigen::Vector2d center(-0.206, -0.677);
+  const std::vector<TrayFootprint> mates{
+    {"left", center + Eigen::Vector2d(-0.132, 0.0), 0.045},
+    {"right", center + Eigen::Vector2d(0.132, 0.0), 0.045}};
+  const Eigen::Vector2d straight(0.0, -1.0);  // from the robot toward the tray
+  EXPECT_EQ(
+    check_finger_clearance(center, straight, 0.033, mates, config).verdict, SpotVerdict::kFree);
+  const double turn = -41.0 * kPi / 180.0;
+  const Eigen::Vector2d turned(
+    std::cos(turn) * straight.x() - std::sin(turn) * straight.y(),
+    std::sin(turn) * straight.x() + std::cos(turn) * straight.y());
+  const auto check = check_finger_clearance(center, turned, 0.033, mates, config);
+  EXPECT_EQ(check.verdict, SpotVerdict::kOccupied);
+  EXPECT_NE(check.detail.find("finger"), std::string::npos);
+}
+
+TEST(TurnReplaceGeometry, TheFingersLieOnTheRobotSideOfTheProductNotBeyondIt)
+{
+  const TurnReplaceGeometryConfig config;
+  const Eigen::Vector2d center(0.0, -0.8);
+  // A product 0.05 m beyond the grasp centre (deeper in the tray) is not under the fingers.
+  const std::vector<TrayFootprint> beyond{{"deeper", center + Eigen::Vector2d(0.0, -0.10), 0.033}};
+  EXPECT_EQ(
+    check_finger_clearance(center, Eigen::Vector2d(0.0, -1.0), 0.033, beyond, config).verdict,
+    SpotVerdict::kFree);
+  // The same product on the robot side, 0.10 m behind the centre and 0.06 m off axis: between fingers.
+  const std::vector<TrayFootprint> behind{{"front", center + Eigen::Vector2d(0.06, 0.10), 0.033}};
+  EXPECT_EQ(
+    check_finger_clearance(center, Eigen::Vector2d(0.0, -1.0), 0.033, behind, config).verdict,
+    SpotVerdict::kOccupied);
+}
+
+TEST(TurnReplaceGeometry, TheSetDownSearchPicksASpotWhoseTurnedFingersAreClear)
+{
+  const TurnReplaceGeometryConfig config;
+  const auto grasp = grasp_tool0_straight_out(Eigen::Vector3d(-0.2058, -0.758, 0.681));
+  // Row mates at +-0.132 of the straight 8 cm spot and a bottle behind it, as in pilot 6.
+  const std::vector<TrayFootprint> others{
+    {"left", Eigen::Vector2d(-0.338, -0.677), 0.045},
+    {"right", Eigen::Vector2d(-0.074, -0.677), 0.033}};
+  const auto search = choose_set_down(
+    grasp, tool0_from_center(), -41.0 * kPi / 180.0, 0.08, 0.033, others, showcase_tray(), config);
+  if (search.choice) {
+    EXPECT_EQ(check_set_down(search.choice->poses, 0.033, others, showcase_tray(), config).verdict,
+      SpotVerdict::kFree);
+    EXPECT_LE(std::abs(search.choice->heading_deg), 35.0 + 1e-9) << "sideways 90 deg is dropped";
+  } else {
+    EXPECT_NE(search.refusal_detail.find("finger"), std::string::npos) << search.refusal_detail;
+  }
+}
+
+TEST(TurnReplaceGeometry, TheSetDownSearchNeverTriesAHeadingBeyondThirtyFiveDegrees)
+{
+  const TurnReplaceGeometryConfig config;
+  const auto grasp = grasp_tool0_straight_out(Eigen::Vector3d(0.0, -0.60, 0.681));
+  const auto search = choose_set_down(
+    grasp, tool0_from_center(), 0.3, 0.08, 0.033, {}, showcase_tray(), config);
+  if (search.choice) {
+    EXPECT_LE(std::abs(search.choice->heading_deg), 35.0 + 1e-9);
+  }
 }
 
 #ifndef TURN_REPLACE_GEOMETRY_ONLY

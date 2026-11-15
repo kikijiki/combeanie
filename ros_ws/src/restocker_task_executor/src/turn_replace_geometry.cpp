@@ -100,6 +100,7 @@ std::optional<TurnReplacePoses> build_turn_replace_poses(
   poses.return_descended = shifted(poses.grasp, config.set_down_clearance_m * up);
   poses.return_retreat = shifted(poses.return_descended, -config.retreat_m * approach);
 
+  poses.set_down_approach_xy = Eigen::Vector2d(turned_approach.x(), turned_approach.y()).normalized();
   poses.original_xy = grasp_center.translation().head<2>();
   poses.target_xy = forward_center.translation().head<2>();
   const bool all_finite = finite_pose(poses.lift) && finite_pose(poses.forward) &&
@@ -160,6 +161,65 @@ SpotCheck check_target_spot(
   return check;
 }
 
+SpotCheck check_finger_clearance(
+  const Eigen::Vector2d & target_xy, const Eigen::Vector2d & approach_xy, double radius_m,
+  const std::vector<TrayFootprint> & others, const TurnReplaceGeometryConfig & config)
+{
+  SpotCheck check;
+  if (!target_xy.allFinite() || !approach_xy.allFinite() || approach_xy.norm() < 1e-9) {
+    check.verdict = SpotVerdict::kInvalid;
+    check.detail = "target spot or approach direction not usable for the finger check";
+    return check;
+  }
+  (void)radius_m;
+  const Eigen::Vector2d approach = approach_xy.normalized();
+  const Eigen::Vector2d lateral(-approach.y(), approach.x());
+  double nearest = std::numeric_limits<double>::infinity();
+  std::string nearest_id;
+  for (const auto & other : others) {
+    const Eigen::Vector2d d = other.center - target_xy;
+    const double s = d.dot(approach);
+    const double l = std::abs(d.dot(lateral));
+    // The fingers occupy s in [-length, 0] and |l| in [inner, outer] (the pads add millimetres,
+    // inside the clearance).
+    const double ds = std::max({-config.finger_length_m - s, 0.0, s});
+    const double dl = std::max({config.finger_inner_half_m - l, 0.0, l - config.finger_outer_half_m});
+    const double gap = std::hypot(ds, dl) - other.radius_m;
+    if (gap < nearest) {
+      nearest = gap;
+      nearest_id = other.id;
+    }
+  }
+  check.margin_m = nearest;
+  if (nearest < config.finger_clearance_m) {
+    check.verdict = SpotVerdict::kOccupied;
+    std::ostringstream out;
+    out << "the open fingers at the set-down would be " << nearest << " m from tray product "
+        << nearest_id << ", less than the " << config.finger_clearance_m << " m required";
+    check.detail = out.str();
+    return check;
+  }
+  check.verdict = SpotVerdict::kFree;
+  return check;
+}
+
+SpotCheck check_set_down(
+  const TurnReplacePoses & poses, double radius_m, const std::vector<TrayFootprint> & others,
+  const Eigen::AlignedBox2d & tray_bounds, const TurnReplaceGeometryConfig & config)
+{
+  auto spot = check_target_spot(poses.target_xy, radius_m, others, tray_bounds, config);
+  if (spot.verdict != SpotVerdict::kFree) {
+    return spot;
+  }
+  auto fingers = check_finger_clearance(
+    poses.target_xy, poses.set_down_approach_xy, radius_m, others, config);
+  if (fingers.verdict != SpotVerdict::kFree) {
+    return fingers;
+  }
+  spot.margin_m = std::min(spot.margin_m, fingers.margin_m);
+  return spot;
+}
+
 SetDownSearch choose_set_down(
   const Eigen::Isometry3d & world_from_grasp_tool0,
   const Eigen::Isometry3d & tool0_from_grasp_center, double turn_rad, double preferred_forward_m,
@@ -178,7 +238,7 @@ SetDownSearch choose_set_down(
   }
   bool first = true;
   for (const double forward : forwards) {
-    for (const double heading : {0.0, 35.0, -35.0, 70.0, -70.0, 90.0, -90.0}) {
+    for (const double heading : {0.0, 35.0, -35.0}) {
       auto candidate_config = config;
       candidate_config.forward_m = forward;
       candidate_config.carry_heading_deg = heading;
@@ -188,7 +248,7 @@ SetDownSearch choose_set_down(
         search.refusal_detail = "the turn legs could not be derived from the grasp";
         return search;
       }
-      const auto spot = check_target_spot(poses->target_xy, radius_m, others, tray_bounds, config);
+      const auto spot = check_set_down(*poses, radius_m, others, tray_bounds, config);
       if (first) {
         search.refusal_detail = spot.detail;
         first = false;

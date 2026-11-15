@@ -184,3 +184,24 @@ def test_azimuth_is_the_camera_direction_from_the_object():
     assert mapping.azimuth_deg((0.0, -1.0), (0.0, 0.0)) == pytest.approx(270.0)
     assert math.isclose(mapping.UNMEASURED_ROTATION_VARIANCE, (2 * math.pi) ** 2 / 12)
     assert ProposalConfig().catalogue_radius_tol_m == 0.009
+
+
+def test_guidance_summary_names_what_the_ladder_saw_and_advised():
+    reply = {
+        "status": 1,
+        "guidance_kind": "turn",
+        "has_facing": True,
+        "estimated_facing_deg": 135.0,
+        "visible_face": "",
+        "has_turn": True,
+        "suggested_turn_deg": -95.0,
+        "facing_low_confidence": False,
+        "look_index": 1,
+    }
+    text = mapping.guidance_summary(reply)
+    assert "kind=turn" in text and "facing=135" in text and "turn=-95.0" in text
+    assert "look=1" in text
+    assert mapping.guidance_summary({"status": 1, "has_turn": False}) == (
+        "kind=- facing=- face=- turn=- low_conf=no look=-"
+    )
+    assert mapping.guidance_summary(None) == "no reply"

@@ -60,9 +60,11 @@ std::optional<TurnReplacePoses> build_turn_replace_poses(
   if (std::abs(approach.z()) > 1.0e-3) {
     return std::nullopt;
   }
-  const Eigen::Vector3d toward_robot = -Eigen::Vector3d(approach.x(), approach.y(), 0.0).normalized();
-  const Eigen::Isometry3d center_from_tool0 = tool0_from_grasp_center.inverse();
   const Eigen::Vector3d up = Eigen::Vector3d::UnitZ();
+  const Eigen::Vector3d toward_robot =
+    Eigen::AngleAxisd(config.carry_heading_deg * 3.14159265358979323846 / 180.0, up) *
+    (-Eigen::Vector3d(approach.x(), approach.y(), 0.0).normalized());
+  const Eigen::Isometry3d center_from_tool0 = tool0_from_grasp_center.inverse();
 
   TurnReplacePoses poses;
   poses.grasp = world_from_grasp_tool0;
@@ -156,6 +158,50 @@ SpotCheck check_target_spot(
   check.verdict = SpotVerdict::kFree;
   check.margin_m = std::min(nearest_edge, nearest_gap);
   return check;
+}
+
+SetDownSearch choose_set_down(
+  const Eigen::Isometry3d & world_from_grasp_tool0,
+  const Eigen::Isometry3d & tool0_from_grasp_center, double turn_rad, double preferred_forward_m,
+  double radius_m, const std::vector<TrayFootprint> & others,
+  const Eigen::AlignedBox2d & tray_bounds, const TurnReplaceGeometryConfig & config)
+{
+  SetDownSearch search;
+  std::vector<double> forwards;
+  for (const double factor : {1.0, 0.75, 0.5}) {
+    const double forward = std::max(preferred_forward_m * factor, config.minimum_forward_m);
+    if (forward <= config.maximum_forward_m && forwards.end() ==
+      std::find_if(forwards.begin(), forwards.end(), [&](double f) {return std::abs(f - forward) < 1e-9;}))
+    {
+      forwards.push_back(forward);
+    }
+  }
+  bool first = true;
+  for (const double forward : forwards) {
+    for (const double heading : {0.0, 35.0, -35.0, 70.0, -70.0, 90.0, -90.0}) {
+      auto candidate_config = config;
+      candidate_config.forward_m = forward;
+      candidate_config.carry_heading_deg = heading;
+      const auto poses = build_turn_replace_poses(
+        world_from_grasp_tool0, tool0_from_grasp_center, turn_rad, candidate_config);
+      if (!poses) {
+        search.refusal_detail = "the turn legs could not be derived from the grasp";
+        return search;
+      }
+      const auto spot = check_target_spot(poses->target_xy, radius_m, others, tray_bounds, config);
+      if (first) {
+        search.refusal_detail = spot.detail;
+        first = false;
+      }
+      if (spot.verdict == SpotVerdict::kFree) {
+        search.choice = SetDownChoice{forward, heading, spot, *poses};
+        search.refusal_detail.clear();
+        return search;
+      }
+    }
+  }
+  search.refusal_detail += " (no shorter or angled set-down spot is free either)";
+  return search;
 }
 
 bool neighbour_is_fresh(double observation_age_s, double max_age_s) noexcept

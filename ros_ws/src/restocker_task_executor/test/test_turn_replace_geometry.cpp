@@ -148,6 +148,78 @@ TEST(TurnReplaceGeometry, ASpotBesideNeighboursAtTheShowcasePitchIsFree)
   EXPECT_EQ(check.verdict, SpotVerdict::kFree) << check.detail;
 }
 
+// CMB-117B: a refused straight set-down may have a feasible direction.
+const Eigen::AlignedBox2d & showcase_tray()
+{
+  static const Eigen::AlignedBox2d tray(
+    Eigen::Vector2d(-0.68, -1.055), Eigen::Vector2d(0.68, -0.545));
+  return tray;
+}
+
+TEST(TurnReplaceGeometry, ACarryHeadingRotatesTheCarryDirectionAboutTheVertical)
+{
+  const Eigen::Vector3d center(0.0, -0.68, 0.681);
+  const auto grasp = grasp_tool0_straight_out(center);
+  TurnReplaceGeometryConfig config;
+  config.carry_heading_deg = 90.0;
+  const auto poses = build_turn_replace_poses(grasp, tool0_from_center(), 0.0, config);
+  ASSERT_TRUE(poses.has_value());
+  // Straight out is +y (toward the robot is +y in this fixture); 90 degrees makes it sideways.
+  const Eigen::Vector2d moved = poses->target_xy - poses->original_xy;
+  EXPECT_NEAR(moved.norm(), config.forward_m, 1e-9);
+  EXPECT_NEAR(std::abs(moved.x()), config.forward_m, 1e-9);
+  EXPECT_NEAR(moved.y(), 0.0, 1e-9);
+}
+
+TEST(TurnReplaceGeometry, AFreeStraightSpotIsKeptEvenWhenOthersWouldAlsoFit)
+{
+  const TurnReplaceGeometryConfig config;
+  const auto grasp = grasp_tool0_straight_out(Eigen::Vector3d(0.0, -0.68, 0.681));
+  const auto search = choose_set_down(
+    grasp, tool0_from_center(), 0.3, 0.08, 0.033, {}, showcase_tray(), config);
+  ASSERT_TRUE(search.choice.has_value());
+  EXPECT_NEAR(search.choice->forward_m, 0.08, 1e-12);
+  EXPECT_NEAR(search.choice->heading_deg, 0.0, 1e-12);
+}
+
+TEST(TurnReplaceGeometry, ATrayEdgeRefusalFallsBackToASidewaysSpot)
+{
+  const TurnReplaceGeometryConfig config;
+  // A front-row product at the tray's edge: forward would leave the tray (the pilot's -58 mm).
+  const auto grasp = grasp_tool0_straight_out(Eigen::Vector3d(0.0, -0.60, 0.681));
+  const auto search = choose_set_down(
+    grasp, tool0_from_center(), 0.3, 0.08, 0.033, {}, showcase_tray(), config);
+  ASSERT_TRUE(search.choice.has_value());
+  EXPECT_EQ(search.choice->spot.verdict, SpotVerdict::kFree);
+  EXPECT_GT(std::abs(search.choice->heading_deg), 0.0);
+}
+
+TEST(TurnReplaceGeometry, ANeighbourAheadFallsBackToAShorterOrAngledSpotThatIsFree)
+{
+  const TurnReplaceGeometryConfig config;
+  const auto grasp = grasp_tool0_straight_out(Eigen::Vector3d(0.0, -0.80, 0.681));
+  // A neighbour right where the straight 8 cm lands.
+  const std::vector<TrayFootprint> others{{"sim:ahead", Eigen::Vector2d(0.0, -0.72), 0.033}};
+  const auto search = choose_set_down(
+    grasp, tool0_from_center(), 0.3, 0.08, 0.033, others, showcase_tray(), config);
+  ASSERT_TRUE(search.choice.has_value());
+  EXPECT_EQ(search.choice->spot.verdict, SpotVerdict::kFree);
+  const Eigen::Vector2d at = search.choice->poses.target_xy;
+  EXPECT_GE((at - others[0].center).norm() - 0.066, config.product_gap_m);
+}
+
+TEST(TurnReplaceGeometry, WhenNothingIsFreeTheRefusalNamesTheStraightSpot)
+{
+  const TurnReplaceGeometryConfig config;
+  const auto grasp = grasp_tool0_straight_out(Eigen::Vector3d(0.0, -0.80, 0.681));
+  // Boxed in on every side by products and a too-narrow tray.
+  const Eigen::AlignedBox2d narrow(Eigen::Vector2d(-0.06, -0.86), Eigen::Vector2d(0.06, -0.74));
+  const auto search = choose_set_down(
+    grasp, tool0_from_center(), 0.3, 0.08, 0.033, {}, narrow, config);
+  EXPECT_FALSE(search.choice.has_value());
+  EXPECT_FALSE(search.refusal_detail.empty());
+}
+
 #ifndef TURN_REPLACE_GEOMETRY_ONLY
 TEST(TurnReplaceGeometry, ABoxOrUnknownProductIsNeverGraspedSoNeverTurned)
 {

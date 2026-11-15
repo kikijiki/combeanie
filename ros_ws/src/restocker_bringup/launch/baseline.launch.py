@@ -469,6 +469,14 @@ def generate_launch_description() -> LaunchDescription:
                     value_type=float,
                 ),
                 "absence_seen_radius_m": 0.10,
+                # The learned duty publishes no separate detection-stage frame: tapping the colour
+                # duty's topic would read "duty not processing" for a duty that is working.
+                "overview_detection_topic": ParameterValue(
+                    PythonExpression(
+                        ["'' if ", identity_named, " else '/perception/tray_overview_detections'"]
+                    ),
+                    value_type=str,
+                ),
                 "confirm_standoff_m": ParameterValue(
                     LaunchConfiguration("tray_confirm_standoff_m"), value_type=float
                 ),

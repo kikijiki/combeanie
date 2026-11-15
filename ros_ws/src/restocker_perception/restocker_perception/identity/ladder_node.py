@@ -51,12 +51,39 @@ class IdentifyObjectNode(Node):
         ):
             self.declare_parameter(name, default)
         self.service = service or self._load_service()
+        if service is None and self.service.available:
+            self._warm_up()
         self.create_service(IdentifyObject, "identify_object", self._handle)
         self.get_logger().info(
             "identify_object ready"
             if self.service.available
             else f"identify_object answering unknown: {self.service.unavailable_reason}"
         )
+
+    def _warm_up(self) -> None:
+        """Run one throwaway look before the service is offered (CMB-117B).
+
+        The first real look pays the one-time costs of the OCR and embedding runtimes (the first
+        pilot verdicts took 40-140 s against 2-15 s afterwards); paying them here keeps them out of
+        the survey. The look is forgotten: it neither names nor remembers anything.
+        """
+        import time
+
+        import numpy as np
+
+        started = time.monotonic()
+        rng = np.random.default_rng(0)
+        crop = rng.integers(0, 255, size=(192, 192, 3), dtype=np.uint8)
+        try:
+            for index in range(2):
+                self.service.identify(
+                    "__warmup__", [crop], [0.0], [0.0], [], reset=index == 0, max_relooks=0
+                )
+        except Exception as error:  # noqa: BLE001 - a failed warm-up must not stop the service
+            self.get_logger().warning(f"warm-up look failed: {error!r}")
+        finally:
+            self.service.states.pop("__warmup__", None)
+        self.get_logger().info(f"warm-up done in {time.monotonic() - started:.1f}s")
 
     def _load_service(self) -> IdentifyObjectService:
         get = lambda n: self.get_parameter(n).value  # noqa: E731

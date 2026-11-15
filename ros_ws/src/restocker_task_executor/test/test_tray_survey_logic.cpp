@@ -1021,9 +1021,18 @@ TEST(AbsenceProbe, HealthRequiresAStationThatDemonstrablySeesProducts)
   auto no_detector = healthy_report();
   no_detector.detection_frames = 0U;
   EXPECT_FALSE(station_acquisition_healthy(no_detector));
+  // CMB-117B: the learned duty has no separate detection stage to tap; its admitted observations
+  // are the evidence that the station sees products. Without admissions it proves nothing.
   auto no_tap = healthy_report();
   no_tap.detection_tap_configured = false;
+  no_tap.detection_frames = 0U;
+  no_tap.frames_with_detections = 0U;
+  EXPECT_TRUE(station_acquisition_healthy(no_tap));
+  no_tap.admitted = 0U;
   EXPECT_FALSE(station_acquisition_healthy(no_tap));
+  auto no_image_tap = healthy_report();
+  no_image_tap.image_tap_configured = false;
+  EXPECT_FALSE(station_acquisition_healthy(no_image_tap));
 }
 
 TEST(AbsenceProbe, ACandidateOfAnyClassNearTheProbeIsSeen)

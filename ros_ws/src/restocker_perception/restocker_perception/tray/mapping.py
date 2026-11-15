@@ -245,3 +245,17 @@ def azimuth_deg(camera_xy: tuple[float, float], object_xy: tuple[float, float]) 
     return (
         math.degrees(math.atan2(camera_xy[1] - object_xy[1], camera_xy[0] - object_xy[0])) % 360.0
     )
+
+
+def guidance_summary(reply: dict[str, Any] | None) -> str:
+    """One log field for the ladder's guidance on a close view (what it saw and what it advised)."""
+    if reply is None:
+        return "no reply"
+    facing = f"{reply['estimated_facing_deg']:.0f}" if reply.get("has_facing") else "-"
+    turn = f"{reply['suggested_turn_deg']:.1f}" if reply.get("has_turn") else "-"
+    return (
+        f"kind={reply.get('guidance_kind') or '-'} facing={facing} "
+        f"face={reply.get('visible_face') or '-'} turn={turn} "
+        f"low_conf={'yes' if reply.get('facing_low_confidence') else 'no'} "
+        f"look={reply['look_index'] if 'look_index' in reply else '-'}"
+    )

@@ -530,6 +530,11 @@ class LearnedTrayPerception(Node):
                     "look_index",
                     "has_turn",
                     "suggested_turn_deg",
+                    "guidance_kind",
+                    "has_facing",
+                    "estimated_facing_deg",
+                    "visible_face",
+                    "facing_low_confidence",
                 )
             }
         except Exception as error:  # noqa: BLE001
@@ -548,7 +553,8 @@ class LearnedTrayPerception(Node):
         self.get_logger().info(
             f"verdict for {target.handle}: status={status} "
             f"state={fields['identity_state']} sku={fields['sku'] or '-'} "
-            f"reason={fields['identity_reason'][:80]!r} in {elapsed:.1f}s"
+            f"reason={fields['identity_reason'][:80]!r} in {elapsed:.1f}s "
+            f"guidance[{mapping.guidance_summary(reply)}]"
         )
 
     # ------------------------------------------------------------------ output

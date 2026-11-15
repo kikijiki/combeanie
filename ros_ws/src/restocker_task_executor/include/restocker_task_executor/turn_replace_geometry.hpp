@@ -37,6 +37,9 @@ struct TurnReplaceGeometryConfig
   // The target footprint must keep this gap from every other tray product's footprint: wider
   // than a finger is thick, so the jaws can pass beside a neighbour.
   double product_gap_m{0.03};
+  // CMB-117B: the carry direction, counter-clockwise from "toward the robot" seen from above. Zero
+  // is the pilot's straight carry; the executor tries others when the straight spot is refused.
+  double carry_heading_deg{0.0};
 };
 
 // A refusal detail, or nullopt when the request is within bounds. Refused: a non-finite or too
@@ -101,6 +104,31 @@ struct SpotCheck
 // being moved.
 [[nodiscard]] SpotCheck check_target_spot(
   const Eigen::Vector2d & target_xy, double radius_m, const std::vector<TrayFootprint> & others,
+  const Eigen::AlignedBox2d & tray_bounds, const TurnReplaceGeometryConfig & config);
+
+struct SetDownChoice
+{
+  double forward_m{0.0};
+  double heading_deg{0.0};
+  SpotCheck spot;
+  TurnReplacePoses poses;
+};
+
+struct SetDownSearch
+{
+  std::optional<SetDownChoice> choice;
+  // When no candidate is free: why the straight, longest candidate was refused.
+  std::string refusal_detail;
+};
+
+// CMB-117B: the set-down spot of a turn-and-replace. Tries the straight carry at the preferred
+// forward distance first, then shorter distances, then carry headings of +-35, +-70 and +-90
+// degrees, and takes the first candidate whose footprint is free of the others and inside the tray
+// margins. Preference order: the longest distance, then the smallest heading. Pure geometry.
+[[nodiscard]] SetDownSearch choose_set_down(
+  const Eigen::Isometry3d & world_from_grasp_tool0,
+  const Eigen::Isometry3d & tool0_from_grasp_center, double turn_rad, double preferred_forward_m,
+  double radius_m, const std::vector<TrayFootprint> & others,
   const Eigen::AlignedBox2d & tray_bounds, const TurnReplaceGeometryConfig & config);
 
 // A tray entry that no look has refreshed for longer than `max_age_s` is not evidence of what is

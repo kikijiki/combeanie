@@ -391,6 +391,9 @@ private:
     Eigen::AlignedBox2d tray_bounds;
     double turn_rad{0.0};
     double forward_m{0.0};
+    // The geometry the cycle runs with: the requested forward distance and the carry heading the
+    // set-down search chose (CMB-117B).
+    TurnReplaceGeometryConfig geometry;
     std::optional<geometry_msgs::msg::Pose> original_pose;
     std::optional<geometry_msgs::msg::Pose> final_pose;
     SpotCheck spot;
@@ -694,20 +697,23 @@ private:
       return refuse("no side grasp reaches straight out from the carriage for this product");
     }
     cycle.grasp = *best;
-    cycle.poses = build_turn_replace_poses(
-      best->poses.world_from_grasp_tool0, gripper_geometry_.tool0_from_grasp_center, cycle.turn_rad,
-      [&]() {auto g = geometry_; g.forward_m = cycle.forward_m; return g;}());
-    if (!cycle.poses) {
-      return refuse("the turn legs could not be derived from the grasp");
-    }
     cycle.tray_bounds = tray_bounds(cycle.world_from_shelf);
-    cycle.spot = check_target_spot(
-      cycle.poses->target_xy, cycle.selection->product_envelope.radius_m,
+    const auto search = choose_set_down(
+      best->poses.world_from_grasp_tool0, gripper_geometry_.tool0_from_grasp_center,
+      cycle.turn_rad, cycle.forward_m, cycle.selection->product_envelope.radius_m,
       other_tray_products(*cycle.snapshot, *object_id, cycle.world_from_shelf), cycle.tray_bounds,
       geometry_);
-    if (cycle.spot.verdict != SpotVerdict::kFree) {
-      return refuse(cycle.spot.detail);
+    if (!search.choice) {
+      return refuse(search.refusal_detail);
     }
+    cycle.geometry = geometry_;
+    cycle.geometry.forward_m = search.choice->forward_m;
+    cycle.geometry.carry_heading_deg = search.choice->heading_deg;
+    cycle.poses = search.choice->poses;
+    cycle.spot = search.choice->spot;
+    RCLCPP_INFO(
+      node_->get_logger(), "set-down spot: %.0f mm at %+.0f deg from straight (margin %.3f m)",
+      cycle.geometry.forward_m * 1000.0, cycle.geometry.carry_heading_deg, cycle.spot.margin_m);
     return ok("target spot free, margin " + std::to_string(cycle.spot.margin_m) + " m");
   }
 
@@ -952,7 +958,7 @@ private:
       const double fraction = static_cast<double>(leg + 1U) / static_cast<double>(legs);
       const auto poses = build_turn_replace_poses(
         cycle.grasp->poses.world_from_grasp_tool0, gripper_geometry_.tool0_from_grasp_center,
-        cycle.turn_rad * fraction, [&]() {auto g = geometry_; g.forward_m = cycle.forward_m; return g;}());
+        cycle.turn_rad * fraction, cycle.geometry);
       if (!poses) {
         return fail("turn leg could not be derived");
       }

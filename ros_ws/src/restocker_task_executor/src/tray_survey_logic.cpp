@@ -614,8 +614,13 @@ const char * absence_probe_verdict_name(const AbsenceProbeVerdict verdict) noexc
 bool station_acquisition_healthy(
   const restocker_interfaces::msg::TrayStationAcquisition & report) noexcept
 {
-  if (!report.image_tap_configured || !report.detection_tap_configured) {
+  if (!report.image_tap_configured) {
     return false;
+  }
+  if (!report.detection_tap_configured) {
+    // The learned duty has no detection stage to tap (CMB-117B): admitted observations in the
+    // window are the evidence that the station sees products.
+    return report.images > 0U && report.admitted > 0U;
   }
   return report.images > 0U && report.detection_frames > 0U &&
          report.frames_with_detections > 0U && report.admitted > 0U;

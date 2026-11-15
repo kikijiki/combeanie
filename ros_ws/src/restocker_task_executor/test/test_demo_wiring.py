@@ -38,8 +38,8 @@ def verify_just_demo_launches_the_sensor_driven_campaign():
     # carries every pin and drives the showcase fixture (the default) or the dense fixture
     # (gt:=true). One line picks the bare default.
     assert "DEFAULT_MODE=showcase" in demo
-    assert "showcase:=true | gt:=true | sensor:=true)" in demo
-    assert '[[ "$mode" == "sensor" ]] || ground_truth=true' in demo
+    assert "showcase:=true | gt:=true | sensor:=true | learned:=true)" in demo
+    assert '[[ "$mode" == "sensor" || "$mode" == "learned" ]] || ground_truth=true' in demo
     assert 'if [[ "$ground_truth" == "true" ]]; then' in demo
     gated, after_else = demo.split('if [[ "$ground_truth" == "true" ]]; then', 1)[1].split(
         "\nelse\n", 1

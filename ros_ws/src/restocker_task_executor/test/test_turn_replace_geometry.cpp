@@ -10,6 +10,7 @@
 #include <limits>
 
 #include "restocker_task_executor/turn_replace_geometry.hpp"
+
 #ifndef TURN_REPLACE_GEOMETRY_ONLY
 #include "restocker_task_executor/grasp_candidates.hpp"
 #include "restocker_world_state/world_state.hpp"
@@ -19,6 +20,15 @@ namespace restocker_task_executor
 {
 namespace
 {
+
+TEST(TurnReplaceGeometry, ATrayEntryNoLookRefreshedIsNotEvidenceOfWhatStandsThere)
+{
+  EXPECT_TRUE(neighbour_is_fresh(5.0, 90.0));
+  EXPECT_TRUE(neighbour_is_fresh(90.0, 90.0));
+  EXPECT_FALSE(neighbour_is_fresh(90.1, 90.0));
+  EXPECT_FALSE(neighbour_is_fresh(std::nan(""), 90.0));
+  EXPECT_TRUE(neighbour_is_fresh(1000.0, 0.0)) << "a non-positive bound keeps every entry";
+}
 
 constexpr double kPi = 3.14159265358979323846;
 

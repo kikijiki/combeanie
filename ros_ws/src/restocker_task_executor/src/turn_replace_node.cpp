@@ -239,6 +239,7 @@ private:
     planning_time_ = std::chrono::milliseconds(declare("task.planning_timeout_ms", 20000));
     segment_wait_ = std::chrono::milliseconds(declare("task.segment_wait_ms", 240000));
     retrack_timeout_ = std::chrono::milliseconds(declare("retrack_timeout_ms", 5000));
+    neighbour_max_age_s_ = declare("neighbour_max_age_s", 90.0);
     retrack_tolerance_m_ = declare("retrack_tolerance_m", 0.015);
     geometry_.lift_m = declare("turn.lift_m", geometry_.lift_m);
     geometry_.forward_m = declare("turn.forward_m", geometry_.forward_m);
@@ -593,6 +594,7 @@ private:
     const WorldStateSnapshot & snapshot, ObjectId self, const Eigen::Isometry3d & world_from_shelf)
   const
   {
+    const rclcpp::Time now = node_->now();
     std::vector<TrayFootprint> others;
     const Eigen::Isometry3d shelf_from_world = world_from_shelf.inverse();
     for (const auto & [id, object] : snapshot.objects) {
@@ -601,6 +603,9 @@ private:
         object.grasp_state != GraspState::Free)
       {
         continue;
+      }
+      if (!neighbour_is_fresh((now - object.observation_time).seconds(), neighbour_max_age_s_)) {
+        continue;  // not seen for long: carried away, or not evidence of what stands there now
       }
       const Eigen::Vector3d in_shelf = shelf_from_world * object.pose_in_world.translation();
       if (!workcell_.stock_region_in_shelf.contains(in_shelf)) {
@@ -751,10 +756,46 @@ private:
     }
     auto capability = validate_reserve_task_response(*shared_request, *snapshot, *completion.response);
     if (!capability) {
+      release_unaccepted_grant(*completion.response);
       return fail("reserve refused by the world state: " + capability.error().detail);
     }
     cycle.reservation = std::move(capability.value());
     return ok("reservation " + std::to_string(cycle.reservation->reservation.reservation_id));
+  }
+
+  // A grant the executor refused is still a live reservation in the world state; cancel it so it
+  // cannot block the next task.
+  void release_unaccepted_grant(const WorldStateAsyncPort::ReserveTask::Response & response)
+  {
+    const auto release = make_release_of_unaccepted_grant(
+      response, "turn-replace-unaccepted-" + std::to_string(goal_generation_));
+    if (!release) {
+      return;
+    }
+    auto promise = std::make_shared<std::promise<
+        AsyncServiceCompletion<WorldStateAsyncPort::ReleaseReservation::Response>>>();
+    auto future = promise->get_future();
+    const auto sent = world_state_->release_reservation(
+      next_correlation(),
+      std::make_shared<WorldStateAsyncPort::ReleaseReservation::Request>(*release),
+      [promise](AsyncServiceCompletion<WorldStateAsyncPort::ReleaseReservation::Response> c) {
+        promise->set_value(std::move(c));
+      });
+    if (!sent) {
+      RCLCPP_ERROR(node_->get_logger(), "could not release an unaccepted grant: %s", sent.detail.c_str());
+      return;
+    }
+    if (future.wait_for(5s) != std::future_status::ready) {
+      (void)world_state_->remove_pending_request(*sent.handle);
+      RCLCPP_ERROR(node_->get_logger(), "release of an unaccepted grant timed out");
+      return;
+    }
+    const auto completion = future.get();
+    if (!completion.has_response() ||
+      completion.response->status.code != restocker_interfaces::msg::WorldStateOperationStatus::OK)
+    {
+      RCLCPP_ERROR(node_->get_logger(), "release of an unaccepted grant was not acknowledged");
+    }
   }
 
   [[nodiscard]] MotionGoal base_goal(const Eigen::Isometry3d & target, const std::string & label) const
@@ -1115,6 +1156,7 @@ private:
   std::chrono::milliseconds planning_time_{20000};
   std::chrono::milliseconds segment_wait_{240000};
   std::chrono::milliseconds retrack_timeout_{5000};
+  double neighbour_max_age_s_{90.0};
   double retrack_tolerance_m_{0.015};
   std::vector<std::string> grasp_escape_links_;
   WorldStateServiceNames service_names_;

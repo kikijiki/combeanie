@@ -103,6 +103,12 @@ struct SpotCheck
   const Eigen::Vector2d & target_xy, double radius_m, const std::vector<TrayFootprint> & others,
   const Eigen::AlignedBox2d & tray_bounds, const TurnReplaceGeometryConfig & config);
 
+// A tray entry that no look has refreshed for longer than `max_age_s` is not evidence of what is
+// standing there now (a product the campaign already carried away keeps its old tray pose in the
+// world state). It must not block a set-down spot. A non-positive bound keeps every entry.
+[[nodiscard]] bool neighbour_is_fresh(
+  double observation_age_s, double max_age_s) noexcept;
+
 [[nodiscard]] const char * to_string(SpotVerdict verdict) noexcept;
 
 }  // namespace restocker_task_executor

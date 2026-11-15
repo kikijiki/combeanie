@@ -279,6 +279,31 @@ TEST(WorldStatePortReserveResponse, AnAnchorOnlyReservationCapturesTheClassAndNo
   EXPECT_FALSE(validate_reserve_task_response(ordinary.value(), snapshot, accepted_response()));
 }
 
+TEST(WorldStatePortReserveResponse, AGrantTheExecutorRefusesIsReturnedByACancellation)
+{
+  auto snapshot = selected_snapshot();
+  snapshot.lanes.at(LaneId{"lane_01"}).expected_sku = "SIM-CAN";
+  const auto ordinary = make_reserve_task_request(snapshot, selection(), "goal/reserve/1");
+  ASSERT_TRUE(ordinary);
+  const auto granted = accepted_response();
+  // The lineage check refuses it, yet the world state holds the reservation.
+  ASSERT_FALSE(validate_reserve_task_response(ordinary.value(), snapshot, granted));
+  const auto release = make_release_of_unaccepted_grant(granted, "op/unaccepted/1");
+  ASSERT_TRUE(release.has_value());
+  EXPECT_EQ(release->token, granted.token);
+  EXPECT_EQ(release->expected_reservation_id, granted.reservation.reservation_id);
+  EXPECT_EQ(release->expected_reservation_revision, granted.world_revision);
+  EXPECT_EQ(
+    release->outcome, restocker_interfaces::srv::ReleaseTaskReservation::Request::OUTCOME_CANCELED);
+  // A rejection mutated nothing: nothing to release.
+  auto rejected = granted;
+  rejected.status.code = restocker_interfaces::msg::WorldStateOperationStatus::PREDICATE_FAILED;
+  EXPECT_FALSE(make_release_of_unaccepted_grant(rejected, "op/unaccepted/1").has_value());
+  auto tokenless = granted;
+  tokenless.token.clear();
+  EXPECT_FALSE(make_release_of_unaccepted_grant(tokenless, "op/unaccepted/1").has_value());
+}
+
 TEST(WorldStatePortReserveResponse, BranchesOnStatusAndRejectsErrorPayload)
 {
   const auto snapshot = selected_snapshot();

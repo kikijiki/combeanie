@@ -108,6 +108,15 @@ make_reserve_task_request(
   const restocker_world_state::WorldStateSnapshot & selected_snapshot,
   const restocker_interfaces::srv::ReserveTask::Response & response);
 
+// A reserve response the world state granted (OK, token, RESERVED reservation) but the executor's
+// lineage check refused leaves a live reservation nobody holds a capability for: it blocks every
+// later task. This builds the cancellation that returns it, from the response alone. Empty when the
+// response does not describe a granted reservation (a rejection mutated nothing).
+[[nodiscard]] std::optional<restocker_interfaces::srv::ReleaseTaskReservation::Request>
+make_release_of_unaccepted_grant(
+  const restocker_interfaces::srv::ReserveTask::Response & response,
+  const std::string & operation_id);
+
 [[nodiscard]] WorldStatePortResult<restocker_interfaces::srv::ValidateTaskReservation::Request>
 make_validate_task_reservation_request(const TaskReservationCapability & capability);
 

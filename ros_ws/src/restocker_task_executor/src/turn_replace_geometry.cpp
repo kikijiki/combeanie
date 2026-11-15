@@ -158,6 +158,14 @@ SpotCheck check_target_spot(
   return check;
 }
 
+bool neighbour_is_fresh(double observation_age_s, double max_age_s) noexcept
+{
+  if (!(max_age_s > 0.0)) {
+    return true;
+  }
+  return std::isfinite(observation_age_s) && observation_age_s <= max_age_s;
+}
+
 const char * to_string(SpotVerdict verdict) noexcept
 {
   switch (verdict) {

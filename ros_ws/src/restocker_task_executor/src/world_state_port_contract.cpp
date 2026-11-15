@@ -837,6 +837,29 @@ make_release_task_reservation_request(
     std::move(request));
 }
 
+std::optional<restocker_interfaces::srv::ReleaseTaskReservation::Request>
+make_release_of_unaccepted_grant(
+  const restocker_interfaces::srv::ReserveTask::Response & response,
+  const std::string & operation_id)
+{
+  if (response.status.code != Status::OK || response.token.empty() ||
+    response.reservation.stage != restocker_interfaces::msg::TaskReservation::STAGE_RESERVED ||
+    response.reservation.reservation_id == 0U || !valid_operation_id(operation_id))
+  {
+    return std::nullopt;
+  }
+  restocker_interfaces::srv::ReleaseTaskReservation::Request request;
+  request.token = response.token;
+  request.operation_id = operation_id;
+  request.expected_reservation_id = response.reservation.reservation_id;
+  request.expected_reservation_stage = restocker_interfaces::msg::TaskReservation::STAGE_RESERVED;
+  request.expected_reservation_revision = response.world_revision;
+  request.outcome = restocker_interfaces::srv::ReleaseTaskReservation::Request::OUTCOME_CANCELED;
+  request.terminal_task_phase = restocker_interfaces::msg::RobotExecutionState::TASK_IDLE;
+  request.terminal_fault_state = restocker_interfaces::msg::RobotExecutionState::FAULT_NONE;
+  return request;
+}
+
 WorldStatePortResult<TaskReservationReleaseAcknowledgement>
 validate_release_task_reservation_response(
   const TaskReservationCapability & capability,

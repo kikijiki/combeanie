@@ -83,6 +83,13 @@ class _Stats:
     confirm_published: int = 0
     identify_calls: int = 0
     identify_latency_s: list[float] = field(default_factory=list)
+    # Where frames go (CMB-117B): the first overview windows of a run were empty and nothing said why.
+    tf_failures: int = 0
+    tf_future_fallbacks: int = 0
+    unassigned_proposals: int = 0
+    too_close_for_overview: int = 0
+    lag_sum_s: float = 0.0
+    lag_max_s: float = 0.0
 
 
 class LearnedTrayPerception(Node):
@@ -120,6 +127,7 @@ class LearnedTrayPerception(Node):
             ("ingest_interval_s", 2.0),
             ("target_max_age_s", 240.0),
             ("transform_timeout_s", 0.1),
+            ("max_future_gap_s", 0.06),
             ("crop_dump_dir", ""),
         ):
             self.declare_parameter(name, default)
@@ -264,8 +272,28 @@ class LearnedTrayPerception(Node):
                 ),
             )
         except tf2_ros.TransformException as error:
-            self.get_logger().warning(f"no camera transform: {error}", throttle_duration_sec=5.0)
-            return None
+            transform = None
+            if isinstance(error, tf2_ros.ExtrapolationException):
+                # The newest transform may be a few tens of ms older than the image (CMB-117B).
+                try:
+                    latest = self._tf.lookup_transform(
+                        self._frame, message.header.frame_id, rclpy.time.Time()
+                    )
+                    latest_s = latest.header.stamp.sec + latest.header.stamp.nanosec * 1e-9
+                    image_s = message.header.stamp.sec + message.header.stamp.nanosec * 1e-9
+                    if mapping.within_future_gap(
+                        image_s, latest_s, float(self.get_parameter("max_future_gap_s").value)
+                    ):
+                        transform = latest
+                        self._stats.tf_future_fallbacks += 1
+                except tf2_ros.TransformException:
+                    transform = None
+            if transform is None:
+                self._stats.tf_failures += 1
+                self.get_logger().warning(
+                    f"no camera transform: {error}", throttle_duration_sec=5.0
+                )
+                return None
         t, q = transform.transform.translation, transform.transform.rotation
         k = self._info.k
         return CameraModel(
@@ -299,6 +327,11 @@ class LearnedTrayPerception(Node):
 
     def _process(self, depth_message: Image, colour_message: Image) -> None:
         self._stats.frames += 1
+        lag = (
+            self.get_clock().now() - rclpy.time.Time.from_msg(depth_message.header.stamp)
+        ).nanoseconds * 1e-9
+        self._stats.lag_sum_s += lag
+        self._stats.lag_max_s = max(self._stats.lag_max_s, lag)
         camera = self._camera(depth_message)
         if camera is None:
             return
@@ -318,12 +351,15 @@ class LearnedTrayPerception(Node):
         close = []
         for proposal, handle in zip(proposals, handles, strict=True):
             if handle is None:
+                self._stats.unassigned_proposals += 1
                 continue
             x, y, z = mapping.pose_of(proposal)
             distance = float(np.linalg.norm(np.array([x, y, z]) - cam_xyz))
             entry = (proposal, handle, distance)
             if distance >= min_range:
                 self._publish(self._overview_pub, depth_message, entry, overview=True)
+            else:
+                self._stats.too_close_for_overview += 1
             if distance <= max_range:
                 close.append(entry)
         self._serve_target(colour_message, camera, close, settled, depth_message)
@@ -616,7 +652,10 @@ class LearnedTrayPerception(Node):
             f"frames={s.frames} with_proposals={s.frames_with_proposals} "
             f"overview={s.overview_published} confirm={s.confirm_published} "
             f"identify_calls={s.identify_calls} latency={latency} "
-            f"handle_refusals={self._assigner.refusals}"
+            f"handle_refusals={self._assigner.refusals} "
+            f"drops[tf_fail={s.tf_failures} tf_future_ok={s.tf_future_fallbacks} "
+            f"unassigned={s.unassigned_proposals} too_close={s.too_close_for_overview}] "
+            f"lag[mean={s.lag_sum_s / max(s.frames, 1):.3f}s max={s.lag_max_s:.3f}s]"
         )
 
 

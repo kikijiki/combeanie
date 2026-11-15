@@ -205,3 +205,11 @@ def test_guidance_summary_names_what_the_ladder_saw_and_advised():
         "kind=- facing=- face=- turn=- low_conf=no look=-"
     )
     assert mapping.guidance_summary(None) == "no reply"
+
+
+def test_a_small_future_gap_uses_the_newest_transform_and_a_large_one_does_not():
+    assert mapping.within_future_gap(10.03, 10.00, 0.06)
+    assert mapping.within_future_gap(10.00, 10.00, 0.06)
+    assert not mapping.within_future_gap(10.20, 10.00, 0.06)
+    assert not mapping.within_future_gap(9.90, 10.00, 0.06)  # image older than the newest: normal path
+    assert not mapping.within_future_gap(float("nan"), 10.0, 0.06)

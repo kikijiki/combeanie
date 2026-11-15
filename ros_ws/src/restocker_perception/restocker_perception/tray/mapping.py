@@ -259,3 +259,14 @@ def guidance_summary(reply: dict[str, Any] | None) -> str:
         f"low_conf={'yes' if reply.get('facing_low_confidence') else 'no'} "
         f"look={reply['look_index'] if 'look_index' in reply else '-'}"
     )
+
+
+def within_future_gap(image_stamp_s: float, latest_transform_s: float, max_gap_s: float) -> bool:
+    """Whether an image stamped after the newest transform may use that transform (CMB-117B).
+
+    The camera transform is published at the joint-state rate, so a still arm's newest transform is
+    often 20-30 ms older than the image; a lookup at the image stamp then refuses it as an
+    extrapolation. Within `max_gap_s` the arm cannot have moved enough to matter for a settled view.
+    """
+    gap = image_stamp_s - latest_transform_s
+    return math.isfinite(gap) and -1e-9 <= gap <= max_gap_s

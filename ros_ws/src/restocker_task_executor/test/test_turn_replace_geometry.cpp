@@ -247,20 +247,28 @@ TEST(TurnReplaceGeometry, TurnedFingersStrikeRowMatesThatTheStraightFingersClear
   EXPECT_NE(check.detail.find("finger"), std::string::npos);
 }
 
-TEST(TurnReplaceGeometry, TheFingersLieOnTheRobotSideOfTheProductNotBeyondIt)
+TEST(TurnReplaceGeometry, TheFingerBoxIsCentredOnTheGraspCentreSoItReachesAheadAsWellAsBehind)
 {
   const TurnReplaceGeometryConfig config;
   const Eigen::Vector2d center(0.0, -0.8);
-  // A product 0.05 m beyond the grasp centre (deeper in the tray) is not under the fingers.
-  const std::vector<TrayFootprint> beyond{{"deeper", center + Eigen::Vector2d(0.0, -0.10), 0.033}};
+  const Eigen::Vector2d toward_tray(0.0, -1.0);
+  // Level with the centre and 0.06 m off axis: between the fingers' lateral extent: struck.
+  const std::vector<TrayFootprint> beside{{"beside", center + Eigen::Vector2d(0.09, 0.0), 0.033}};
   EXPECT_EQ(
-    check_finger_clearance(center, Eigen::Vector2d(0.0, -1.0), 0.033, beyond, config).verdict,
-    SpotVerdict::kFree);
-  // The same product on the robot side, 0.10 m behind the centre and 0.06 m off axis: between fingers.
-  const std::vector<TrayFootprint> behind{{"front", center + Eigen::Vector2d(0.06, 0.10), 0.033}};
-  EXPECT_EQ(
-    check_finger_clearance(center, Eigen::Vector2d(0.0, -1.0), 0.033, behind, config).verdict,
+    check_finger_clearance(center, toward_tray, 0.033, beside, config).verdict,
     SpotVerdict::kOccupied);
+  // 0.05 m ahead of the centre, off axis beyond the outer face: still beside the finger tip.
+  const std::vector<TrayFootprint> ahead{{"ahead", center + Eigen::Vector2d(0.09, -0.05), 0.033}};
+  EXPECT_EQ(
+    check_finger_clearance(center, toward_tray, 0.033, ahead, config).verdict,
+    SpotVerdict::kOccupied);
+  // 0.15 m ahead or behind on axis: past the finger ends.
+  for (const double dy : {-0.15, 0.15}) {
+    const std::vector<TrayFootprint> far{{"far", center + Eigen::Vector2d(0.0, dy), 0.033}};
+    EXPECT_EQ(
+      check_finger_clearance(center, toward_tray, 0.033, far, config).verdict, SpotVerdict::kFree)
+      << dy;
+  }
 }
 
 TEST(TurnReplaceGeometry, TheSetDownSearchPicksASpotWhoseTurnedFingersAreClear)

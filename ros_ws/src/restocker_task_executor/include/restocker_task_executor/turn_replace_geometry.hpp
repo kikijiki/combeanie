@@ -41,11 +41,11 @@ struct TurnReplaceGeometryConfig
   // is the pilot's straight carry; the executor tries others when the straight spot is refused.
   double carry_heading_deg{0.0};
   // CMB-117B: the open fingers at the release (gripper_geometry.yaml: finger 0.035 x 0.018 x 0.14,
-  // origins +-0.03 from the axis, the release opens each joint to 0.032): from the grasp centre back
-  // along the approach for finger_length_m, between finger_inner_half_m and finger_outer_half_m to
-  // either side. Turned with the gripper, they sweep sideways: a row mate that clears the straight
+  // origins +-0.03 from the axis, the release opens each joint to 0.032): the finger box is centred on
+  // the grasp centre, so it reaches finger_half_length_m ahead of it and as far behind along the
+  // approach, between finger_inner_half_m and finger_outer_half_m to either side. Turned with the gripper, they sweep sideways: a row mate that clears the straight
   // jaws is struck by turned ones. Other products must keep finger_clearance_m from them.
-  double finger_length_m{0.14};
+  double finger_half_length_m{0.07};
   double finger_inner_half_m{0.053};
   double finger_outer_half_m{0.071};
   double finger_clearance_m{0.01};

@@ -180,9 +180,9 @@ SpotCheck check_finger_clearance(
     const Eigen::Vector2d d = other.center - target_xy;
     const double s = d.dot(approach);
     const double l = std::abs(d.dot(lateral));
-    // The fingers occupy s in [-length, 0] and |l| in [inner, outer] (the pads add millimetres,
+    // The fingers occupy s in [-half_length, +half_length] (box centred on the grasp centre) and |l| in [inner, outer] (the pads add millimetres,
     // inside the clearance).
-    const double ds = std::max({-config.finger_length_m - s, 0.0, s});
+    const double ds = std::max({-config.finger_half_length_m - s, 0.0, s - config.finger_half_length_m});
     const double dl = std::max({config.finger_inner_half_m - l, 0.0, l - config.finger_outer_half_m});
     const double gap = std::hypot(ds, dl) - other.radius_m;
     if (gap < nearest) {

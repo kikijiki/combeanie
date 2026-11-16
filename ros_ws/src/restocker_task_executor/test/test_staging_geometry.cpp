@@ -96,7 +96,7 @@ TEST(StagingGeometry, TheRequestBoundIsNinetyDegreesPerHeldCycle)
   EXPECT_TRUE(validate_staging_request(std::nan(""), config).has_value());
 }
 
-TEST(StagingGeometry, TheCarryIsRetractSlideAdvanceThenTurnDescendAndRiseStraightUp)
+TEST(StagingGeometry, TheCarryIsRetractSlideAdvanceThenTurnDescendAndBackOutAlongTheTurnedApproach)
 {
   const StagingConfig config;
   const auto poses = build_staging_poses(
@@ -116,10 +116,11 @@ TEST(StagingGeometry, TheCarryIsRetractSlideAdvanceThenTurnDescendAndRiseStraigh
   EXPECT_NEAR(poses->turned_approach_xy.x(), -1.0, 1e-9);
   EXPECT_NEAR(poses->turned_approach_xy.y(), 0.0, 1e-9);
   EXPECT_NEAR(centre_of(poses->descended).z(), kGraspZ + config.base.set_down_clearance_m, 1e-9);
-  EXPECT_NEAR(
-    centre_of(poses->retreat).z() - centre_of(poses->descended).z(), config.retreat_up_m, 1e-9);
-  EXPECT_NEAR(
-    (centre_of(poses->retreat) - centre_of(poses->descended)).head<2>().norm(), 0.0, 1e-9);
+  // The hand backs out along its own (turned) approach, as the in-place cycle does: -90 turned the
+  // approach to -x, so the retreat runs toward +x, off the tray edge.
+  EXPECT_NEAR(centre_of(poses->retreat).z(), centre_of(poses->descended).z(), 1e-9);
+  EXPECT_NEAR(centre_of(poses->retreat).x() - 0.55, config.retreat_m, 1e-9);
+  EXPECT_NEAR(centre_of(poses->retreat).y(), -0.80, 1e-9);
   ASSERT_EQ(poses->carry_xy.size(), 4U);
   EXPECT_NEAR((poses->carry_xy.back() - Eigen::Vector2d(0.55, -0.80)).norm(), 0.0, 1e-9);
   EXPECT_NEAR(centre_of(poses->return_descended).z(), kGraspZ + config.base.set_down_clearance_m, 1e-9);
@@ -171,6 +172,18 @@ TEST(StagingGeometry, TheHandBodyHangsBehindTheFingersAndSweepsWithTheTurn)
   EXPECT_EQ(check_hand_turn(spot, away, -kPi / 2.0, column, config).verdict, SpotVerdict::kFree);
   EXPECT_EQ(check_hand_turn(spot, away, kPi / 2.0, column, config).verdict, SpotVerdict::kOccupied);
   EXPECT_GT(check_hand_turn(spot, away, -kPi / 2.0, column, config).margin_m, 0.05);
+}
+
+TEST(StagingGeometry, TheHandBacksOutAlongItsTurnedApproachAndAProductBehindItRefusesThat)
+{
+  const StagingConfig config;
+  const Eigen::Vector2d spot(0.55, -0.80);
+  const Eigen::Vector2d turned(-1.0, 0.0);  // after -90: the retreat runs toward +x
+  EXPECT_EQ(check_hand_retreat(spot, turned, {}, config).verdict, SpotVerdict::kFree);
+  const std::vector<TrayFootprint> behind{{"edge", Eigen::Vector2d(0.66, -0.80), 0.033}};
+  EXPECT_EQ(check_hand_retreat(spot, turned, behind, config).verdict, SpotVerdict::kOccupied);
+  const std::vector<TrayFootprint> aside{{"aside", Eigen::Vector2d(0.62, -0.60), 0.033}};
+  EXPECT_EQ(check_hand_retreat(spot, turned, aside, config).verdict, SpotVerdict::kFree);
 }
 
 TEST(StagingGeometry, TheSlideInTheAisleIsFreeAndASlideThroughTheFrontRowIsNot)

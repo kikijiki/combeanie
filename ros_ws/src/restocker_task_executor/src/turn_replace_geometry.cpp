@@ -351,7 +351,7 @@ std::optional<StagingPoses> build_staging_poses(
   poses.turned = at(p3, z_up, r_turned);
   const double z_down = z0 + config.base.set_down_clearance_m;
   poses.descended = at(p3, z_down, r_turned);
-  poses.retreat = at(p3, z_down + config.retreat_up_m, r_turned);
+  poses.retreat = at(p3 - config.retreat_m * rotate_planar(approach_xy, turn_rad), z_down, r_turned);
   poses.return_descended = at(p0, z_down, r0);
   poses.carry_xy = {p0, p1, p2, p3};
   poses.original_xy = p0;
@@ -467,6 +467,34 @@ SpotCheck check_hand_turn(
   return worst;
 }
 
+SpotCheck check_hand_retreat(
+  const Eigen::Vector2d & centre, const Eigen::Vector2d & turned_approach_xy,
+  const std::vector<TrayFootprint> & others, const StagingConfig & config)
+{
+  SpotCheck result;
+  result.verdict = SpotVerdict::kFree;
+  result.margin_m = std::numeric_limits<double>::infinity();
+  if (!centre.allFinite() || !turned_approach_xy.allFinite() || turned_approach_xy.norm() < 1e-9) {
+    result.verdict = SpotVerdict::kInvalid;
+    result.detail = "retreat not usable";
+    return result;
+  }
+  const Eigen::Vector2d a = turned_approach_xy.normalized();
+  const std::size_t steps = std::max<std::size_t>(
+    1U, static_cast<std::size_t>(std::ceil(config.retreat_m / config.sample_step_m)));
+  for (std::size_t k = 0U; k <= steps; ++k) {
+    const Eigen::Vector2d at = centre - a * (config.retreat_m * static_cast<double>(k) / steps);
+    const auto hand = check_hand_clearance(at, a, others, config);
+    result.margin_m = std::min(result.margin_m, hand.margin_m);
+    if (hand.verdict != SpotVerdict::kFree) {
+      result.verdict = SpotVerdict::kOccupied;
+      result.detail = "the retreat: " + hand.detail;
+      return result;
+    }
+  }
+  return result;
+}
+
 SpotCheck check_carry(
   const std::vector<Eigen::Vector2d> & carry_xy, const Eigen::Vector2d & approach_xy,
   double radius_m, const std::vector<TrayFootprint> & others, const StagingConfig & config)
@@ -580,13 +608,19 @@ StagingSearch choose_staging_spot(
         ++search.refused_carry;
         continue;
       }
+      if (check_hand_retreat(spot, poses->turned_approach_xy, others, config).verdict !=
+        SpotVerdict::kFree)
+      {
+        ++search.refused_turn;
+        continue;
+      }
       const auto carry = check_carry(poses->carry_xy, approach_xy, radius_m, others, config);
       if (carry.verdict != SpotVerdict::kFree) {
         ++search.refused_carry;
         continue;
       }
-      const double margin =
-        std::min({footprint.margin_m, turn.margin_m, carry.margin_m, kMarginCap});
+      // The carry runs at the aisle's own clearance by construction, so it does not rank spots.
+      const double margin = std::min({footprint.margin_m, turn.margin_m, kMarginCap});
       double length = 0.0;
       for (std::size_t i = 0U; i + 1U < poses->carry_xy.size(); ++i) {
         length += (poses->carry_xy[i + 1U] - poses->carry_xy[i]).norm();

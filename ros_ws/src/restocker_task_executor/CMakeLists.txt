@@ -1051,6 +1051,17 @@ ament_target_dependencies(
   shape_msgs
 )
 
+
+# CMB-117B: offline staging gate (move_group + the real motion port, fake controllers, no Gazebo).
+add_executable(staging_gate src/staging_gate.cpp)
+target_link_libraries(
+  staging_gate turn_replace_geometry gripper_geometry scene_geometry manipulation_geometry
+  moveit_motion_port planning_scene_attachment Eigen3::Eigen)
+target_compile_options(staging_gate PRIVATE -Wall -Wextra -Wpedantic)
+ament_target_dependencies(
+  staging_gate control_msgs geometry_msgs moveit_msgs rclcpp rclcpp_action sensor_msgs
+  shape_msgs tf2_eigen)
+
 # Card 053 Phase 2: headless planning-only benchmark (no Gazebo, no move_group, no execution).
 add_executable(planning_only_benchmark src/planning_only_benchmark.cpp)
 target_link_libraries(
@@ -1147,7 +1158,7 @@ install(
     planning_only_benchmark
     restock_action_coordinator
           survey_viewpoint_node lane_survey_node tray_survey_node autonomous_restock_campaign
-    turn_replace_node
+    turn_replace_node staging_gate
   RUNTIME DESTINATION lib/${PROJECT_NAME}
 )
 

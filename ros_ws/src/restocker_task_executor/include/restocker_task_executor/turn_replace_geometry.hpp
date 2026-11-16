@@ -170,8 +170,9 @@ struct StagingConfig
   double minimum_retract_m{0.12};
   // The aisle line keeps this much between the fingers' leading tips and the nearest tray product.
   double aisle_clearance_m{0.02};
-  // The rise after the release: straight up with the jaws open, so no sideways sweep of the turned hand.
-  double retreat_up_m{0.20};
+  // The withdrawal after the release: back along the turned approach with the jaws open, as the in-place
+  // cycle's retreat does (the gate found that a straight rise of 0.20 m stops at 73 percent at the right strip).
+  double retreat_m{0.18};
   // The hand body behind the grasp centre: along the approach from near to far, and its radius. Covers the gripper
   // body (gripper_geometry.yaml: 0.16 x 0.11 x 0.07 at 0.07-0.14 behind the centre) and the wrist behind it.
   double hand_body_near_m{0.07};
@@ -204,7 +205,7 @@ struct StagingPoses
   Eigen::Isometry3d advance{Eigen::Isometry3d::Identity()};
   Eigen::Isometry3d turned{Eigen::Isometry3d::Identity()};
   Eigen::Isometry3d descended{Eigen::Isometry3d::Identity()};
-  // Straight up from the set-down.
+  // Back along the turned approach from the set-down.
   Eigen::Isometry3d retreat{Eigen::Isometry3d::Identity()};
   // The failure ladder returns the product the way it came: un-turn, back along the carry, down.
   Eigen::Isometry3d return_descended{Eigen::Isometry3d::Identity()};
@@ -240,6 +241,12 @@ struct StagingPoses
 // The hand over a turn: at every yaw sample from the unturned approach to the turned one.
 [[nodiscard]] SpotCheck check_hand_turn(
   const Eigen::Vector2d & centre, const Eigen::Vector2d & approach_xy, double turn_rad,
+  const std::vector<TrayFootprint> & others, const StagingConfig & config);
+
+// The withdrawal: the open hand backs out along its turned approach by retreat_m; the staged product is not an
+// obstacle (the jaws straddle it), every other product keeps the hand clearance along the way.
+[[nodiscard]] SpotCheck check_hand_retreat(
+  const Eigen::Vector2d & centre, const Eigen::Vector2d & turned_approach_xy,
   const std::vector<TrayFootprint> & others, const StagingConfig & config);
 
 // The carry: sampled along the straight legs of `carry_xy`, the unturned hand and the held product keep their clearance

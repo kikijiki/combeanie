@@ -33,6 +33,7 @@
 #include <moveit_msgs/srv/apply_planning_scene.hpp>
 #include <moveit_msgs/srv/get_state_validity.hpp>
 #include <moveit_msgs/srv/get_planning_scene.hpp>
+#include <moveit_msgs/srv/get_cartesian_path.hpp>
 #include <moveit_msgs/msg/planning_scene_components.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_action/rclcpp_action.hpp>
@@ -227,6 +228,7 @@ public:
     apply_client_ = node_->create_client<moveit_msgs::srv::ApplyPlanningScene>("/apply_planning_scene");
     validity_client_ = node_->create_client<moveit_msgs::srv::GetStateValidity>("/check_state_validity");
     scene_client_ = node_->create_client<moveit_msgs::srv::GetPlanningScene>("/get_planning_scene");
+    cartesian_client_ = node_->create_client<moveit_msgs::srv::GetCartesianPath>("/compute_cartesian_path");
     executor_ = std::make_shared<rclcpp::executors::MultiThreadedExecutor>();
     executor_->add_node(node_);
     spinner_ = std::thread([this]() {executor_->spin();});
@@ -574,6 +576,54 @@ private:
     bool attached_now{false};
   };
 
+  // Why a straight leg stopped short: the same line planned with collision checking off. Complete
+  // without collisions means the stop was a collision; incomplete means no IK along the line.
+  std::string diagnose_linear(const Eigen::Isometry3d & target)
+  {
+    auto request = std::make_shared<moveit_msgs::srv::GetCartesianPath::Request>();
+    request->start_state.joint_state = fake_->state();
+    request->start_state.is_diff = true;
+    request->group_name = "manipulator";
+    request->link_name = "tool0";
+    request->header.frame_id = "world";
+    request->waypoints.push_back(tf2::toMsg(target));
+    request->max_step = 0.005;
+    request->jump_threshold = 0.0;
+    request->avoid_collisions = false;
+    auto future = cartesian_client_->async_send_request(request);
+    if (future.wait_for(20s) != std::future_status::ready) {return "diagnosis timed out";}
+    const auto response = future.get();
+    std::ostringstream out;
+    out << "without collision checking the line reaches " << 100.0 * response->fraction << " %";
+    // The first state of that unconstrained line that move_group's scene calls invalid, and why.
+    const auto & points = response->solution.joint_trajectory.points;
+    const auto & names = response->solution.joint_trajectory.joint_names;
+    for (std::size_t k = 0; k < points.size(); ++k) {
+      auto check = std::make_shared<moveit_msgs::srv::GetStateValidity::Request>();
+      check->robot_state.joint_state = fake_->state();
+      for (std::size_t j = 0; j < names.size() && j < points[k].positions.size(); ++j) {
+        for (std::size_t i = 0; i < check->robot_state.joint_state.name.size(); ++i) {
+          if (check->robot_state.joint_state.name[i] == names[j]) {
+            check->robot_state.joint_state.position[i] = points[k].positions[j];
+          }
+        }
+      }
+      check->robot_state.is_diff = true;
+      check->group_name = "manipulator";
+      auto answer = validity_client_->async_send_request(check);
+      if (answer.wait_for(5s) != std::future_status::ready) {break;}
+      const auto verdict = answer.get();
+      if (!verdict->valid) {
+        out << "; first invalid state " << k << "/" << points.size() << ":";
+        for (std::size_t c = 0; c < verdict->contacts.size() && c < 4U; ++c) {
+          out << " [" << verdict->contacts[c].contact_body_1 << " x " << verdict->contacts[c].contact_body_2 << "]";
+        }
+        break;
+      }
+    }
+    return out.str();
+  }
+
   bool leg(
     Rig & rig, const std::string & label, const Eigen::Isometry3d & target, MotionPathKind kind,
     bool held, bool check, const std::optional<MotionGoal> & prepared = std::nullopt)
@@ -598,7 +648,10 @@ private:
     }
     rig.record.legs.push_back(record);
     if (!ok) {
-      rig.record.failed_leg = label + ": " + record.outcome + " " + record.detail.substr(0, 160);
+      if (kind == MotionPathKind::kLinear) {record.detail += " | " + diagnose_linear(target);}
+      rig.record.legs.back() = record;
+      rig.record.failed_leg = label + ": " + record.outcome + " " + record.detail.substr(0, 90) + " | " +
+        (kind == MotionPathKind::kLinear ? record.detail.substr(record.detail.rfind('|') + 2) : std::string());
       return false;
     }
     if (check && !record.valid) {
@@ -674,8 +727,12 @@ private:
     const Eigen::Isometry3d & tool0_from_center = gripper_.tool0_from_grasp_center;
     Eigen::Isometry3d center = Eigen::Isometry3d::Identity();
     const Eigen::Vector3d approach(0.0, -1.0, 0.0);
+    // The grasp generator's rule: the centre is max(0.111, height - 0.08) above the product's base.
+    const auto geometry_entry = catalog_->entries().find(product.geometry_key);
+    const double height = geometry_entry->second.primitive.dimensions[shape_msgs::msg::SolidPrimitive::CYLINDER_HEIGHT];
     center.translation() = Eigen::Vector3d(
-      product.pose.translation().x(), product.pose.translation().y(), kTraySurfaceZ + kGraspHeightAboveBase);
+      product.pose.translation().x(), product.pose.translation().y(),
+      kTraySurfaceZ + std::max(kGraspHeightAboveBase, height - 0.08));
     center.linear().col(0) = Eigen::Vector3d::UnitZ();
     center.linear().col(1) = approach.cross(Eigen::Vector3d::UnitZ());
     center.linear().col(2) = approach;
@@ -845,6 +902,7 @@ private:
   rclcpp::Client<moveit_msgs::srv::ApplyPlanningScene>::SharedPtr apply_client_;
   rclcpp::Client<moveit_msgs::srv::GetStateValidity>::SharedPtr validity_client_;
   rclcpp::Client<moveit_msgs::srv::GetPlanningScene>::SharedPtr scene_client_;
+  rclcpp::Client<moveit_msgs::srv::GetCartesianPath>::SharedPtr cartesian_client_;
   std::shared_ptr<rclcpp::executors::MultiThreadedExecutor> executor_;
   std::thread spinner_;
   std::unique_ptr<MoveItMotionPort> motion_;

@@ -1667,6 +1667,10 @@ if(BUILD_TESTING)
     restocker_task_executor::grasp_candidates)
   target_compile_options(test_turn_replace_geometry PRIVATE -Wall -Wextra -Wpedantic)
 
+  ament_add_gtest(test_staging_geometry test/test_staging_geometry.cpp)
+  target_link_libraries(test_staging_geometry restocker_task_executor::turn_replace_geometry)
+  target_compile_options(test_staging_geometry PRIVATE -Wall -Wextra -Wpedantic)
+
   ament_add_gtest(test_restock_task_machine test/test_restock_task_machine.cpp)
   target_link_libraries(
     test_restock_task_machine restocker_task_executor::restock_task_machine)

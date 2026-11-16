@@ -151,6 +151,132 @@ struct SetDownSearch
   double radius_m, const std::vector<TrayFootprint> & others,
   const Eigen::AlignedBox2d & tray_bounds, const TurnReplaceGeometryConfig & config);
 
+
+// ---- CMB-117B staging: carry a front product to a free spot of the tray, turn it there, set it down --
+//
+// The in-place cycle has no room at the front row and turns at most 45 degrees. Staging carries the product
+// out of its column along the open aisle in front of the front row (retract toward the robot, slide
+// across, advance into a free area), turns it by up to kStagingMaximumTurnDeg about the vertical axis
+// through the grasp centre, and sets it down. The hand body (not only the fingers) sweeps with the
+// turn, so a spot is only usable for the yaw window of the turn it is chosen for.
+struct StagingConfig
+{
+  TurnReplaceGeometryConfig base;
+  // The most one held cycle turns: the hand body leaves about this much of a yaw window beside the columns.
+  double maximum_turn_deg{90.0};
+  // The straight rise that unloads the base, as in the in-place cycle.
+  double lift_m{0.03};
+  // The retract that clears the column (the executor's own grasp retract distance).
+  double minimum_retract_m{0.12};
+  // The aisle line keeps this much between the fingers' leading tips and the nearest tray product.
+  double aisle_clearance_m{0.02};
+  // The rise after the release: straight up with the jaws open, so no sideways sweep of the turned hand.
+  double retreat_up_m{0.20};
+  // The hand body behind the grasp centre: along the approach from near to far, and its radius. Covers the gripper
+  // body (gripper_geometry.yaml: 0.16 x 0.11 x 0.07 at 0.07-0.14 behind the centre) and the wrist behind it.
+  double hand_body_near_m{0.07};
+  double hand_body_far_m{0.21};
+  double hand_body_radius_m{0.08};
+  double hand_clearance_m{0.01};
+  // The start of the retract is the normal grasp retract (a column mate may stand close behind the
+  // product): carry samples are checked from this distance along the carry on.
+  double carry_skip_m{0.08};
+  // The held product keeps at least this gap from any other along the carry.
+  double carry_gap_m{0.01};
+  double sample_step_m{0.01};
+  double yaw_sample_deg{5.0};
+  // The spot must be at least this far from the original pose.
+  double minimum_spot_distance_m{0.15};
+  double search_step_m{0.02};
+};
+
+[[nodiscard]] std::optional<std::string> validate_staging_request(
+  double turn_deg, const StagingConfig & config);
+
+struct StagingPoses
+{
+  // tool0 poses in the planning frame. The carry legs keep the grasp's orientation; every leg is a straight line.
+  Eigen::Isometry3d grasp{Eigen::Isometry3d::Identity()};
+  Eigen::Isometry3d lift{Eigen::Isometry3d::Identity()};
+  Eigen::Isometry3d retract{Eigen::Isometry3d::Identity()};
+  Eigen::Isometry3d slide{Eigen::Isometry3d::Identity()};
+  // Over the spot, still unturned and lifted.
+  Eigen::Isometry3d advance{Eigen::Isometry3d::Identity()};
+  Eigen::Isometry3d turned{Eigen::Isometry3d::Identity()};
+  Eigen::Isometry3d descended{Eigen::Isometry3d::Identity()};
+  // Straight up from the set-down.
+  Eigen::Isometry3d retreat{Eigen::Isometry3d::Identity()};
+  // The failure ladder returns the product the way it came: un-turn, back along the carry, down.
+  Eigen::Isometry3d return_descended{Eigen::Isometry3d::Identity()};
+  // The grasp centre's planar waypoints: original, retract end, slide end, spot.
+  std::vector<Eigen::Vector2d> carry_xy;
+  Eigen::Vector2d original_xy{Eigen::Vector2d::Zero()};
+  Eigen::Vector2d spot_xy{Eigen::Vector2d::Zero()};
+  // The approach direction (planar) before and after the turn.
+  Eigen::Vector2d approach_xy{Eigen::Vector2d::UnitX()};
+  Eigen::Vector2d turned_approach_xy{Eigen::Vector2d::UnitX()};
+};
+
+// Legs for carrying the product held at `world_from_grasp_tool0` to `spot_xy`. `aisle_t` is the
+// coordinate along "toward the robot" (the grasp's retract direction) the slide runs at; it is
+// raised to at least the minimum retract. Nullopt when the grasp is not a horizontal side grasp or an input is not finite.
+[[nodiscard]] std::optional<StagingPoses> build_staging_poses(
+  const Eigen::Isometry3d & world_from_grasp_tool0,
+  const Eigen::Isometry3d & tool0_from_grasp_center, const Eigen::Vector2d & spot_xy,
+  double aisle_t, double turn_rad, const StagingConfig & config);
+
+// The turned pose after `fraction` of the turn: for the 15 degree legs of the executor.
+[[nodiscard]] std::optional<Eigen::Isometry3d> staging_turn_pose(
+  const Eigen::Isometry3d & world_from_grasp_tool0,
+  const Eigen::Isometry3d & tool0_from_grasp_center, const StagingPoses & poses, double turn_rad,
+  double fraction);
+
+// The hand at `centre` with approach `approach_xy`: the open fingers and the body behind them, with
+// the clearance every other product must keep from them.
+[[nodiscard]] SpotCheck check_hand_clearance(
+  const Eigen::Vector2d & centre, const Eigen::Vector2d & approach_xy,
+  const std::vector<TrayFootprint> & others, const StagingConfig & config);
+
+// The hand over a turn: at every yaw sample from the unturned approach to the turned one.
+[[nodiscard]] SpotCheck check_hand_turn(
+  const Eigen::Vector2d & centre, const Eigen::Vector2d & approach_xy, double turn_rad,
+  const std::vector<TrayFootprint> & others, const StagingConfig & config);
+
+// The carry: sampled along the straight legs of `carry_xy`, the unturned hand and the held product keep their clearance
+// (the first carry_skip_m of the retract is the executor's ordinary grasp retract and is not checked).
+[[nodiscard]] SpotCheck check_carry(
+  const std::vector<Eigen::Vector2d> & carry_xy, const Eigen::Vector2d & approach_xy,
+  double radius_m, const std::vector<TrayFootprint> & others, const StagingConfig & config);
+
+struct StagingChoice
+{
+  Eigen::Vector2d spot_xy{Eigen::Vector2d::Zero()};
+  double aisle_t{0.0};
+  // Smallest margin over the spot, the turn and the carry.
+  double margin_m{0.0};
+  StagingPoses poses;
+};
+
+struct StagingSearch
+{
+  std::optional<StagingChoice> choice;
+  // Candidates examined, and how many each check refused (for the refusal detail and the gate record).
+  std::size_t examined{0U};
+  std::size_t refused_spot{0U};
+  std::size_t refused_turn{0U};
+  std::size_t refused_carry{0U};
+  std::string refusal_detail;
+};
+
+// The staging spot for a held-to-be-turned product: the candidate on a search_step_m grid over the
+// tray bounds with the largest margin (capped at 0.15 m so that a roomy spot is not preferred
+// to a near one without need) and, among equals, the shortest carry. Pure geometry.
+[[nodiscard]] StagingSearch choose_staging_spot(
+  const Eigen::Isometry3d & world_from_grasp_tool0,
+  const Eigen::Isometry3d & tool0_from_grasp_center, double turn_rad, double radius_m,
+  const std::vector<TrayFootprint> & others, const Eigen::AlignedBox2d & tray_bounds,
+  const StagingConfig & config);
+
 // A tray entry that no look has refreshed for longer than `max_age_s` is not evidence of what is
 // standing there now (a product the campaign already carried away keeps its old tray pose in the
 // world state). It must not block a set-down spot. A non-positive bound keeps every entry.

@@ -264,6 +264,351 @@ SetDownSearch choose_set_down(
   return search;
 }
 
+// ---- CMB-117B staging ---------------------------------------------------------------------------------
+
+namespace
+{
+
+constexpr double kDegToRad = 3.14159265358979323846 / 180.0;
+
+[[nodiscard]] Eigen::Vector2d rotate_planar(const Eigen::Vector2d & v, double angle_rad)
+{
+  const double c = std::cos(angle_rad);
+  const double s = std::sin(angle_rad);
+  return Eigen::Vector2d(c * v.x() - s * v.y(), s * v.x() + c * v.y());
+}
+
+[[nodiscard]] double distance_to_segment(
+  const Eigen::Vector2d & p, const Eigen::Vector2d & a, const Eigen::Vector2d & b)
+{
+  const Eigen::Vector2d ab = b - a;
+  const double length2 = ab.squaredNorm();
+  const double t = length2 < 1e-12 ? 0.0 : std::clamp((p - a).dot(ab) / length2, 0.0, 1.0);
+  return (a + t * ab - p).norm();
+}
+
+}  // namespace
+
+std::optional<std::string> validate_staging_request(double turn_deg, const StagingConfig & config)
+{
+  if (!std::isfinite(turn_deg)) {
+    return "the staging turn must be finite";
+  }
+  if (std::abs(turn_deg) > config.maximum_turn_deg + 1.0e-9) {
+    std::ostringstream out;
+    out << "staging turn of " << turn_deg << " deg exceeds the " << config.maximum_turn_deg
+        << " deg limit of one held cycle";
+    return out.str();
+  }
+  return std::nullopt;
+}
+
+std::optional<StagingPoses> build_staging_poses(
+  const Eigen::Isometry3d & world_from_grasp_tool0,
+  const Eigen::Isometry3d & tool0_from_grasp_center, const Eigen::Vector2d & spot_xy,
+  double aisle_t, double turn_rad, const StagingConfig & config)
+{
+  if (!finite_pose(world_from_grasp_tool0) || !finite_pose(tool0_from_grasp_center) ||
+    !spot_xy.allFinite() || !std::isfinite(aisle_t) || !std::isfinite(turn_rad))
+  {
+    return std::nullopt;
+  }
+  const Eigen::Isometry3d centre0 = world_from_grasp_tool0 * tool0_from_grasp_center;
+  const Eigen::Vector3d approach = centre0.linear().col(2);
+  if (std::abs(approach.z()) > 1.0e-3) {
+    return std::nullopt;
+  }
+  const Eigen::Vector2d approach_xy = Eigen::Vector2d(approach.x(), approach.y()).normalized();
+  const Eigen::Vector2d toward_robot = -approach_xy;
+  const Eigen::Vector2d lateral(-toward_robot.y(), toward_robot.x());
+  const Eigen::Isometry3d center_from_tool0 = tool0_from_grasp_center.inverse();
+  const Eigen::Vector3d up = Eigen::Vector3d::UnitZ();
+
+  const Eigen::Vector2d p0 = centre0.translation().head<2>();
+  const double t0 = p0.dot(toward_robot);
+  const double t1 = std::max(aisle_t, t0 + config.minimum_retract_m);
+  const Eigen::Vector2d p1 = p0 + toward_robot * (t1 - t0);
+  const Eigen::Vector2d p2 = p1 + lateral * (spot_xy.dot(lateral) - p0.dot(lateral));
+  const Eigen::Vector2d p3 = p2 - toward_robot * (t1 - spot_xy.dot(toward_robot));
+
+  const auto at = [&](const Eigen::Vector2d & xy, double z, const Eigen::Matrix3d & linear) {
+      Eigen::Isometry3d centre = Eigen::Isometry3d::Identity();
+      centre.linear() = linear;
+      centre.translation() = Eigen::Vector3d(xy.x(), xy.y(), z);
+      return Eigen::Isometry3d(centre * center_from_tool0);
+    };
+  const double z0 = centre0.translation().z();
+  const double z_up = z0 + config.lift_m;
+  const Eigen::Matrix3d r0 = centre0.linear();
+  const Eigen::Matrix3d r_turned = Eigen::AngleAxisd(turn_rad, up).toRotationMatrix() * r0;
+
+  StagingPoses poses;
+  poses.grasp = world_from_grasp_tool0;
+  poses.lift = at(p0, z_up, r0);
+  poses.retract = at(p1, z_up, r0);
+  poses.slide = at(p2, z_up, r0);
+  poses.advance = at(p3, z_up, r0);
+  poses.turned = at(p3, z_up, r_turned);
+  const double z_down = z0 + config.base.set_down_clearance_m;
+  poses.descended = at(p3, z_down, r_turned);
+  poses.retreat = at(p3, z_down + config.retreat_up_m, r_turned);
+  poses.return_descended = at(p0, z_down, r0);
+  poses.carry_xy = {p0, p1, p2, p3};
+  poses.original_xy = p0;
+  poses.spot_xy = p3;
+  poses.approach_xy = approach_xy;
+  poses.turned_approach_xy = rotate_planar(approach_xy, turn_rad);
+  const bool all_finite = finite_pose(poses.lift) && finite_pose(poses.retract) &&
+    finite_pose(poses.slide) && finite_pose(poses.advance) && finite_pose(poses.turned) &&
+    finite_pose(poses.descended) && finite_pose(poses.retreat) &&
+    finite_pose(poses.return_descended);
+  if (!all_finite) {
+    return std::nullopt;
+  }
+  return poses;
+}
+
+std::optional<Eigen::Isometry3d> staging_turn_pose(
+  const Eigen::Isometry3d & world_from_grasp_tool0,
+  const Eigen::Isometry3d & tool0_from_grasp_center, const StagingPoses & poses, double turn_rad,
+  double fraction)
+{
+  if (!finite_pose(world_from_grasp_tool0) || !finite_pose(tool0_from_grasp_center) ||
+    !std::isfinite(turn_rad) || !std::isfinite(fraction))
+  {
+    return std::nullopt;
+  }
+  const Eigen::Isometry3d centre0 = world_from_grasp_tool0 * tool0_from_grasp_center;
+  const Eigen::Isometry3d advance_centre = poses.advance * tool0_from_grasp_center;
+  Eigen::Isometry3d centre = advance_centre;
+  centre.linear() = Eigen::AngleAxisd(turn_rad * fraction, Eigen::Vector3d::UnitZ())
+    .toRotationMatrix() * centre0.linear();
+  return Eigen::Isometry3d(centre * tool0_from_grasp_center.inverse());
+}
+
+SpotCheck check_hand_clearance(
+  const Eigen::Vector2d & centre, const Eigen::Vector2d & approach_xy,
+  const std::vector<TrayFootprint> & others, const StagingConfig & config)
+{
+  SpotCheck check;
+  if (!centre.allFinite() || !approach_xy.allFinite() || approach_xy.norm() < 1e-9) {
+    check.verdict = SpotVerdict::kInvalid;
+    check.detail = "hand position or approach direction not usable";
+    return check;
+  }
+  const Eigen::Vector2d a = approach_xy.normalized();
+  const Eigen::Vector2d lateral(-a.y(), a.x());
+  const Eigen::Vector2d body_near = centre - config.hand_body_near_m * a;
+  const Eigen::Vector2d body_far = centre - config.hand_body_far_m * a;
+  double worst = std::numeric_limits<double>::infinity();
+  std::string worst_id;
+  bool occupied = false;
+  for (const auto & other : others) {
+    const Eigen::Vector2d d = other.center - centre;
+    const double s = d.dot(a);
+    const double l = std::abs(d.dot(lateral));
+    const double ds = std::max(
+      {-config.base.finger_half_length_m - s, 0.0, s - config.base.finger_half_length_m});
+    const double dl = std::max(
+      {config.base.finger_inner_half_m - l, 0.0, l - config.base.finger_outer_half_m});
+    const double finger_gap = std::hypot(ds, dl) - other.radius_m;
+    const double body_gap =
+      distance_to_segment(other.center, body_far, body_near) - config.hand_body_radius_m -
+      other.radius_m;
+    if (finger_gap < config.base.finger_clearance_m || body_gap < config.hand_clearance_m) {
+      occupied = true;
+    }
+    const double gap = std::min(finger_gap, body_gap);
+    if (gap < worst) {
+      worst = gap;
+      worst_id = other.id;
+    }
+  }
+  check.margin_m = worst;
+  if (occupied) {
+    check.verdict = SpotVerdict::kOccupied;
+    std::ostringstream out;
+    out << "the open hand would be " << worst << " m from tray product " << worst_id;
+    check.detail = out.str();
+    return check;
+  }
+  check.verdict = SpotVerdict::kFree;
+  return check;
+}
+
+SpotCheck check_hand_turn(
+  const Eigen::Vector2d & centre, const Eigen::Vector2d & approach_xy, double turn_rad,
+  const std::vector<TrayFootprint> & others, const StagingConfig & config)
+{
+  const double step = std::max(config.yaw_sample_deg, 0.5) * kDegToRad;
+  const std::size_t count =
+    static_cast<std::size_t>(std::ceil(std::abs(turn_rad) / step - 1.0e-9));
+  SpotCheck worst;
+  worst.verdict = SpotVerdict::kFree;
+  worst.margin_m = std::numeric_limits<double>::infinity();
+  for (std::size_t k = 0U; k <= count; ++k) {
+    const double fraction = count == 0U ? 0.0 : static_cast<double>(k) / static_cast<double>(count);
+    const auto here = check_hand_clearance(
+      centre, rotate_planar(approach_xy, turn_rad * fraction), others, config);
+    if (here.verdict == SpotVerdict::kInvalid) {
+      return here;
+    }
+    if (here.verdict == SpotVerdict::kOccupied && worst.verdict == SpotVerdict::kFree) {
+      worst = here;
+      worst.detail = "turning there: " + here.detail;
+      continue;
+    }
+    if (worst.verdict == SpotVerdict::kFree) {
+      worst.margin_m = std::min(worst.margin_m, here.margin_m);
+    } else if (here.verdict == SpotVerdict::kOccupied) {
+      worst.margin_m = std::min(worst.margin_m, here.margin_m);
+    }
+  }
+  return worst;
+}
+
+SpotCheck check_carry(
+  const std::vector<Eigen::Vector2d> & carry_xy, const Eigen::Vector2d & approach_xy,
+  double radius_m, const std::vector<TrayFootprint> & others, const StagingConfig & config)
+{
+  SpotCheck result;
+  result.verdict = SpotVerdict::kFree;
+  result.margin_m = std::numeric_limits<double>::infinity();
+  if (carry_xy.size() < 2U || !std::isfinite(radius_m)) {
+    result.verdict = SpotVerdict::kInvalid;
+    result.detail = "no carry to check";
+    return result;
+  }
+  double travelled = 0.0;
+  for (std::size_t leg = 0U; leg + 1U < carry_xy.size(); ++leg) {
+    const Eigen::Vector2d from = carry_xy[leg];
+    const Eigen::Vector2d to = carry_xy[leg + 1U];
+    const double length = (to - from).norm();
+    const std::size_t steps =
+      std::max<std::size_t>(1U, static_cast<std::size_t>(std::ceil(length / config.sample_step_m)));
+    for (std::size_t k = 0U; k <= steps; ++k) {
+      const double along = length * static_cast<double>(k) / static_cast<double>(steps);
+      if (travelled + along < config.carry_skip_m) {
+        continue;
+      }
+      const Eigen::Vector2d at = from + (to - from) * (static_cast<double>(k) / steps);
+      const auto hand = check_hand_clearance(at, approach_xy, others, config);
+      double product_gap = std::numeric_limits<double>::infinity();
+      std::string product_id;
+      for (const auto & other : others) {
+        const double gap = (at - other.center).norm() - radius_m - other.radius_m;
+        if (gap < product_gap) {
+          product_gap = gap;
+          product_id = other.id;
+        }
+      }
+      const double margin = std::min(hand.margin_m, product_gap);
+      result.margin_m = std::min(result.margin_m, margin);
+      if (hand.verdict != SpotVerdict::kFree || product_gap < config.carry_gap_m) {
+        result.verdict = SpotVerdict::kOccupied;
+        std::ostringstream out;
+        out << "the carry leg " << leg + 1U << " passes " << margin << " m from a tray product ("
+            << (hand.verdict != SpotVerdict::kFree ? hand.detail : "the held product vs " + product_id)
+            << ")";
+        result.detail = out.str();
+        return result;
+      }
+    }
+    travelled += length;
+  }
+  return result;
+}
+
+StagingSearch choose_staging_spot(
+  const Eigen::Isometry3d & world_from_grasp_tool0,
+  const Eigen::Isometry3d & tool0_from_grasp_center, double turn_rad, double radius_m,
+  const std::vector<TrayFootprint> & others, const Eigen::AlignedBox2d & tray_bounds,
+  const StagingConfig & config)
+{
+  StagingSearch search;
+  if (const auto bad = validate_staging_request(turn_rad / kDegToRad, config)) {
+    search.refusal_detail = *bad;
+    return search;
+  }
+  if (!finite_pose(world_from_grasp_tool0) || !finite_pose(tool0_from_grasp_center) ||
+    tray_bounds.isEmpty())
+  {
+    search.refusal_detail = "grasp or tray bounds not usable";
+    return search;
+  }
+  const Eigen::Isometry3d centre0 = world_from_grasp_tool0 * tool0_from_grasp_center;
+  const Eigen::Vector3d approach = centre0.linear().col(2);
+  if (std::abs(approach.z()) > 1.0e-3) {
+    search.refusal_detail = "the grasp is not a horizontal side grasp";
+    return search;
+  }
+  const Eigen::Vector2d approach_xy = Eigen::Vector2d(approach.x(), approach.y()).normalized();
+  const Eigen::Vector2d toward_robot = -approach_xy;
+  const Eigen::Vector2d original = centre0.translation().head<2>();
+  // The aisle: the slide runs where the fingers' leading tips keep their clearance from the front-most product.
+  double aisle_t = original.dot(toward_robot) + config.minimum_retract_m;
+  for (const auto & other : others) {
+    aisle_t = std::max(
+      aisle_t, other.center.dot(toward_robot) + other.radius_m +
+      std::max(config.base.finger_half_length_m, radius_m + config.carry_gap_m) +
+      config.aisle_clearance_m);
+  }
+  constexpr double kMarginCap = 0.15;
+  double best_margin = -1.0;
+  double best_length = std::numeric_limits<double>::infinity();
+  const double step = std::max(config.search_step_m, 0.005);
+  for (double x = tray_bounds.min().x(); x <= tray_bounds.max().x() + 1e-9; x += step) {
+    for (double y = tray_bounds.min().y(); y <= tray_bounds.max().y() + 1e-9; y += step) {
+      const Eigen::Vector2d spot(x, y);
+      if ((spot - original).norm() < config.minimum_spot_distance_m) {
+        continue;
+      }
+      ++search.examined;
+      const auto footprint = check_target_spot(spot, radius_m, others, tray_bounds, config.base);
+      if (footprint.verdict != SpotVerdict::kFree) {
+        ++search.refused_spot;
+        continue;
+      }
+      const auto turn = check_hand_turn(spot, approach_xy, turn_rad, others, config);
+      if (turn.verdict != SpotVerdict::kFree) {
+        ++search.refused_turn;
+        continue;
+      }
+      const auto poses = build_staging_poses(
+        world_from_grasp_tool0, tool0_from_grasp_center, spot, aisle_t, turn_rad, config);
+      if (!poses) {
+        ++search.refused_carry;
+        continue;
+      }
+      const auto carry = check_carry(poses->carry_xy, approach_xy, radius_m, others, config);
+      if (carry.verdict != SpotVerdict::kFree) {
+        ++search.refused_carry;
+        continue;
+      }
+      const double margin =
+        std::min({footprint.margin_m, turn.margin_m, carry.margin_m, kMarginCap});
+      double length = 0.0;
+      for (std::size_t i = 0U; i + 1U < poses->carry_xy.size(); ++i) {
+        length += (poses->carry_xy[i + 1U] - poses->carry_xy[i]).norm();
+      }
+      if (margin > best_margin + 1e-9 || (std::abs(margin - best_margin) <= 1e-9 && length < best_length)) {
+        best_margin = margin;
+        best_length = length;
+        search.choice = StagingChoice{
+          spot, aisle_t, std::min({footprint.margin_m, turn.margin_m, carry.margin_m}), *poses};
+      }
+    }
+  }
+  if (!search.choice) {
+    std::ostringstream out;
+    out << "no staging spot: " << search.examined << " tray spots examined, " << search.refused_spot
+        << " refused for the product's footprint, " << search.refused_turn
+        << " for the turned hand, " << search.refused_carry << " for the carry";
+    search.refusal_detail = out.str();
+  }
+  return search;
+}
+
 bool neighbour_is_fresh(double observation_age_s, double max_age_s) noexcept
 {
   if (!(max_age_s > 0.0)) {

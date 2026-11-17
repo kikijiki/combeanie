@@ -180,6 +180,10 @@ struct MotionGoal
   std::optional<Eigen::Isometry3d> required_postcontinuation_linear_retract_pose;
   std::optional<Eigen::Isometry3d> required_postcontinuation_linear_egress_pose;
   std::optional<double> required_postcontinuation_gripper_joint_position_m;
+  // Further held lines proved after the retract/egress pair above, in order, from the endpoint the
+  // previous line reached with the same IK branch (CMB-117B: the staged turn's slide, advance, turn
+  // legs and set-down, so the planner keeps only a branch that can turn). Only valid with the pair.
+  std::vector<Eigen::Isometry3d> required_postcontinuation_extra_poses;
   // Optional line that the endpoint of this linear motion must support at a specified later jaw
   // aperture. Insert uses it to prove the post-release lane egress before any insertion executes.
   std::optional<Eigen::Isometry3d> required_postmotion_linear_egress_pose;

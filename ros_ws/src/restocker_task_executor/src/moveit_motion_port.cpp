@@ -380,10 +380,13 @@ struct ContinuationEndpointSelection
         return selection;
       }
       bool chain_supported = true;
-      for (const auto * continuation_pose : {
-            &*goal.required_postcontinuation_linear_retract_pose,
-            &*goal.required_postcontinuation_linear_egress_pose})
-      {
+      std::vector<const Eigen::Isometry3d *> chain{
+        &*goal.required_postcontinuation_linear_retract_pose,
+        &*goal.required_postcontinuation_linear_egress_pose};
+      for (const auto & extra : goal.required_postcontinuation_extra_poses) {
+        chain.push_back(&extra);
+      }
+      for (const auto * continuation_pose : chain) {
         for (const auto & joint : config.gripper_joint_names) {
           endpoint.setVariablePosition(
             joint, *goal.required_postcontinuation_gripper_joint_position_m);

@@ -208,6 +208,8 @@ public:
     products_per_scene_ = static_cast<int>(declare<int64_t>("products_per_scene", 3));
     pad_ = declare<bool>("pad", false);
     only_product_ = declare<std::string>("only_product", "");
+    turn_bound_deg_ = declare<double>("turn_bound_deg", 90.0);
+    chain_turn_ = declare<bool>("chain_turn", true);
     workcell_description_ = declare<std::string>("workcell_description", "");
     const auto catalog_path = declare<std::string>("product_catalog_path", "");
     const auto geometry_path = declare<std::string>("workcell_geometry_path", "");
@@ -264,7 +266,7 @@ public:
           for (const double sign : {1.0, -1.0}) {
             // Ladder runs: one sign per product, alternating.
             if (mode == "ladder" && ((index % 2U == 0U) != (sign > 0.0))) {continue;}
-            RunRecord record = run_cycle(static_cast<int>(seed), picks[index], mode, sign * 90.0);
+            RunRecord record = run_cycle(static_cast<int>(seed), picks[index], mode, sign * turn_bound_deg_);
             out << to_json(record) << std::endl;
             RCLCPP_INFO(
               node_->get_logger(), "RESULT seed %d %s %s turn %+.0f: %s%s", record.seed,
@@ -809,6 +811,19 @@ private:
     pre.required_postcontinuation_linear_retract_pose = poses->lift;
     pre.required_postcontinuation_linear_egress_pose = poses->retract;
     pre.required_postcontinuation_gripper_joint_position_m = rig.hold_joint;
+    if (chain_turn_) {
+      // CMB-117B repeat: the same IK branch must also carry the slide, advance, every turn leg and
+      // the set-down (the legs the first gate showed failing on the forearm x gripper pair).
+      pre.required_postcontinuation_extra_poses = {poses->slide, poses->advance};
+      const std::size_t chain_legs = static_cast<std::size_t>(std::ceil(std::abs(turn_deg) / kTurnLegDeg - 1e-9));
+      for (std::size_t k = 0; k < chain_legs; ++k) {
+        const auto turn_pose = staging_turn_pose(
+          grasp, tool0_from_center, *poses, turn_rad, static_cast<double>(k + 1U) / static_cast<double>(chain_legs));
+        if (!turn_pose) {record.failed_leg = "chain: turn pose not buildable"; return finish(rig);}
+        pre.required_postcontinuation_extra_poses.push_back(*turn_pose);
+      }
+      pre.required_postcontinuation_extra_poses.push_back(poses->descended);
+    }
     pre.free_space_plan_candidates = 4U;
     if (!leg(rig, "pre_grasp", pregrasp, MotionPathKind::kFreeSpace, false, false, pre)) {return finish(rig);}
     fake_->set_fingers(rig.open_joint);
@@ -887,6 +902,8 @@ private:
   std::vector<std::string> modes_;
   int products_per_scene_{3};
   bool pad_{false};
+  double turn_bound_deg_{90.0};
+  bool chain_turn_{true};
   std::string only_product_;
   std::string workcell_description_;
   std::chrono::milliseconds planning_time_{20000};

@@ -208,6 +208,11 @@ bool valid_motion_goal(const MotionGoal & goal) noexcept
     goal.required_postcontinuation_gripper_joint_position_m.has_value() ||
     (goal.required_postcontinuation_linear_retract_pose &&
     !goal.required_linear_continuation_pose) ||
+    (!goal.required_postcontinuation_extra_poses.empty() &&
+    (!goal.required_postcontinuation_linear_retract_pose ||
+    !std::all_of(
+      goal.required_postcontinuation_extra_poses.cbegin(),
+      goal.required_postcontinuation_extra_poses.cend(), valid_pose))) ||
     (goal.required_postcontinuation_gripper_joint_position_m &&
     (!std::isfinite(*goal.required_postcontinuation_gripper_joint_position_m) ||
     *goal.required_postcontinuation_gripper_joint_position_m < 0.0)) ||

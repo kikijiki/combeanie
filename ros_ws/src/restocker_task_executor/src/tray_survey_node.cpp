@@ -943,9 +943,12 @@ void TraySurveyNode::execute(
     if (good) {
       ++result.turn_cycles;
     } else if (declined) {
-      // A staged cycle whose pre-grasp found no branch: a declined cycle, not a failure. Nothing moved.
+      // A staged cycle whose pre-grasp found no branch: a declined cycle, not a failure. Nothing moved, so
+      // the turn stays enabled: the ledger counts the decline as one of the product's two staged cycles
+      // and the next look (ordinary viewpoint) may try again (the branch search is randomised).
       ++result.turns_declined;
-      turns_enabled = false;
+      ++allowed_looks;
+      looked_after_turn = true;
     } else {
       ++result.turn_cycles_unchanged;
       turns_enabled = false;

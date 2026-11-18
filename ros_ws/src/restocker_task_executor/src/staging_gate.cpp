@@ -210,6 +210,8 @@ public:
     only_product_ = declare<std::string>("only_product", "");
     turn_bound_deg_ = declare<double>("turn_bound_deg", 90.0);
     chain_turn_ = declare<bool>("chain_turn", true);
+    retreat_in_chain_ = declare<bool>("retreat_in_chain", true);
+    chain_upto_ = declare<int>("chain_upto", -1);
     workcell_description_ = declare<std::string>("workcell_description", "");
     const auto catalog_path = declare<std::string>("product_catalog_path", "");
     const auto geometry_path = declare<std::string>("workcell_geometry_path", "");
@@ -824,6 +826,9 @@ private:
       }
       pre.required_postcontinuation_extra_poses.push_back(poses->descended);
       if (retreat_in_chain_) {pre.required_postcontinuation_extra_poses.push_back(poses->retreat);}
+      if (chain_upto_ >= 0 && static_cast<std::size_t>(chain_upto_) < pre.required_postcontinuation_extra_poses.size()) {
+        pre.required_postcontinuation_extra_poses.resize(static_cast<std::size_t>(chain_upto_));
+      }
     }
     pre.free_space_plan_candidates = 4U;
     if (!leg(rig, "pre_grasp", pregrasp, MotionPathKind::kFreeSpace, false, false, pre)) {return finish(rig);}
@@ -906,6 +911,7 @@ private:
   double turn_bound_deg_{90.0};
   bool chain_turn_{true};
   bool retreat_in_chain_{true};
+  int chain_upto_{-1};
   std::string only_product_;
   std::string workcell_description_;
   std::chrono::milliseconds planning_time_{20000};

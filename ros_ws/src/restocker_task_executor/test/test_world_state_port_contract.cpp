@@ -753,6 +753,22 @@ TEST(WorldStatePortReleaseRequest, EncodesEveryLegalTerminalDisposition)
       safely_detached, "goal/release/put-back-canceled", ReservationOutcome::Canceled,
       TaskPhase::Idle, FaultState::None));
 
+  // CMB-117B: a returned cycle (the product is back at its place, nothing held) releases as Succeeded in Idle with no
+  // fault; a Succeeded release that keeps a fault, or a failure that claims Idle, is not a valid terminal state, and
+  // Canceled stays refused after the attach.
+  EXPECT_FALSE(
+    make_release_task_reservation_request(
+      safely_detached, "goal/release/returned-fault", ReservationOutcome::Succeeded,
+      TaskPhase::Fault, FaultState::Recoverable));
+  EXPECT_FALSE(
+    make_release_task_reservation_request(
+      safely_detached, "goal/release/failed-idle", ReservationOutcome::FailedSafe,
+      TaskPhase::Idle, FaultState::None));
+  EXPECT_TRUE(
+    make_release_task_reservation_request(
+      safely_detached, "goal/release/failed-fault", ReservationOutcome::FailedSafe,
+      TaskPhase::Fault, FaultState::Recoverable));
+
   auto placed = safely_detached;
   placed.reservation.placed_in_destination = true;
   const auto succeeded = make_release_task_reservation_request(

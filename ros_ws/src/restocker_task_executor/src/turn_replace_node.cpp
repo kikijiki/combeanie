@@ -412,6 +412,8 @@ private:
     std::thread watcher;
     std::atomic<bool> stop_watch{false};
     std::atomic<double> first_seen_s{-1.0};
+    // Where the re-track watch looks for the product: the spot after a set-down, the original place after a return.
+    Eigen::Vector2d watch_xy{Eigen::Vector2d::Zero()};
     std::mutex watch_mutex;
     std::optional<geometry_msgs::msg::Pose> watched_pose;
     // The turn is carried out leg by leg; a retried turn resumes where it stopped.
@@ -568,7 +570,9 @@ private:
         return gripper_step(
           t.state == TurnReplaceState::kRelease ? grasp_.maximum_open_joint_position_m :
           cycle.grasp->open_joint_position_m, 0.0);
-      case TurnReplaceState::kDetach: return do_detach(cycle);
+      case TurnReplaceState::kDetach:
+        cycle.watch_xy = t.returning ? cycle.poses->original_xy : cycle.poses->target_xy;
+        return do_detach(cycle);
       case TurnReplaceState::kRetreat:
         return motion_step(
           cycle, t.returning ? cycle.poses->return_retreat : cycle.poses->retreat, "retreat",
@@ -1219,9 +1223,16 @@ private:
     restocker_world_state::ReservationOutcome outcome;
     restocker_world_state::TaskPhase phase = restocker_world_state::TaskPhase::Idle;
     restocker_world_state::FaultState fault = restocker_world_state::FaultState::None;
-    if (!cycle.attach_applied) {
+    // CMB-117B: a failure whose ladder brought the product fully back (nothing held, not displaced) is a free release
+    // that may end Succeeded, so one returned cycle no longer leaves the robot in a fault that blocks the campaign
+    // (pilot 3); a displaced or held product keeps the fault, and Canceled stays for a cycle that never attached.
+    const ReleaseKind kind = release_kind_for(
+      t.pending_result, cycle.attach_applied, t.product_displaced, t.object_held);
+    const bool returned_clean = kind == ReleaseKind::kSucceeded &&
+      t.pending_result == TurnReplaceResult::kReturnedToOriginal;
+    if (kind == ReleaseKind::kCanceled) {
       outcome = restocker_world_state::ReservationOutcome::Canceled;
-    } else if (t.pending_result == TurnReplaceResult::kTurnedAndReplaced) {
+    } else if (kind == ReleaseKind::kSucceeded) {
       outcome = restocker_world_state::ReservationOutcome::Succeeded;
     } else {
       outcome = restocker_world_state::ReservationOutcome::FailedSafe;
@@ -1272,6 +1283,20 @@ private:
       return fail("release refused by the world state: " + ack.error().detail);
     }
     cycle.reservation.reset();
+    if (returned_clean) {
+      // The product is back at its place and the reservation no longer holds its pose: give the world state the
+      // window of a re-track to see it there again, and say so. The outcome does not depend on it.
+      const auto until = std::chrono::steady_clock::now() + retrack_timeout_;
+      while (cycle.first_seen_s.load() < 0.0 && std::chrono::steady_clock::now() < until) {
+        std::this_thread::sleep_for(50ms);
+      }
+      if (cycle.first_seen_s.load() >= 0.0) {
+        cycle.retrack_latency_s = cycle.first_seen_s.load();
+        return ok("reservation released as a fully returned cycle; the product was re-tracked at its place " +
+               std::to_string(cycle.retrack_latency_s) + " s after the detach");
+      }
+      return ok("reservation released as a fully returned cycle; the product was not re-observed at its place yet");
+    }
     return ok("reservation released");
   }
 
@@ -1295,7 +1320,7 @@ private:
           if (found != snapshot->objects.end()) {
             const auto & object = found->second;
             const double error =
-            (object.pose_in_world.translation().head<2>() - cycle.poses->target_xy).norm();
+            (object.pose_in_world.translation().head<2>() - cycle.watch_xy).norm();
             if (object.grasp_state == GraspState::Free &&
             object.tracking_state == restocker_world_state::TrackingState::Tracked &&
             object.observation_time >= detached_at && error <= retrack_tolerance_m_)

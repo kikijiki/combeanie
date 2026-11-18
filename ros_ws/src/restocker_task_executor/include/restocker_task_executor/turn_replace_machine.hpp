@@ -147,6 +147,20 @@ struct TurnReplaceTransition
   std::string detail;
 };
 
+// How a cycle's world-state reservation is released once the arm is clear (CMB-117B, pilot 3). A cycle that never grasped
+// cancels it. A clean end, or a failure whose ladder brought the product fully back (nothing held, not displaced), is a
+// free release that may end Succeeded (the CMB-124 release contract), leaving the robot Idle; a product left displaced
+// or held, or any other end, is FailedSafe in a recoverable fault for an operator.
+enum class ReleaseKind : std::uint8_t
+{
+  kCanceled,
+  kSucceeded,
+  kFailedSafe,
+};
+
+[[nodiscard]] ReleaseKind release_kind_for(
+  TurnReplaceResult result, bool attach_applied, bool product_displaced, bool object_held) noexcept;
+
 class TurnReplaceMachine
 {
 public:

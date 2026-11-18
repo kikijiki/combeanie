@@ -453,5 +453,85 @@ TEST(StagedTurnReplaceMachine, TheUnstagedMachineIsUnchanged)
   EXPECT_EQ(t.leg_count, 0U);
 }
 
+// ---- CMB-117B: how a cycle's reservation is released (pilot 3: a returned cycle left the campaign blocked) ------------
+
+// Drives to the reservation release and returns what the machine says about the product there.
+TurnReplaceTransition run_to_release(
+  TurnReplaceMachine & machine, const std::function<Event(State, std::size_t)> & verdict)
+{
+  auto t = machine.begin();
+  for (std::size_t guard = 0U; guard < 400U && !machine.terminal(); ++guard) {
+    if (t.state == State::kReleaseReservation) {return t;}
+    t = machine.dispatch(verdict(t.state, t.attempt), "test");
+  }
+  return t;
+}
+
+TEST(TurnReplaceRelease, AFullyReturnedCycleEntersTheReleaseWithNothingHeldAndNothingDisplaced)
+{
+  for (const bool staged : {false, true}) {
+    TurnReplaceConfig config;
+    config.staged = staged;
+    TurnReplaceMachine machine(config);
+    // The turn fails (twice: retried once), the way back succeeds.
+    const auto t = run_to_release(
+      machine, [](State s, std::size_t) {
+        return s == State::kTurn ? Event::kFailed : Event::kSucceeded;
+      });
+    ASSERT_EQ(t.state, State::kReleaseReservation) << staged;
+    EXPECT_EQ(t.pending_result, Result::kReturnedToOriginal) << staged;
+    EXPECT_FALSE(t.object_held) << staged;
+    EXPECT_FALSE(t.product_displaced) << staged;
+    EXPECT_TRUE(t.reservation_active) << staged;
+  }
+}
+
+TEST(TurnReplaceRelease, ACycleThatCouldNotGoBackEntersTheReleaseDisplaced)
+{
+  TurnReplaceMachine machine;
+  const auto t = run_to_release(
+    machine, [](State s, std::size_t) {
+      return (s == State::kTurn || s == State::kReturnOver || s == State::kReturnDescend) ?
+             Event::kFailed : Event::kSucceeded;
+    });
+  ASSERT_EQ(t.state, State::kReleaseReservation);
+  EXPECT_EQ(t.pending_result, Result::kDisplacedReleased);
+  EXPECT_TRUE(t.product_displaced);
+  EXPECT_FALSE(t.object_held);
+}
+
+TEST(TurnReplaceRelease, OnlyACleanEndOrAFullyReturnedProductReleasesAsSucceeded)
+{
+  // Never grasped: the reservation is canceled, whatever the result.
+  EXPECT_EQ(
+    release_kind_for(Result::kFailedUnchanged, false, false, false), ReleaseKind::kCanceled);
+  EXPECT_EQ(
+    release_kind_for(Result::kRefusedUnchanged, false, false, false), ReleaseKind::kCanceled);
+  // Grasped and set down at the target: the clean end.
+  EXPECT_EQ(
+    release_kind_for(Result::kTurnedAndReplaced, true, false, false), ReleaseKind::kSucceeded);
+  // Grasped, failed, and the way back succeeded with nothing held and the product back: a free release may succeed.
+  EXPECT_EQ(
+    release_kind_for(Result::kReturnedToOriginal, true, false, false), ReleaseKind::kSucceeded);
+  // ... but not when the product is displaced or held, or the return was not complete.
+  EXPECT_EQ(
+    release_kind_for(Result::kReturnedToOriginal, true, true, false), ReleaseKind::kFailedSafe);
+  EXPECT_EQ(
+    release_kind_for(Result::kReturnedToOriginal, true, false, true), ReleaseKind::kFailedSafe);
+  EXPECT_EQ(
+    release_kind_for(Result::kDisplacedReleased, true, true, false), ReleaseKind::kFailedSafe);
+  EXPECT_EQ(
+    release_kind_for(Result::kDisplacedReleased, true, false, false), ReleaseKind::kFailedSafe);
+  EXPECT_EQ(
+    release_kind_for(Result::kHeldOperatorRequired, true, false, true), ReleaseKind::kFailedSafe);
+  EXPECT_EQ(
+    release_kind_for(Result::kReplacedNotRetracked, true, false, false), ReleaseKind::kFailedSafe);
+  EXPECT_EQ(
+    release_kind_for(Result::kCanceled, true, true, false), ReleaseKind::kFailedSafe);
+  // A cancel that returned the product cleanly is a returned product too.
+  EXPECT_EQ(
+    release_kind_for(Result::kReturnedToOriginal, true, false, false), ReleaseKind::kSucceeded);
+}
+
 }  // namespace
 }  // namespace restocker_task_executor

@@ -120,6 +120,22 @@ const char * to_string(TurnReplaceResult result) noexcept
   return "unknown";
 }
 
+ReleaseKind release_kind_for(
+  const TurnReplaceResult result, const bool attach_applied, const bool product_displaced,
+  const bool object_held) noexcept
+{
+  if (!attach_applied) {
+    return ReleaseKind::kCanceled;
+  }
+  if (result == TurnReplaceResult::kTurnedAndReplaced) {
+    return ReleaseKind::kSucceeded;
+  }
+  if (result == TurnReplaceResult::kReturnedToOriginal && !product_displaced && !object_held) {
+    return ReleaseKind::kSucceeded;
+  }
+  return ReleaseKind::kFailedSafe;
+}
+
 TurnReplaceMachine::TurnReplaceMachine(TurnReplaceConfig config)
 : config_(config) {}
 

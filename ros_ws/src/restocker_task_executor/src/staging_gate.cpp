@@ -219,6 +219,11 @@ public:
     rail_offset_m_ = declare<double>("rail_offset_m", 0.0);
     rail_mode_ = static_cast<int>(declare<int64_t>("rail_mode", 0));
     spot_ignores_others_ = declare<bool>("spot_ignores_others", false);
+    inflate_m_ = declare<double>("inflate_m", 0.0);
+    inflate_only_ = declare<std::vector<std::string>>("inflate_only", std::vector<std::string>{});
+    inflate_only_.erase(
+      std::remove_if(inflate_only_.begin(), inflate_only_.end(), [](const std::string & c) {return c.empty();}),
+      inflate_only_.end());
     spot_candidates_ = static_cast<std::size_t>(declare<int64_t>("spot_candidates", 1));
     replay_cases_ = declare<std::vector<std::string>>("replay_cases", std::vector<std::string>{});
     repeats_ = static_cast<int>(declare<int64_t>("repeats", 1));
@@ -541,6 +546,12 @@ private:
       if (geometry == catalog_->entries().end()) {return false;}
       auto object = make_declared_product_collision_object(p.source, "world", p.pose, geometry->second);
       if (!object) {return false;}
+      if (inflate_m_ > 0.0 && p.source != moved_source_ && !object.value().primitives.empty() &&
+        (inflate_only_.empty() || std::find(inflate_only_.begin(), inflate_only_.end(), p.source) != inflate_only_.end()) &&
+        object.value().primitives.front().type == shape_msgs::msg::SolidPrimitive::CYLINDER)
+      {
+        object.value().primitives.front().dimensions[shape_msgs::msg::SolidPrimitive::CYLINDER_RADIUS] += inflate_m_;
+      }
       object.value().operation = moveit_msgs::msg::CollisionObject::ADD;
       add.world.collision_objects.push_back(object.value());
       tracked_ids_.insert(object.value().id);
@@ -892,6 +903,7 @@ private:
     rig.product_geometry = product.geometry_key;
 
     fake_->reset();
+    moved_source_ = product.source;
     if (!reset_scene()) {
       record.failed_leg = "scene reset failed";
       return record;
@@ -1040,6 +1052,9 @@ private:
   double rail_limit_m_{0.0};
   double rail_offset_m_{0.0};
   std::size_t spot_candidates_{1U};
+  double inflate_m_{0.0};  // clearance probe: every other product's cylinder radius grows by this much in the planning scene
+  std::string moved_source_;
+  std::vector<std::string> inflate_only_;  // empty: every other product
   bool spot_ignores_others_{false};  // the spot search sees no neighbours (what the node saw when nothing was fresh)
   int rail_mode_{0};  // 0 seed at the grasp x, 1 at the spot x, 2 midway
   std::vector<std::string> replay_cases_;

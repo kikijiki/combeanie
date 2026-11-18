@@ -436,6 +436,59 @@ SpotCheck check_hand_clearance(
   return check;
 }
 
+std::vector<TrayFootprint> staging_obstacles(const std::vector<StagingNeighbour> & entries)
+{
+  std::vector<TrayFootprint> kept;
+  for (const auto & entry : entries) {
+    if (entry.removed || entry.carried_away || entry.reserved_by_other_task ||
+      entry.outside_stock_region)
+    {
+      continue;
+    }
+    kept.push_back(TrayFootprint{entry.id, entry.center, entry.radius_m});
+  }
+  return kept;
+}
+
+SpotCheck check_closed_hand(
+  const Eigen::Vector2d & centre, const Eigen::Vector2d & approach_xy,
+  const std::vector<TrayFootprint> & others, const ClosedHandConfig & config)
+{
+  SpotCheck check;
+  if (!centre.allFinite() || !approach_xy.allFinite() || approach_xy.norm() < 1e-9) {
+    check.verdict = SpotVerdict::kInvalid;
+    check.detail = "grasp centre or approach direction not usable";
+    return check;
+  }
+  const Eigen::Vector2d a = approach_xy.normalized();
+  const Eigen::Vector2d lateral(-a.y(), a.x());
+  double worst = std::numeric_limits<double>::infinity();
+  std::string worst_id;
+  for (const auto & other : others) {
+    const Eigen::Vector2d d = other.center - centre;
+    const double s = d.dot(a);
+    const double l = std::abs(d.dot(lateral));
+    const double ds = std::max({-config.half_length_m - s, 0.0, s - config.half_length_m});
+    const double dl = std::max({config.inner_half_m - l, 0.0, l - (config.inner_half_m + config.thickness_m)});
+    const double gap = std::hypot(ds, dl) - other.radius_m;
+    if (gap < worst) {
+      worst = gap;
+      worst_id = other.id;
+    }
+  }
+  check.margin_m = worst;
+  if (worst < config.margin_m) {
+    check.verdict = SpotVerdict::kOccupied;
+    std::ostringstream out;
+    out << "the closed hand would be " << worst << " m from tray product " << worst_id
+        << " (needs " << config.margin_m << " m)";
+    check.detail = out.str();
+    return check;
+  }
+  check.verdict = SpotVerdict::kFree;
+  return check;
+}
+
 SpotCheck check_hand_turn(
   const Eigen::Vector2d & centre, const Eigen::Vector2d & approach_xy, double turn_rad,
   const std::vector<TrayFootprint> & others, const StagingConfig & config)

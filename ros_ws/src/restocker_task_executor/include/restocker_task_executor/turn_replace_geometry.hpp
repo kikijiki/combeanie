@@ -290,6 +290,42 @@ struct StagingSearch
   const std::vector<TrayFootprint> & others, const Eigen::AlignedBox2d & tray_bounds,
   const StagingConfig & config);
 
+// ---- CMB-117B: the neighbours of a staged cycle, and the closed hand at the grasp ------------------------------------
+//
+// The in-place cycle ignores a tray entry no look has refreshed for 90 s (the ghost of a product the campaign carried
+// away). A staged cycle carries the product across the tray and sweeps the hand around it, so an unobserved product is
+// an OBSTACLE for the staging search unless the world state positively says it left the tray: removed, carried away
+// (attached), reserved by another task, or standing outside the stock region. Age alone never drops one.
+struct StagingNeighbour
+{
+  std::string id;
+  Eigen::Vector2d center{Eigen::Vector2d::Zero()};
+  double radius_m{0.0};
+  // Seconds since the last observation: reported, never a reason to drop the entry.
+  double observation_age_s{0.0};
+  bool removed{false};
+  bool carried_away{false};
+  bool reserved_by_other_task{false};
+  bool outside_stock_region{false};
+};
+
+[[nodiscard]] std::vector<TrayFootprint> staging_obstacles(const std::vector<StagingNeighbour> & entries);
+
+// The closed hand at the grasp: two fingers whose inner faces stand inner_half_m either side of the product's axis,
+// thickness_m thick, half_length_m either side of the grasp centre along the approach. A tray product nearer than
+// margin_m to a finger refuses the cycle before anything moves (the closed finger touches it at the first held leg).
+struct ClosedHandConfig
+{
+  double inner_half_m{0.0365};
+  double thickness_m{0.018};
+  double half_length_m{0.07};
+  double margin_m{0.003};
+};
+
+[[nodiscard]] SpotCheck check_closed_hand(
+  const Eigen::Vector2d & centre, const Eigen::Vector2d & approach_xy,
+  const std::vector<TrayFootprint> & others, const ClosedHandConfig & config);
+
 // A tray entry that no look has refreshed for longer than `max_age_s` is not evidence of what is
 // standing there now (a product the campaign already carried away keeps its old tray pose in the
 // world state). It must not block a set-down spot. A non-positive bound keeps every entry.

@@ -359,5 +359,125 @@ TEST(StagingGeometry, ACandidateCountOfOneKeepsTheSingleChoice)
   if (search.choice) {EXPECT_EQ(search.ranked.size(), 1U);}
 }
 
+// CMB-117B (supervisor decision): an unobserved tray product is an obstacle for the staging search unless the world
+// state positively says it left the tray. Age alone never drops one.
+TEST(StagingNeighbours, AStaleProductStaysAnObstacleAndOnlyAPositiveDepartureDropsOne)
+{
+  const auto entry = [](const char * id, double x) {
+      StagingNeighbour n;
+      n.id = id;
+      n.center = Eigen::Vector2d(x, -0.7);
+      n.radius_m = 0.033;
+      return n;
+    };
+  std::vector<StagingNeighbour> entries;
+  entries.push_back(entry("fresh", 0.0));
+  auto stale = entry("stale", 0.1);
+  stale.observation_age_s = 1.0e6;
+  entries.push_back(stale);
+  auto removed = entry("removed", 0.2);
+  removed.removed = true;
+  entries.push_back(removed);
+  auto carried = entry("carried", 0.3);
+  carried.carried_away = true;
+  entries.push_back(carried);
+  auto elsewhere = entry("elsewhere", 0.4);
+  elsewhere.outside_stock_region = true;
+  entries.push_back(elsewhere);
+  auto reserved = entry("reserved", 0.5);
+  reserved.reserved_by_other_task = true;
+  entries.push_back(reserved);
+  auto stale_and_lost = entry("stale_lost_but_present", 0.6);
+  stale_and_lost.observation_age_s = 5.0e3;
+  entries.push_back(stale_and_lost);
+  const auto kept = staging_obstacles(entries);
+  std::vector<std::string> ids;
+  for (const auto & k : kept) {ids.push_back(k.id);}
+  EXPECT_EQ(ids, (std::vector<std::string>{"fresh", "stale", "stale_lost_but_present"}));
+  EXPECT_DOUBLE_EQ(kept[1].center.x(), 0.1);
+  EXPECT_DOUBLE_EQ(kept[1].radius_m, 0.033);
+}
+
+// The closed hand holds the product between two fingers whose inner faces stand a little wider than it; a row mate
+// behind a front product (small bottle, scene 948 006_01/006_02) that lies within 3 mm of a finger collides with it
+// at the first held leg. Numbers: inner half 0.0365 m (hold joint 0.0155 on a 0.042 m gap), finger 0.018 m thick,
+// 0.07 m either side of the grasp centre along the approach.
+ClosedHandConfig closed_hand()
+{
+  ClosedHandConfig c;
+  c.inner_half_m = 0.0365;
+  c.thickness_m = 0.018;
+  c.half_length_m = 0.07;
+  c.margin_m = 0.003;
+  return c;
+}
+
+TEST(ClosedHand, ARowMateWithinThreeMillimetresOfAFingerRefusesAndOneFurtherDoesNot)
+{
+  const Eigen::Vector2d centre(-0.076, -0.68);
+  const Eigen::Vector2d approach(0.0, -1.0);
+  // A small bottle (radius 0.034 m) in the column behind.
+  const auto mate = [&](double dx, double dy) {
+      return std::vector<TrayFootprint>{TrayFootprint{"mate", centre + Eigen::Vector2d(dx, dy), 0.034}};
+    };
+  // Scene-file pose: dead behind at the packed spacing, just past the finger end: 3.8 mm from each finger.
+  const auto clear = check_closed_hand(centre, approach, mate(0.0, -0.08), closed_hand());
+  EXPECT_EQ(clear.verdict, SpotVerdict::kFree);
+  EXPECT_NEAR(clear.margin_m, std::hypot(0.01, 0.0365) - 0.034, 1e-9);
+  // Pose measured in the simulator run: 3.6 mm to the side and 0.0735 behind: the finger end is inside its edge.
+  const auto simulator = check_closed_hand(centre, approach, mate(-0.0036, -0.0735), closed_hand());
+  EXPECT_EQ(simulator.verdict, SpotVerdict::kOccupied);
+  EXPECT_NEAR(simulator.margin_m, std::hypot(0.0035, 0.0365 - 0.0036) - 0.034, 1e-9);
+  EXPECT_LT(simulator.margin_m, 0.0);
+  EXPECT_NE(simulator.detail.find("mate"), std::string::npos);
+  // Inside the finger length and 1 mm sideways: refused as well.
+  EXPECT_EQ(
+    check_closed_hand(centre, approach, mate(-0.001, -0.06), closed_hand()).verdict, SpotVerdict::kOccupied);
+  // A looser margin accepts the 3.8 mm case, a stricter one refuses it.
+  auto strict = closed_hand();
+  strict.margin_m = 0.0045;
+  EXPECT_EQ(check_closed_hand(centre, approach, mate(0.0, -0.08), strict).verdict, SpotVerdict::kOccupied);
+  // Beyond the finger length: the hand does not reach it.
+  EXPECT_EQ(check_closed_hand(centre, approach, mate(-0.0036, -0.2), closed_hand()).verdict, SpotVerdict::kFree);
+  // A neighbour in the row, 0.13 m to the side, is far from both fingers.
+  EXPECT_EQ(check_closed_hand(centre, approach, mate(0.13, 0.0), closed_hand()).verdict, SpotVerdict::kFree);
+  // Nothing around: free.
+  EXPECT_EQ(check_closed_hand(centre, approach, {}, closed_hand()).verdict, SpotVerdict::kFree);
+}
+
+// The packed columns of the eight dev scenes (cans at 0.078 m spacing, bottles at 0.08) must not all be refused: the
+// check is for the millimetre cases, not for a normal queue.
+TEST(ClosedHand, ThePackedColumnsOfTheDevLayoutsAreNotRefusedAsAWhole)
+{
+  std::size_t fronts = 0U;
+  std::size_t refused = 0U;
+  for (const auto & layout : staging_test::kDevLayouts) {
+    for (int i = 0; i < layout.count; ++i) {
+      const auto & product = layout.products[i];
+      if (is_box(product) || !is_front(layout, i)) {continue;}
+      ++fronts;
+      // The jaws hold the product with 2.5 mm per side (gripper_geometry.yaml hold_clearance_per_side_m).
+      auto config = closed_hand();
+      config.inner_half_m = product.radius + 0.0025;
+      const auto check = check_closed_hand(
+        Eigen::Vector2d(product.x, product.y), Eigen::Vector2d(0.0, -1.0), others_of(layout, i), config);
+      if (check.verdict != SpotVerdict::kFree) {
+        ++refused;
+        std::printf("  refused: seed %d %s: %s\n", layout.seed, product.id, check.detail.c_str());
+      }
+    }
+  }
+  std::printf("closed hand: %zu of %zu front products refused on the dev layouts\n", refused, fronts);
+  EXPECT_GT(fronts, 0U);
+  EXPECT_LE(static_cast<double>(refused), 0.1 * static_cast<double>(fronts));
+}
+
+TEST(ClosedHand, AnUnusableApproachIsInvalidNotFree)
+{
+  EXPECT_EQ(
+    check_closed_hand(Eigen::Vector2d::Zero(), Eigen::Vector2d::Zero(), {}, closed_hand()).verdict,
+    SpotVerdict::kInvalid);
+}
+
 }  // namespace
 }  // namespace restocker_task_executor

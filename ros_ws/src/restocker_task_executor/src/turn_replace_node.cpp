@@ -249,6 +249,7 @@ private:
     geometry_.product_gap_m = declare("turn.product_gap_m", geometry_.product_gap_m);
     staging_.base = geometry_;
     staging_.maximum_turn_deg = declare("staging.maximum_turn_deg", 60.0);
+    closed_hand_margin_m_ = declare("closed_hand_margin_m", 0.003);
     grasp_escape_links_ = declare(
       "grasp_escape_finger_links", std::vector<std::string>{"left_finger", "right_finger"});
   }
@@ -677,6 +678,33 @@ private:
       cycle.staging->spot_xy.x(), cycle.staging->spot_xy.y(), cycle.spot.margin_m);
   }
 
+  // The tray products a STAGED cycle must keep clear of: every product the world state knows in the stock region,
+  // observed or not. Only a positive departure drops one (removed, attached/carried away, reserved by another task,
+  // standing outside the stock region); a stale observation never does (supervisor decision, CMB-117B).
+  [[nodiscard]] std::vector<TrayFootprint> staging_neighbours(
+    const WorldStateSnapshot & snapshot, ObjectId self, const Eigen::Isometry3d & world_from_shelf) const
+  {
+    const rclcpp::Time now = node_->now();
+    const Eigen::Isometry3d shelf_from_world = world_from_shelf.inverse();
+    std::vector<StagingNeighbour> entries;
+    for (const auto & [id, object] : snapshot.objects) {
+      if (id.value == self.value) {continue;}
+      StagingNeighbour entry;
+      entry.id = object.source_object_id;
+      entry.center = object.pose_in_world.translation().head<2>();
+      entry.radius_m = footprint_radius(object);
+      entry.observation_age_s = (now - object.observation_time).seconds();
+      entry.removed = object.tracking_state == restocker_world_state::TrackingState::Removed;
+      entry.carried_away = object.grasp_state != GraspState::Free;
+      entry.reserved_by_other_task = snapshot.active_reservation &&
+        snapshot.active_reservation->object_id.value == id.value;
+      entry.outside_stock_region = !workcell_.stock_region_in_shelf.contains(
+        shelf_from_world * object.pose_in_world.translation());
+      entries.push_back(std::move(entry));
+    }
+    return staging_obstacles(entries);
+  }
+
   [[nodiscard]] StepVerdict do_validate(Cycle & cycle)
   {
     const auto refuse = [](std::string detail) {
@@ -757,11 +785,30 @@ private:
     }
     cycle.grasp = *best;
     cycle.tray_bounds = tray_bounds(cycle.world_from_shelf);
+    {
+      // The closed hand at the grasp, from the observed poses of every tray product: a row mate within the margin
+      // of a finger touches it at the first held leg (pilot 2, 006_01), so the cycle is refused before it moves.
+      const Eigen::Isometry3d centre0 =
+        best->poses.world_from_grasp_tool0 * gripper_geometry_.tool0_from_grasp_center;
+      const Eigen::Vector3d approach = centre0.linear().col(2);
+      ClosedHandConfig closed;
+      const double hold_joint = std::min(best->hold_joint_position_m, best->planning_hold_joint_position_m);
+      closed.inner_half_m = 0.5 * (gripper_geometry_.jaw.inner_gap_at_zero_m + 2.0 * hold_joint);
+      closed.thickness_m = geometry_.finger_outer_half_m - geometry_.finger_inner_half_m;
+      closed.half_length_m = geometry_.finger_half_length_m;
+      closed.margin_m = closed_hand_margin_m_;
+      const auto hand = check_closed_hand(
+        centre0.translation().head<2>(), Eigen::Vector2d(approach.x(), approach.y()),
+        staging_neighbours(*cycle.snapshot, *object_id, cycle.world_from_shelf), closed);
+      if (hand.verdict != SpotVerdict::kFree) {
+        return refuse("closed hand at the grasp: " + hand.detail);
+      }
+    }
     if (cycle.staged) {
       const auto staging_search = choose_staging_spot(
         best->poses.world_from_grasp_tool0, gripper_geometry_.tool0_from_grasp_center,
         cycle.turn_rad, cycle.selection->product_envelope.radius_m,
-        other_tray_products(*cycle.snapshot, *object_id, cycle.world_from_shelf), cycle.tray_bounds,
+        staging_neighbours(*cycle.snapshot, *object_id, cycle.world_from_shelf), cycle.tray_bounds,
         staging_);
       if (!staging_search.choice) {
         return refuse(staging_search.refusal_detail);
@@ -994,7 +1041,7 @@ private:
       return StepVerdict{TurnReplaceEvent::kFailed, detail};
     }
     cycle.snapshot = *snapshot;
-    const auto others = other_tray_products(*snapshot, cycle.selection->object_id, cycle.world_from_shelf);
+    const auto others = staging_neighbours(*snapshot, cycle.selection->object_id, cycle.world_from_shelf);
     const double radius = cycle.selection->product_envelope.radius_m;
     for (const auto & other : others) {
       const double gap = (other.center - cycle.staging->spot_xy).norm() - other.radius_m - radius;
@@ -1337,6 +1384,7 @@ private:
   GraspGenerationConfig grasp_;
   TurnReplaceGeometryConfig geometry_;
   StagingConfig staging_;
+  double closed_hand_margin_m_{0.003};
   double pregrasp_margin_m_{0.005};
   std::chrono::milliseconds planning_time_{20000};
   std::chrono::milliseconds segment_wait_{240000};

@@ -26,6 +26,12 @@ float32 forward_m
 # CMB-117B. Carry the product to a free spot of the tray (the node chooses it), turn it there by up to 60 degrees
 # and set it down; |turn_deg| <= 60 and forward_m is ignored. The failure ladder retraces the carry.
 bool staged
+# CMB-117B. With staged: carry the product to this spot (planning frame x, y) instead of searching one, set it down
+# unturned (turn_deg 0) and release it. Used to put a staged product back into the slot it stood in; the spot must be
+# free of other tray products (6 mm gap), inside the tray and outside every feed lane or the goal is refused.
+bool has_target
+float64 target_x
+float64 target_y
 ---
 uint8 OUTCOME_UNSET=0
 # Turned and set down at the target spot.

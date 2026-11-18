@@ -332,6 +332,11 @@ struct TurnDecision
 // The ladder's suggested turn carried by a close-view observation, if it carries one.
 [[nodiscard]] std::optional<double> suggested_turn_deg(const TrayObservation & observation);
 
+// CMB-117B: a product a staged cycle moved to a strip goes back to where it stood unless the verdict is confirmed (the
+// campaign then transfers it from the strip, which frees the strip). Once per product and goal, never during a stop.
+[[nodiscard]] bool return_staged_product(
+  bool displaced_by_staging, bool verdict_confirmed, bool already_returned, bool stop_requested) noexcept;
+
 class TurnLedger
 {
 public:
@@ -348,6 +353,8 @@ public:
   void note_cycle(
     const Eigen::Vector2d & from, const Eigen::Vector2d & to, double seconds, bool moved,
     bool refused, bool staged = false);
+  // The product the ledger knows at `from` now stands at `to` (put back, say): counts and budget are kept.
+  void follow(const Eigen::Vector2d & from, const Eigen::Vector2d & to);
   [[nodiscard]] std::uint32_t turns_of(const Eigen::Vector2d & position) const;
   [[nodiscard]] std::uint32_t staged_cycles_of(const Eigen::Vector2d & position) const;
   void set_policy(const TurnPolicy & policy) {policy_ = policy;}

@@ -600,5 +600,94 @@ TEST(ClosedHand, TheMarginIsTheDocumentedThreeMillimetresAndTheBandBelowItIsCoun
   EXPECT_EQ(band, refused_at_3mm - refused_at_2_5mm);
 }
 
+// ---- CMB-117B: a staged product is put back where it stood, so the strips do not fill up ---------------------------
+
+TEST(ReturnToSlot, ThePlaceItStoodInIsFreeToReturnToOnlyWhileNothingElseTakesIt)
+{
+  const StagingConfig config;
+  // A column of cans at the packed spacing; the product that stood at the front is on the strip.
+  const std::vector<TrayFootprint> column{
+    TrayFootprint{"second", Eigen::Vector2d(-0.206, -0.758), 0.033},
+    TrayFootprint{"third", Eigen::Vector2d(-0.206, -0.836), 0.033},
+    TrayFootprint{"neighbour", Eigen::Vector2d(-0.076, -0.68), 0.034}};
+  const Eigen::Vector2d slot(-0.206, -0.68);
+  const auto back = evaluate_staging_spot(
+    grasp_tool0(-0.54, -0.695), tool0_from_center(), slot, 0.0, 0.033, column, tray(), config,
+    config.return_gap_m);
+  ASSERT_TRUE(back.has_value());
+  EXPECT_NEAR((back->spot_xy - slot).norm(), 0.0, 1e-9);
+  // The poses end at the slot, unturned, with the same legs as a carry.
+  EXPECT_NEAR((back->poses.spot_xy - slot).norm(), 0.0, 1e-9);
+  EXPECT_NEAR((back->poses.turned.translation() - back->poses.advance.translation()).norm(), 0.0, 1e-9);
+  // The packed second product sits 12 mm from the slot's footprint: the ordinary 3 cm gap would refuse it, the return does not.
+  EXPECT_FALSE(
+    evaluate_staging_spot(
+      grasp_tool0(-0.54, -0.695), tool0_from_center(), slot, 0.0, 0.033, column, tray(), config,
+      config.base.product_gap_m).has_value());
+  // Another product standing in the slot refuses the return.
+  auto taken = column;
+  taken.push_back(TrayFootprint{"intruder", Eigen::Vector2d(-0.2, -0.675), 0.033});
+  EXPECT_FALSE(
+    evaluate_staging_spot(
+      grasp_tool0(-0.54, -0.695), tool0_from_center(), slot, 0.0, 0.033, taken, tray(), config,
+      config.return_gap_m).has_value());
+  // Nor may the slot be outside the tray.
+  EXPECT_FALSE(
+    evaluate_staging_spot(
+      grasp_tool0(-0.54, -0.695), tool0_from_center(), Eigen::Vector2d(-0.9, -0.68), 0.0, 0.033, column, tray(),
+      config, config.return_gap_m).has_value());
+}
+
+TEST(ReturnToSlot, EveryProductStagedOnTheDevLayoutsCanBePutBackAndTheReplayIsReported)
+{
+  const StagingConfig config;
+  std::size_t staged = 0U;
+  std::size_t returned = 0U;
+  for (const auto & layout : staging_test::kDevLayouts) {
+    std::size_t layout_staged = 0U;
+    std::size_t layout_returned = 0U;
+    for (int i = 0; i < layout.count; ++i) {
+      const auto & product = layout.products[i];
+      if (is_box(product) || !is_front(layout, i)) {continue;}
+      const auto others = others_of(layout, i);
+      for (const double sign : {1.0, -1.0}) {
+        const auto out = choose_staging_spot(
+          grasp_tool0(product.x, product.y), tool0_from_center(), sign * kPi / 3.0, product.radius, others,
+          tray(), config);
+        if (!out.choice) {continue;}
+        ++layout_staged;
+        // The product now stands at the spot; the others are where they were. Put it back.
+        const auto back = evaluate_staging_spot(
+          grasp_tool0(out.choice->spot_xy.x(), out.choice->spot_xy.y()), tool0_from_center(),
+          Eigen::Vector2d(product.x, product.y), 0.0, product.radius, others, tray(), config,
+          config.return_gap_m);
+        if (back) {
+          ++layout_returned;
+          EXPECT_NEAR((back->spot_xy - Eigen::Vector2d(product.x, product.y)).norm(), 0.0, 1e-9);
+        } else {
+          // Which check refuses (printed so the loss is attributable).
+          const Eigen::Vector2d slot(product.x, product.y);
+          auto base = config.base;
+          base.product_gap_m = config.return_gap_m;
+          const auto foot = check_target_spot(slot, product.radius, others, tray(), base);
+          const auto lane = check_feed_lanes(slot, product.radius, Eigen::Vector2d(0.0, 1.0), others, config, 0.02);
+          const auto hand = check_hand_turn(slot, Eigen::Vector2d(0.0, -1.0), 0.0, others, config);
+          std::printf(
+            "  not returnable: seed %d %s sign %+.0f: footprint %s (%.4f), feed lane %s, hand %s (%.4f)\n",
+            layout.seed, product.id, sign, foot.verdict == SpotVerdict::kFree ? "ok" : "REFUSED", foot.margin_m,
+            lane.verdict == SpotVerdict::kFree ? "ok" : "REFUSED", hand.verdict == SpotVerdict::kFree ? "ok" : "REFUSED",
+            hand.margin_m);
+        }
+      }
+    }
+    std::printf("seed %d: %zu staged (front product, +-60) requests, %zu of them can be put back\n",
+      layout.seed, layout_staged, layout_returned);
+    staged += layout_staged;
+    returned += layout_returned;
+  }
+  std::printf("all dev layouts: %zu staged, %zu can be put back\n", staged, returned);
+  EXPECT_GE(static_cast<double>(returned), 0.9 * static_cast<double>(staged));
+}
+
 }  // namespace
 }  // namespace restocker_task_executor

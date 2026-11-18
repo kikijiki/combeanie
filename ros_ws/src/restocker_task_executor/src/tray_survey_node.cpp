@@ -666,6 +666,9 @@ void TraySurveyNode::execute(
   // still the same tracked object.
   TrayObservation current = *selected;
   const Eigen::Vector3d selected_origin = target;
+  // CMB-117B: a product a staged cycle moved to a strip is put back where it stood unless it is confirmed.
+  bool displaced_by_staging = false;
+  bool returned_staged = false;
   TurnPolicy turn_policy;
   turn_policy.max_turns_per_product = goal.max_turns_per_product;
   turn_policy.budget_s = goal.turn_budget_s;
@@ -963,6 +966,7 @@ void TraySurveyNode::execute(
       current.pose.pose.position.y = placed.y();
       current.pose.pose.position.z = placed.z();
       result.selected_displacement_m = (placed - selected_origin).norm();
+      if (staged_cycle) {displaced_by_staging = true;}
     }
     if (cycle.outcome == Out::OUTCOME_HELD_OPERATOR_REQUIRED) {
       result.outcome = SurveyTray::Result::OUTCOME_UNAVAILABLE;
@@ -975,6 +979,62 @@ void TraySurveyNode::execute(
     if (good) {
       ++allowed_looks;  // the replace buys the re-look it exists for
       looked_after_turn = true;
+    }
+  }
+
+  if (return_staged_product(
+      displaced_by_staging, evaluation.verdict == ConfirmationVerdict::kConfirmed, returned_staged,
+      stop_requested()))
+  {
+    returned_staged = true;
+    const Eigen::Vector2d slot(selected_origin.x(), selected_origin.y());
+    RCLCPP_INFO(
+      node_->get_logger(), "putting '%s' back at the place it stood (%.3f, %.3f)",
+      current.source_object_id.c_str(), slot.x(), slot.y());
+    namespace TRB = restocker_interfaces::action;
+    using OutB = TRB::TurnReplaceProduct::Result;
+    const Eigen::Vector2d strip(target.x(), target.y());
+    const TurnCycle back = run_turn_cycle(
+      current.source_object_id, goal.anchor_lane_id, 0.0, target, true, slot);
+    if (!back.unavailable) {
+      if (back.outcome != OutB::OUTCOME_REFUSED_UNCHANGED && back.outcome != OutB::OUTCOME_FAILED_UNCHANGED &&
+        back.outcome != OutB::OUTCOME_DECLINED_UNCHANGED)
+      {
+        result.motion_definitely_not_started = false;
+        result.execution_reached_terminal_stop = back.outcome != OutB::OUTCOME_HELD_OPERATOR_REQUIRED &&
+          back.outcome != OutB::OUTCOME_CANCELED;
+      }
+      const bool back_moved = back.has_final_pose && (
+        back.outcome == OutB::OUTCOME_TURNED_AND_REPLACED ||
+        back.outcome == OutB::OUTCOME_REPLACED_NOT_RETRACKED ||
+        back.outcome == OutB::OUTCOME_DISPLACED_RELEASED);
+      Eigen::Vector3d where = target;
+      if (back_moved) {
+        where = Eigen::Vector3d(back.final_pose.position.x, back.final_pose.position.y, target.z());
+        publish_replaced(current.source_object_id, target, where, true);
+        turn_ledger_.follow(strip, Eigen::Vector2d(where.x(), where.y()));
+        relocate_candidate(candidates, target, where, logic_.association_radius_m);
+        relocate_candidate(result.overview_candidates, target, where, logic_.association_radius_m);
+        target = where;
+        current.pose.pose.position.x = where.x();
+        current.pose.pose.position.y = where.y();
+        current.pose.pose.position.z = where.z();
+        result.selected_displacement_m = (where - selected_origin).norm();
+      }
+      RCLCPP_INFO(
+        node_->get_logger(), "return of '%s': outcome %u in %.1f s: %s", current.source_object_id.c_str(),
+        static_cast<unsigned>(back.outcome), back.elapsed_s, back.detail.c_str());
+      if (back.stopped_by_cancel || back.outcome == OutB::OUTCOME_CANCELED) {
+        finish_early_stop(result);
+        return;
+      }
+      if (back.outcome == OutB::OUTCOME_HELD_OPERATOR_REQUIRED) {
+        result.outcome = SurveyTray::Result::OUTCOME_UNAVAILABLE;
+        result.failed_station = "turn_replace";
+        result.detail = "the product could not be released by the return cycle: " + back.detail;
+        RCLCPP_ERROR(node_->get_logger(), "tray survey aborted: %s", result.detail.c_str());
+        return;
+      }
     }
   }
 
@@ -1176,7 +1236,7 @@ void TraySurveyNode::publish_replaced(
 
 TraySurveyNode::TurnCycle TraySurveyNode::run_turn_cycle(
   const std::string & source_object_id, const std::string & anchor_lane_id, const double turn_deg,
-  const Eigen::Vector3d & from, const bool staged)
+  const Eigen::Vector3d & from, const bool staged, const std::optional<Eigen::Vector2d> & target)
 {
   TurnCycle cycle;
   const auto started = std::chrono::steady_clock::now();
@@ -1196,6 +1256,11 @@ TraySurveyNode::TurnCycle TraySurveyNode::run_turn_cycle(
   goal.turn_deg = static_cast<float>(turn_deg);
   goal.forward_m = static_cast<float>(turn_forward_m_);
   goal.staged = staged;
+  if (target) {
+    goal.has_target = true;
+    goal.target_x = target->x();
+    goal.target_y = target->y();
+  }
   auto announced = std::make_shared<std::atomic<bool>>(false);
   // The planned spot is announced only after the set-down descent: a ladder release (return descent) leaves the
   // product where it stood, and a hint at the planned spot would put it somewhere it is not (pilot 2, 006_01).

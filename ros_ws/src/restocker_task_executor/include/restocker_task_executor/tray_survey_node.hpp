@@ -130,7 +130,8 @@ private:
   };
   [[nodiscard]] TurnCycle run_turn_cycle(
     const std::string & source_object_id, const std::string & anchor_lane_id, double turn_deg,
-    const Eigen::Vector3d & from, bool staged = false);
+    const Eigen::Vector3d & from, bool staged = false,
+    const std::optional<Eigen::Vector2d> & target = std::nullopt);
   void publish_replaced(
     const std::string & source_object_id, const Eigen::Vector3d & from, const Eigen::Vector3d & to,
     bool final, double placed_tolerance_m = 0.0);

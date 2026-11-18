@@ -1346,6 +1346,40 @@ TEST(TurnLedgerStaging, ADeclinedStagedCycleCountsAsASpentTryButNotARefusal)
   EXPECT_EQ(ledger.decide(at, 30.0).kind, TurnDecisionKind::kTurn);
 }
 
+// ---- CMB-117B: a staged product is put back unless the campaign is about to transfer it ----------------------------
+
+TEST(StagedReturn, AStagedProductThatIsNotConfirmedGoesBackOnceAndANamedOneIsLeftForTheTransfer)
+{
+  // Displaced by a staged cycle, not confirmed (unnamed, named but not needed, refuted): put it back.
+  EXPECT_TRUE(return_staged_product(true, false, false, false));
+  // Confirmed: the campaign transfers it from the strip, which frees the strip.
+  EXPECT_FALSE(return_staged_product(true, true, false, false));
+  // Never staged (or the staged cycle was declined and nothing moved): nothing to put back.
+  EXPECT_FALSE(return_staged_product(false, false, false, false));
+  // Only one return per product and goal.
+  EXPECT_FALSE(return_staged_product(true, false, true, false));
+  // A stop request leaves the arm alone.
+  EXPECT_FALSE(return_staged_product(true, false, false, true));
+}
+
+TEST(TurnLedgerStaging, FollowingAProductToItsPlaceKeepsItsCounts)
+{
+  TurnLedger ledger(staging_policy());
+  const Eigen::Vector2d slot(-0.206, -0.68);
+  const Eigen::Vector2d strip(-0.54, -0.695);
+  ledger.note_cycle(slot, strip, 50.0, true, false, true);
+  EXPECT_EQ(ledger.staged_cycles_of(strip), 1U);
+  EXPECT_EQ(ledger.staged_cycles_of(slot), 0U);
+  // The product goes back: the entry follows it and keeps what it spent.
+  ledger.follow(strip, slot);
+  EXPECT_EQ(ledger.staged_cycles_of(slot), 1U);
+  EXPECT_EQ(ledger.turns_of(slot), 1U);
+  EXPECT_EQ(ledger.staged_cycles_of(strip), 0U);
+  // Following an unknown product does nothing.
+  ledger.follow(Eigen::Vector2d(0.5, -0.9), Eigen::Vector2d(0.4, -0.9));
+  EXPECT_EQ(ledger.staged_cycles_of(slot), 1U);
+}
+
 TEST(TurnLedger, NoTurnWithoutUsableGuidance)
 {
   const TurnLedger ledger;

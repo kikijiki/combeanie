@@ -452,7 +452,7 @@ std::vector<TrayFootprint> staging_obstacles(const std::vector<StagingNeighbour>
 
 SpotCheck check_feed_lanes(
   const Eigen::Vector2d & spot_xy, double radius_m, const Eigen::Vector2d & toward_robot_xy,
-  const std::vector<TrayFootprint> & others, const StagingConfig & config)
+  const std::vector<TrayFootprint> & others, const StagingConfig & config, const double own_lane_tolerance_m)
 {
   SpotCheck check;
   if (!spot_xy.allFinite() || !toward_robot_xy.allFinite() || toward_robot_xy.norm() < 1e-9) {
@@ -468,6 +468,9 @@ SpotCheck check_feed_lanes(
     const Eigen::Vector2d d = spot_xy - other.center;
     if (d.dot(t) <= 0.0) {
       continue;  // level with or behind this product: it is not ahead of it
+    }
+    if (std::abs(d.dot(lateral)) <= own_lane_tolerance_m) {
+      continue;  // a column mate of the slot itself
     }
     const double half = other.radius_m + radius_m + config.feed_lane_margin_m;
     const double gap = std::abs(d.dot(lateral)) - half;
@@ -636,6 +639,73 @@ SpotCheck check_carry(
     travelled += length;
   }
   return result;
+}
+
+std::optional<StagingChoice> evaluate_staging_spot(
+  const Eigen::Isometry3d & world_from_grasp_tool0,
+  const Eigen::Isometry3d & tool0_from_grasp_center, const Eigen::Vector2d & spot_xy, double turn_rad,
+  double radius_m, const std::vector<TrayFootprint> & others, const Eigen::AlignedBox2d & tray_bounds,
+  const StagingConfig & config, double product_gap_m)
+{
+  if (!finite_pose(world_from_grasp_tool0) || !finite_pose(tool0_from_grasp_center) || !spot_xy.allFinite() ||
+    tray_bounds.isEmpty() || validate_staging_request(turn_rad / kDegToRad, config))
+  {
+    return std::nullopt;
+  }
+  const Eigen::Isometry3d centre0 = world_from_grasp_tool0 * tool0_from_grasp_center;
+  const Eigen::Vector3d approach = centre0.linear().col(2);
+  if (std::abs(approach.z()) > 1.0e-3) {
+    return std::nullopt;
+  }
+  const Eigen::Vector2d approach_xy = Eigen::Vector2d(approach.x(), approach.y()).normalized();
+  const Eigen::Vector2d toward_robot = -approach_xy;
+  const Eigen::Vector2d original = centre0.translation().head<2>();
+  double aisle_t = original.dot(toward_robot) + config.minimum_retract_m;
+  for (const auto & other : others) {
+    aisle_t = std::max(
+      aisle_t, other.center.dot(toward_robot) + other.radius_m +
+      std::max(config.base.finger_half_length_m, radius_m + config.carry_gap_m) + config.aisle_clearance_m);
+  }
+  auto base = config.base;
+  base.product_gap_m = product_gap_m;
+  const auto footprint = check_target_spot(spot_xy, radius_m, others, tray_bounds, base);
+  if (footprint.verdict != SpotVerdict::kFree) {
+    return std::nullopt;
+  }
+  // The slot is ahead of its own column mates by definition: those are exempt (0.02 m of axis offset).
+  if (check_feed_lanes(spot_xy, radius_m, toward_robot, others, config, 0.02).verdict != SpotVerdict::kFree) {
+    return std::nullopt;
+  }
+  const auto turn = check_hand_turn(spot_xy, approach_xy, turn_rad, others, config);
+  if (turn.verdict != SpotVerdict::kFree) {
+    return std::nullopt;
+  }
+  const auto poses = build_staging_poses(
+    world_from_grasp_tool0, tool0_from_grasp_center, spot_xy, aisle_t, turn_rad, config);
+  if (!poses) {
+    return std::nullopt;
+  }
+  if (check_hand_retreat(spot_xy, poses->turned_approach_xy, others, config).verdict != SpotVerdict::kFree) {
+    return std::nullopt;
+  }
+  // The last carry_skip_m of the descent into a slot mirrors the retract the grasp itself made out of it (the first
+  // carry_skip_m of a carry is not checked either): the column mates stand within millimetres of it by definition.
+  auto path = poses->carry_xy;
+  if (path.size() >= 2U) {
+    const Eigen::Vector2d last_leg = path[path.size() - 1U] - path[path.size() - 2U];
+    const double length = last_leg.norm();
+    if (length > config.carry_skip_m) {
+      path.back() = path[path.size() - 2U] + last_leg * ((length - config.carry_skip_m) / length);
+    } else {
+      path.pop_back();
+    }
+  }
+  const auto carry = check_carry(path, approach_xy, radius_m, others, config);
+  if (carry.verdict != SpotVerdict::kFree) {
+    return std::nullopt;
+  }
+  return StagingChoice{
+    spot_xy, aisle_t, std::min({footprint.margin_m, turn.margin_m, carry.margin_m}), *poses};
 }
 
 StagingSearch choose_staging_spot(

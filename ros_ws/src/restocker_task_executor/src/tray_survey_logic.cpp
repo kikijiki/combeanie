@@ -809,6 +809,23 @@ void TurnLedger::note_cycle(
   }
 }
 
+bool return_staged_product(
+  const bool displaced_by_staging, const bool verdict_confirmed, const bool already_returned,
+  const bool stop_requested) noexcept
+{
+  return displaced_by_staging && !verdict_confirmed && !already_returned && !stop_requested;
+}
+
+void TurnLedger::follow(const Eigen::Vector2d & from, const Eigen::Vector2d & to)
+{
+  const Entry * known = find(from);
+  for (Entry & candidate : entries_) {
+    if (&candidate == known) {
+      candidate.position = to;
+    }
+  }
+}
+
 std::uint32_t TurnLedger::staged_cycles_of(const Eigen::Vector2d & position) const
 {
   const Entry * entry = find(position);

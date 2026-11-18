@@ -808,6 +808,22 @@ private:
         return refuse("closed hand at the grasp: " + hand.detail);
       }
     }
+    if (cycle.staged && cycle.goal.has_target) {
+      // Put a staged product back: the legs from where it stands to the named slot, unturned, at the packed gap.
+      const auto slot = Eigen::Vector2d(cycle.goal.target_x, cycle.goal.target_y);
+      const auto back = evaluate_staging_spot(
+        best->poses.world_from_grasp_tool0, gripper_geometry_.tool0_from_grasp_center, slot, cycle.turn_rad,
+        cycle.selection->product_envelope.radius_m,
+        staging_neighbours(*cycle.snapshot, *object_id, cycle.world_from_shelf), cycle.tray_bounds, staging_,
+        staging_.return_gap_m);
+      if (!back) {
+        return refuse("the slot (" + std::to_string(slot.x()) + ", " + std::to_string(slot.y()) +
+               ") cannot be returned to: taken, outside the tray, or not reachable by a clear carry");
+      }
+      cycle.ranked_spots = {*back};
+      apply_staging_choice(cycle, cycle.ranked_spots.front());
+      return ok("slot free, margin " + std::to_string(back->margin_m) + " m");
+    }
     if (cycle.staged) {
       const auto staging_search = choose_staging_spot(
         best->poses.world_from_grasp_tool0, gripper_geometry_.tool0_from_grasp_center,

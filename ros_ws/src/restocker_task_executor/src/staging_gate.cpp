@@ -351,6 +351,28 @@ public:
             if (mode == "ladder" && ((index % 2U == 0U) != (sign > 0.0))) {continue;}
             RunRecord record = run_cycle(static_cast<int>(seed), picks[index], mode, sign * turn_bound_deg_);
             out << to_json(record) << std::endl;
+            if (mode == "return" && record.complete) {
+              // The staged product stands at its spot now: put it back into the slot it stood in (turn 0, forced spot).
+              ScenarioProduct staged = picks[index];
+              for (auto & p : scene_) {
+                if (p.source == staged.source) {
+                  p.pose.translation().x() = record.spot_x;
+                  p.pose.translation().y() = record.spot_y;
+                  staged = p;
+                }
+              }
+              forced_spot_ = Eigen::Vector2d(picks[index].pose.translation().x(), picks[index].pose.translation().y());
+              RunRecord back = run_cycle(static_cast<int>(seed), staged, "return_leg", 0.0);
+              forced_spot_.reset();
+              for (auto & p : scene_) {
+                if (p.source == staged.source) {p.pose = picks[index].pose;}
+              }
+              out << to_json(back) << std::endl;
+              RCLCPP_INFO(
+                node_->get_logger(), "RESULT return seed %d %s: %s%s", back.seed, back.product.c_str(),
+                back.geometry_refused ? "GEOMETRY_REFUSED" : (back.complete ? "COMPLETE" : "FAILED at "),
+                back.failed_leg.c_str());
+            }
             RCLCPP_INFO(
               node_->get_logger(), "RESULT seed %d %s %s turn %+.0f: %s%s", record.seed,
               record.product.c_str(), record.mode.c_str(), record.turn_deg,

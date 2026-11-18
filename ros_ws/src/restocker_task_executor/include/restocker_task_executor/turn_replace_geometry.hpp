@@ -175,6 +175,11 @@ struct StagingConfig
   // A staged product keeps this much beyond the sum of the radii from the axis of every column it would stand ahead of
   // (the feed lane: the queue rule of task_selection looks at the same x +- r/2, this corridor is wider on purpose).
   double feed_lane_margin_m{0.02};
+  // Putting a staged product back into the slot it stood in: a packed column keeps 12 mm between cans and none
+  // between the large bottles (the dev layouts overlap their catalogue footprints by up to 2.4 mm), so the gap to the
+  // other products is this, not the 3 cm of a free set-down; an intruder in the slot is still refused (its centre
+  // stands millimetres from the slot's).
+  double return_gap_m{-0.003};
   // The withdrawal after the release: back along the turned approach with the jaws open, as the in-place
   // cycle's retreat does (the gate found that a straight rise of 0.20 m stops at 73 percent at the right strip).
   double retreat_m{0.18};
@@ -298,10 +303,13 @@ struct StagingSearch
 
 // A spot ahead of a column (nearer the robot than a product of it, along `toward_robot_xy`) within its corridor blocks
 // that column's feed: the product behind it could no longer be nominated. Refused. Margin: the smallest distance
-// beyond the corridor edge of the columns it stands ahead of (infinite when it is ahead of none).
+// beyond the corridor edge of the columns it stands ahead of (infinite when it is ahead of none). Products whose axis
+// lies within `own_lane_tolerance_m` of the spot's own are its column mates (the slot a product is put back into is ahead
+// of the products behind it by definition) and are not a lane it blocks.
 [[nodiscard]] SpotCheck check_feed_lanes(
   const Eigen::Vector2d & spot_xy, double radius_m, const Eigen::Vector2d & toward_robot_xy,
-  const std::vector<TrayFootprint> & others, const StagingConfig & config);
+  const std::vector<TrayFootprint> & others, const StagingConfig & config,
+  double own_lane_tolerance_m = 0.0);
 
 // ---- CMB-117B: the neighbours of a staged cycle, and the closed hand at the grasp ------------------------------------
 //
@@ -343,6 +351,15 @@ struct ClosedHandConfig
 [[nodiscard]] SpotCheck check_closed_hand(
   const Eigen::Vector2d & centre, const Eigen::Vector2d & approach_xy,
   const std::vector<TrayFootprint> & others, const ClosedHandConfig & config);
+
+// The staging legs from the grasp to a GIVEN spot (the slot a staged product is returned to, turn 0, or any forced spot),
+// with the same checks as the search: the footprint at `product_gap_m` from every other product, the feed lanes, the hand
+// over the turn, the withdrawal and the carry. Nullopt when any of them refuses or the poses cannot be built.
+[[nodiscard]] std::optional<StagingChoice> evaluate_staging_spot(
+  const Eigen::Isometry3d & world_from_grasp_tool0,
+  const Eigen::Isometry3d & tool0_from_grasp_center, const Eigen::Vector2d & spot_xy, double turn_rad,
+  double radius_m, const std::vector<TrayFootprint> & others, const Eigen::AlignedBox2d & tray_bounds,
+  const StagingConfig & config, double product_gap_m);
 
 // A tray entry that no look has refreshed for longer than `max_age_s` is not evidence of what is
 // standing there now (a product the campaign already carried away keeps its old tray pose in the

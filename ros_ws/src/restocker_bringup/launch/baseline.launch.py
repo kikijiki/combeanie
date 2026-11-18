@@ -484,6 +484,11 @@ def generate_launch_description() -> LaunchDescription:
                 "turn_replace_action": PythonExpression(
                     ["'/turn_replace_product' if '", survey_turn_replace, "' == 'true' else ''"]
                 ),
+                # CMB-117B staging: a suggestion above 45 degrees, or a refused in-place spot, is carried
+                # out as a staged cycle (carry to a free spot, turn up to 60 degrees, set down).
+                "staging_enabled": ParameterValue(
+                    LaunchConfiguration("survey_staging"), value_type=bool
+                ),
                 "replaced_topic": PythonExpression(
                     [
                         "'/perception/tray_product_replaced' if '",
@@ -861,6 +866,15 @@ def generate_launch_description() -> LaunchDescription:
                     "CMB-117B: the tray survey may turn a product its identity channel could not "
                     "name yet (/turn_replace_product, at most 3 turns per product) and look again. "
                     "Starts the turn-and-replace server beside the coordinator"
+                ),
+            ),
+            DeclareLaunchArgument(
+                "survey_staging",
+                default_value="false",
+                description=(
+                    "CMB-117B: with survey_turn_replace, stage a product whose suggested turn exceeds "
+                    "45 degrees (or whose in-place spot is refused): carry it to a free spot of the tray, "
+                    "turn it up to 60 degrees there and set it down, at most twice per product"
                 ),
             ),
             DeclareLaunchArgument(

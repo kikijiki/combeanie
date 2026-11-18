@@ -264,6 +264,11 @@ TraySurveyNode::TraySurveyNode(const rclcpp::NodeOptions & options)
   turn_expected_cycle_s_ = declare("turn_expected_cycle_s", turn_expected_cycle_s_);
   turn_follow_radius_m_ = declare("turn_follow_radius_m", turn_follow_radius_m_);
   turn_forward_m_ = declare("turn_forward_m", turn_forward_m_);
+  staging_enabled_ = declare("staging_enabled", staging_enabled_);
+  stage_above_deg_ = declare("stage_above_deg", stage_above_deg_);
+  staged_turn_bound_deg_ = declare("staged_turn_bound_deg", staged_turn_bound_deg_);
+  max_staged_cycles_per_product_ = declare("max_staged_cycles_per_product", max_staged_cycles_per_product_);
+  staged_placed_tolerance_m_ = declare("staged_placed_tolerance_m", staged_placed_tolerance_m_);
   const std::string replaced_topic = declare("replaced_topic", std::string());
   if (!turn_action.empty()) {
     turn_client_ = rclcpp_action::create_client<TurnReplace>(node_, turn_action);
@@ -667,6 +672,10 @@ void TraySurveyNode::execute(
   turn_policy.min_turn_deg = turn_min_deg_;
   turn_policy.expected_cycle_s = turn_expected_cycle_s_;
   turn_policy.follow_radius_m = turn_follow_radius_m_;
+  turn_policy.staging_enabled = staging_enabled_ && turn_client_ != nullptr;
+  turn_policy.stage_above_deg = stage_above_deg_;
+  turn_policy.max_staged_turn_deg = staged_turn_bound_deg_;
+  turn_policy.max_staged_cycles_per_product = static_cast<std::uint32_t>(max_staged_cycles_per_product_);
   turn_ledger_.set_policy(turn_policy);
   // Turns are taken in place of azimuth moves, and only while the camera stands at the first
   // look's azimuth (the ladder's suggested turn is relative to that view). A turn the action
@@ -865,6 +874,7 @@ void TraySurveyNode::execute(
         turn_decision_name(decision.kind));
       if (decision.kind == TurnDecisionKind::kTurnsExhausted ||
         decision.kind == TurnDecisionKind::kBudgetExhausted ||
+        decision.kind == TurnDecisionKind::kStagedExhausted ||
         decision.kind == TurnDecisionKind::kRefusedBefore)
       {
         turns_enabled = false;
@@ -880,8 +890,22 @@ void TraySurveyNode::execute(
     RCLCPP_INFO(
       node_->get_logger(), "turning '%s' by %.1f deg (suggested %.1f) and setting it down",
       current.source_object_id.c_str(), decision.turn_deg, *suggestion);
-    const TurnCycle cycle =
-      run_turn_cycle(current.source_object_id, goal.anchor_lane_id, decision.turn_deg, target);
+    TurnCycle cycle = run_turn_cycle(
+      current.source_object_id, goal.anchor_lane_id, decision.turn_deg, target, decision.staged);
+    bool staged_cycle = decision.staged;
+    namespace TRR = restocker_interfaces::action;
+    if (!staged_cycle && cycle.outcome == TRR::TurnReplaceProduct::Result::OUTCOME_REFUSED_UNCHANGED) {
+      // The in-place spot was refused: the same turn, carried to a free spot of the tray, if allowed.
+      const TurnDecision staged_decision = turn_ledger_.decide_staged(at, suggestion);
+      if (staged_decision.kind == TurnDecisionKind::kTurn) {
+        RCLCPP_INFO(
+          node_->get_logger(), "in-place turn of '%s' refused (%s): staging it instead (%.1f deg)",
+          current.source_object_id.c_str(), cycle.detail.c_str(), staged_decision.turn_deg);
+        cycle = run_turn_cycle(
+          current.source_object_id, goal.anchor_lane_id, staged_decision.turn_deg, target, true);
+        staged_cycle = true;
+      }
+    }
     if (cycle.unavailable) {
       turns_enabled = false;
       continue;
@@ -889,8 +913,9 @@ void TraySurveyNode::execute(
     // The arm moved for any outcome but a refusal or failure before the grasp.
     namespace TR = restocker_interfaces::action;
     using Out = TR::TurnReplaceProduct::Result;
+    const bool declined = cycle.outcome == Out::OUTCOME_DECLINED_UNCHANGED;
     const bool arm_moved = cycle.outcome != Out::OUTCOME_REFUSED_UNCHANGED &&
-      cycle.outcome != Out::OUTCOME_FAILED_UNCHANGED;
+      cycle.outcome != Out::OUTCOME_FAILED_UNCHANGED && !declined;
     if (arm_moved) {
       result.motion_definitely_not_started = false;
       result.execution_reached_terminal_stop = cycle.outcome != Out::OUTCOME_HELD_OPERATOR_REQUIRED &&
@@ -908,7 +933,8 @@ void TraySurveyNode::execute(
     const bool good = cycle.outcome == Out::OUTCOME_TURNED_AND_REPLACED ||
       cycle.outcome == Out::OUTCOME_REPLACED_NOT_RETRACKED;
     turn_ledger_.note_cycle(
-      at, Eigen::Vector2d(placed.x(), placed.y()), cycle.elapsed_s, moved, !good);
+      at, Eigen::Vector2d(placed.x(), placed.y()), cycle.elapsed_s, moved, !good && !declined,
+      staged_cycle);
     publish_replaced(current.source_object_id, target, placed, true);
     if (cycle.stopped_by_cancel || cycle.outcome == Out::OUTCOME_CANCELED) {
       finish_early_stop(result);
@@ -916,6 +942,10 @@ void TraySurveyNode::execute(
     }
     if (good) {
       ++result.turn_cycles;
+    } else if (declined) {
+      // A staged cycle whose pre-grasp found no branch: a declined cycle, not a failure. Nothing moved.
+      ++result.turns_declined;
+      turns_enabled = false;
     } else {
       ++result.turn_cycles_unchanged;
       turns_enabled = false;
@@ -1120,7 +1150,7 @@ TraySurveyNode::LegResult TraySurveyNode::run_leg(const SurveyViewpoint::Goal & 
 
 void TraySurveyNode::publish_replaced(
   const std::string & source_object_id, const Eigen::Vector3d & from, const Eigen::Vector3d & to,
-  const bool final)
+  const bool final, const double placed_tolerance_m)
 {
   if (!replaced_publisher_) {
     return;
@@ -1136,13 +1166,14 @@ void TraySurveyNode::publish_replaced(
   message.placed.y = to.y();
   message.placed.z = to.z();
   message.expect_within_m = turn_forward_m_ + 0.04;
+  message.placed_tolerance_m = placed_tolerance_m;
   message.is_final = final;
   replaced_publisher_->publish(message);
 }
 
 TraySurveyNode::TurnCycle TraySurveyNode::run_turn_cycle(
   const std::string & source_object_id, const std::string & anchor_lane_id, const double turn_deg,
-  const Eigen::Vector3d & from)
+  const Eigen::Vector3d & from, const bool staged)
 {
   TurnCycle cycle;
   const auto started = std::chrono::steady_clock::now();
@@ -1161,12 +1192,14 @@ TraySurveyNode::TurnCycle TraySurveyNode::run_turn_cycle(
   goal.anchor_lane_id = anchor_lane_id;
   goal.turn_deg = static_cast<float>(turn_deg);
   goal.forward_m = static_cast<float>(turn_forward_m_);
+  goal.staged = staged;
   auto announced = std::make_shared<std::atomic<bool>>(false);
   rclcpp_action::Client<TurnReplace>::SendGoalOptions options;
   // From the detach on, the product may be found at its new place: the identity duty is told so
   // it keeps naming the object there while the replace waits for the world state to re-track it.
   options.feedback_callback =
-    [this, announced, source_object_id, from](
+    [this, announced, source_object_id, from, staged](
+
     rclcpp_action::ClientGoalHandle<TurnReplace>::SharedPtr,
     const std::shared_ptr<const TurnReplace::Feedback> feedback) {
       if (feedback && !announced->load() &&
@@ -1178,7 +1211,8 @@ TraySurveyNode::TurnCycle TraySurveyNode::run_turn_cycle(
         // that sees the tray names the object there and tells the world state.
         const Eigen::Vector3d placed = feedback->has_target ?
           Eigen::Vector3d(feedback->target_x, feedback->target_y, from.z()) : from;
-        publish_replaced(source_object_id, from, placed, false);
+        publish_replaced(
+          source_object_id, from, placed, false, staged ? staged_placed_tolerance_m_ : 0.0);
       }
     };
   auto send = turn_client_->async_send_goal(goal, options);

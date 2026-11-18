@@ -6,6 +6,7 @@
 
 #include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "restocker_task_executor/turn_replace_machine.hpp"
@@ -251,6 +252,205 @@ TEST(TurnReplaceMachine, NoPersistentFailureAtAnyLegEverEndsWithTheProductHeldEx
       EXPECT_NE(run.last.result, Result::kNone) << to_string(bad);
     }
   }
+}
+
+
+// ---- CMB-117B staging: the held carry and turn are runs of legs, the ladder retraces them ----------
+
+TurnReplaceConfig staged_config(std::size_t carry = 3U, std::size_t turn = 4U)
+{
+  TurnReplaceConfig config;
+  config.staged = true;
+  config.carry_legs = carry;
+  config.turn_legs = turn;
+  return config;
+}
+
+struct StagedRun
+{
+  std::vector<std::pair<State, std::size_t>> steps;  // state and its leg index
+  TurnReplaceTransition last;
+};
+
+// `fail_at` names the state and leg whose first `failures` attempts report kFailed (or `event`).
+StagedRun drive_staged(
+  TurnReplaceMachine & machine, State fail_state, std::size_t fail_leg, std::size_t failures,
+  Event failure_event = Event::kFailed)
+{
+  StagedRun run;
+  run.last = machine.begin();
+  std::size_t hits = 0U;
+  for (std::size_t guard = 0U; !machine.terminal() && guard < 400U; ++guard) {
+    run.steps.emplace_back(run.last.state, run.last.leg);
+    const bool fail = run.last.state == fail_state && run.last.leg == fail_leg && hits < failures;
+    if (fail) {++hits;}
+    run.last = machine.dispatch(fail ? failure_event : Event::kSucceeded, "test");
+    EXPECT_TRUE(run.last.accepted) << to_string(run.last.state);
+  }
+  EXPECT_TRUE(machine.terminal());
+  return run;
+}
+
+std::size_t count_state(const StagedRun & run, State state)
+{
+  std::size_t n = 0U;
+  for (const auto & [s, leg] : run.steps) {
+    if (s == state) {++n;}
+  }
+  return n;
+}
+
+TEST(StagedTurnReplaceMachine, TheCarryAndTheTurnAreRunsOfLegsAndTheCycleCompletes)
+{
+  TurnReplaceMachine machine(staged_config());
+  const auto run = drive_staged(machine, State::kDone, 0U, 0U);
+  EXPECT_EQ(count_state(run, State::kForward), 3U);
+  EXPECT_EQ(count_state(run, State::kTurn), 4U);
+  EXPECT_EQ(count_state(run, State::kRecheckSpot), 1U);
+  EXPECT_EQ(count_state(run, State::kReturnOver), 0U);
+  EXPECT_EQ(run.last.result, Result::kTurnedAndReplaced);
+  // The legs are numbered from zero inside their run.
+  std::vector<std::size_t> turn_legs;
+  for (const auto & [s, leg] : run.steps) {
+    if (s == State::kTurn) {turn_legs.push_back(leg);}
+  }
+  EXPECT_EQ(turn_legs, (std::vector<std::size_t>{0U, 1U, 2U, 3U}));
+}
+
+TEST(StagedTurnReplaceMachine, TheStagedLegsAreStraightLinesEvenOnTheWayBack)
+{
+  TurnReplaceMachine machine(staged_config());
+  auto t = machine.begin();
+  while (t.state != State::kForward) {t = machine.dispatch(Event::kSucceeded);}
+  EXPECT_EQ(t.command, TurnReplaceCommand::kMoveLinear);
+  EXPECT_EQ(t.leg_count, 3U);
+  TurnReplaceMachine failing(staged_config());
+  t = failing.begin();
+  while (t.state != State::kTurn) {t = failing.dispatch(Event::kSucceeded);}
+  t = failing.dispatch(Event::kFailed);   // retried once
+  t = failing.dispatch(Event::kFailed);   // then the ladder
+  ASSERT_EQ(t.state, State::kReturnOver);
+  EXPECT_EQ(t.command, TurnReplaceCommand::kMoveLinear);
+}
+
+TEST(StagedTurnReplaceMachine, AFailureAtATurnLegRetracesEveryHeldLegBeforeTheDescent)
+{
+  TurnReplaceMachine machine(staged_config());
+  // Lift, 3 carry legs and 2 turn legs are done: 6 held legs, so 5 legs back to the lift pose.
+  const auto run = drive_staged(machine, State::kTurn, 2U, 99U);
+  EXPECT_EQ(count_state(run, State::kReturnOver), 5U);
+  EXPECT_EQ(count_state(run, State::kReturnDescend), 1U);
+  EXPECT_EQ(run.last.result, Result::kReturnedToOriginal);
+  EXPECT_FALSE(run.last.object_held);
+  EXPECT_FALSE(run.last.reservation_active);
+  std::vector<std::size_t> back;
+  for (const auto & [s, leg] : run.steps) {
+    if (s == State::kReturnOver) {back.push_back(leg);}
+  }
+  EXPECT_EQ(back, (std::vector<std::size_t>{0U, 1U, 2U, 3U, 4U}));
+}
+
+TEST(StagedTurnReplaceMachine, AFailureInTheFirstCarryLegGoesBackDownWithoutAnyReturnLeg)
+{
+  TurnReplaceMachine machine(staged_config());
+  const auto run = drive_staged(machine, State::kForward, 0U, 99U);
+  EXPECT_EQ(count_state(run, State::kReturnOver), 0U);
+  EXPECT_EQ(count_state(run, State::kReturnDescend), 1U);
+  EXPECT_EQ(run.last.result, Result::kReturnedToOriginal);
+}
+
+TEST(StagedTurnReplaceMachine, AFailureAtTheLiftReturnsDownWithoutLegs)
+{
+  TurnReplaceMachine machine(staged_config());
+  const auto run = drive_staged(machine, State::kLift, 0U, 99U);
+  EXPECT_EQ(count_state(run, State::kReturnOver), 0U);
+  EXPECT_EQ(count_state(run, State::kReturnDescend), 1U);
+  EXPECT_EQ(run.last.result, Result::kReturnedToOriginal);
+}
+
+TEST(StagedTurnReplaceMachine, ATransientFailureOfOneLegRetriesThatLegAndTheCycleCompletes)
+{
+  TurnReplaceMachine machine(staged_config());
+  const auto run = drive_staged(machine, State::kForward, 1U, 1U);
+  EXPECT_EQ(count_state(run, State::kForward), 4U);  // three legs plus one retry
+  EXPECT_EQ(run.last.result, Result::kTurnedAndReplaced);
+}
+
+TEST(StagedTurnReplaceMachine, AFailedWayBackReleasesWhereTheProductStandsAndNeverLeavesItHeld)
+{
+  TurnReplaceMachine machine(staged_config());
+  auto t = machine.begin();
+  while (t.state != State::kTurn) {t = machine.dispatch(Event::kSucceeded);}
+  t = machine.dispatch(Event::kFailed);
+  t = machine.dispatch(Event::kFailed);
+  ASSERT_EQ(t.state, State::kReturnOver);
+  t = machine.dispatch(Event::kFailed);
+  t = machine.dispatch(Event::kFailed);
+  EXPECT_EQ(t.state, State::kRelease);
+  while (!machine.terminal()) {t = machine.dispatch(Event::kSucceeded);}
+  EXPECT_EQ(t.result, Result::kDisplacedReleased);
+  EXPECT_FALSE(t.object_held);
+}
+
+TEST(StagedTurnReplaceMachine, ASpotTakenWhileCarryingSendsTheProductBackTheWayItCame)
+{
+  TurnReplaceMachine machine(staged_config());
+  const auto run = drive_staged(machine, State::kRecheckSpot, 0U, 1U, Event::kRefused);
+  EXPECT_EQ(count_state(run, State::kTurn), 0U);
+  EXPECT_EQ(count_state(run, State::kReturnOver), 3U);  // lift + 3 carry legs = 4 held legs, 3 back
+  EXPECT_EQ(run.last.result, Result::kReturnedToOriginal);
+}
+
+TEST(StagedTurnReplaceMachine, ACycleWhosePreGraspFindsNoBranchIsDeclinedNotFailed)
+{
+  TurnReplaceMachine machine(staged_config());
+  const auto run = drive_staged(machine, State::kPreGrasp, 0U, 1U, Event::kDeclined);
+  EXPECT_EQ(run.last.result, Result::kDeclinedUnchanged);
+  EXPECT_FALSE(run.last.object_held);
+  EXPECT_FALSE(run.last.reservation_active);
+  EXPECT_FALSE(run.last.product_displaced);
+  EXPECT_EQ(count_state(run, State::kApproach), 0U);
+  EXPECT_EQ(count_state(run, State::kReleaseReservation), 1U);
+}
+
+TEST(StagedTurnReplaceMachine, ADeclineIsOnlyMeaningfulAtThePreGrasp)
+{
+  TurnReplaceMachine machine(staged_config());
+  auto t = machine.begin();
+  t = machine.dispatch(Event::kDeclined);
+  EXPECT_FALSE(t.accepted);
+}
+
+TEST(StagedTurnReplaceMachine, CancelInTheMiddleOfTheTurnRetracesAndNeverLeavesTheProductHeld)
+{
+  TurnReplaceMachine machine(staged_config());
+  auto t = machine.begin();
+  while (t.state != State::kTurn) {t = machine.dispatch(Event::kSucceeded);}
+  t = machine.dispatch(Event::kSucceeded);  // turn leg 0 done
+  t = machine.dispatch(Event::kCancelRequested);
+  ASSERT_EQ(t.state, State::kReturnOver);
+  EXPECT_EQ(t.leg_count, 4U);  // lift, 3 carry and 1 turn leg: 5 held legs, 4 back
+  while (!machine.terminal()) {t = machine.dispatch(Event::kSucceeded);}
+  EXPECT_EQ(t.result, Result::kReturnedToOriginal);
+  EXPECT_FALSE(t.object_held);
+}
+
+TEST(StagedTurnReplaceMachine, ATurnlessStagingCycleSkipsTheTurnState)
+{
+  TurnReplaceMachine machine(staged_config(3U, 0U));
+  const auto run = drive_staged(machine, State::kDone, 0U, 0U);
+  EXPECT_EQ(count_state(run, State::kTurn), 0U);
+  EXPECT_EQ(run.last.result, Result::kTurnedAndReplaced);
+}
+
+TEST(StagedTurnReplaceMachine, TheUnstagedMachineIsUnchanged)
+{
+  TurnReplaceMachine machine;
+  const auto run = drive_staged(machine, State::kDone, 0U, 0U);
+  EXPECT_EQ(count_state(run, State::kForward), 1U);
+  EXPECT_EQ(count_state(run, State::kTurn), 1U);
+  auto t = TurnReplaceMachine().begin();
+  EXPECT_EQ(t.leg_count, 0U);
 }
 
 }  // namespace

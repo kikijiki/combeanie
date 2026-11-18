@@ -1267,6 +1267,85 @@ TEST(TurnLedger, ClampsEveryTurnToFortyFiveDegrees)
   EXPECT_DOUBLE_EQ(ledger.decide(at, 20.0).turn_deg, 20.0);
 }
 
+// ---- CMB-117B staging policy: stage above 45 degrees or when the in-place spot is refused ----------
+
+TurnPolicy staging_policy()
+{
+  TurnPolicy policy;
+  policy.staging_enabled = true;
+  policy.budget_s = 1000.0;
+  return policy;
+}
+
+TEST(TurnLedgerStaging, StagingIsOffUnlessEnabledAndTheInPlaceClampIsUnchanged)
+{
+  const TurnLedger ledger;
+  const TurnDecision big = ledger.decide(Eigen::Vector2d(0.3, -0.6), 120.0);
+  EXPECT_FALSE(big.staged);
+  EXPECT_DOUBLE_EQ(big.turn_deg, 45.0);
+}
+
+TEST(TurnLedgerStaging, ASuggestionAboveFortyFiveDegreesIsStagedAndBoundedAtSixty)
+{
+  const TurnLedger ledger(staging_policy());
+  const Eigen::Vector2d at(0.3, -0.6);
+  const TurnDecision big = ledger.decide(at, 120.0);
+  EXPECT_EQ(big.kind, TurnDecisionKind::kTurn);
+  EXPECT_TRUE(big.staged);
+  EXPECT_DOUBLE_EQ(big.turn_deg, 60.0);
+  EXPECT_DOUBLE_EQ(ledger.decide(at, -90.0).turn_deg, -60.0);
+  EXPECT_DOUBLE_EQ(ledger.decide(at, 50.0).turn_deg, 50.0);
+  EXPECT_TRUE(ledger.decide(at, 50.0).staged);
+}
+
+TEST(TurnLedgerStaging, ASuggestionUpToFortyFiveDegreesStaysInPlace)
+{
+  const TurnLedger ledger(staging_policy());
+  const TurnDecision small = ledger.decide(Eigen::Vector2d(0.3, -0.6), 45.0);
+  EXPECT_EQ(small.kind, TurnDecisionKind::kTurn);
+  EXPECT_FALSE(small.staged);
+  EXPECT_DOUBLE_EQ(small.turn_deg, 45.0);
+  EXPECT_DOUBLE_EQ(ledger.decide(Eigen::Vector2d(0.3, -0.6), -30.0).turn_deg, -30.0);
+}
+
+TEST(TurnLedgerStaging, AnInPlaceRefusalFallsBackToStagingWithTheSameTurn)
+{
+  TurnLedger ledger(staging_policy());
+  const Eigen::Vector2d at(0.3, -0.6);
+  const TurnDecision fallback = ledger.decide_staged(at, 40.0);
+  EXPECT_EQ(fallback.kind, TurnDecisionKind::kTurn);
+  EXPECT_TRUE(fallback.staged);
+  EXPECT_DOUBLE_EQ(fallback.turn_deg, 40.0);
+  EXPECT_DOUBLE_EQ(ledger.decide_staged(at, 100.0).turn_deg, 60.0);
+}
+
+TEST(TurnLedgerStaging, AProductGetsAtMostTwoStagedCycles)
+{
+  TurnLedger ledger(staging_policy());
+  Eigen::Vector2d at(0.3, -0.6);
+  for (int cycle = 0; cycle < 2; ++cycle) {
+    ASSERT_EQ(ledger.decide(at, 90.0).kind, TurnDecisionKind::kTurn) << cycle;
+    const Eigen::Vector2d next = at + Eigen::Vector2d(-0.5, -0.2);
+    ledger.note_cycle(at, next, 200.0, true, false, true);
+    at = next;
+    EXPECT_EQ(ledger.staged_cycles_of(at), static_cast<std::uint32_t>(cycle + 1));
+  }
+  EXPECT_EQ(ledger.decide(at, 90.0).kind, TurnDecisionKind::kStagedExhausted);
+  EXPECT_EQ(ledger.decide_staged(at, 40.0).kind, TurnDecisionKind::kStagedExhausted);
+  // A small turn in place is still allowed by the staged cap (the turn count and budget decide).
+  EXPECT_EQ(ledger.decide(at, 30.0).kind, TurnDecisionKind::kTurn);
+}
+
+TEST(TurnLedgerStaging, ADeclinedStagedCycleCountsAsASpentTryButNotARefusal)
+{
+  TurnLedger ledger(staging_policy());
+  const Eigen::Vector2d at(0.3, -0.6);
+  ledger.note_cycle(at, at, 12.0, false, false, true);
+  EXPECT_EQ(ledger.staged_cycles_of(at), 1U);
+  // Not refused: a later in-place turn of the product is still decided on its own merits.
+  EXPECT_EQ(ledger.decide(at, 30.0).kind, TurnDecisionKind::kTurn);
+}
+
 TEST(TurnLedger, NoTurnWithoutUsableGuidance)
 {
   const TurnLedger ledger;

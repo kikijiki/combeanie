@@ -15,8 +15,11 @@ namespace
 using State = TurnReplaceState;
 using Command = TurnReplaceCommand;
 
-[[nodiscard]] Command command_for(State state) noexcept
+[[nodiscard]] Command command_for(State state, bool staged) noexcept
 {
+  if (staged && (state == State::kTurn || state == State::kReturnOver)) {
+    return Command::kMoveLinear;
+  }
   switch (state) {
     case State::kValidate: return Command::kValidate;
     case State::kReserve: return Command::kReserve;
@@ -112,6 +115,7 @@ const char * to_string(TurnReplaceResult result) noexcept
     case TurnReplaceResult::kDisplacedReleased: return "displaced_released";
     case TurnReplaceResult::kHeldOperatorRequired: return "held_operator_required";
     case TurnReplaceResult::kCanceled: return "canceled";
+    case TurnReplaceResult::kDeclinedUnchanged: return "declined_unchanged";
   }
   return "unknown";
 }
@@ -124,7 +128,9 @@ TurnReplaceTransition TurnReplaceMachine::snapshot(std::string detail) const
   TurnReplaceTransition t;
   t.accepted = true;
   t.state = state_;
-  t.command = command_for(state_);
+  t.command = command_for(state_, config_.staged);
+  t.leg = leg_;
+  t.leg_count = leg_count_for(state_);
   t.result = result_;
   t.pending_result = pending_result_;
   t.object_held = object_held_;
@@ -134,6 +140,29 @@ TurnReplaceTransition TurnReplaceMachine::snapshot(std::string detail) const
   t.attempt = attempt_;
   t.detail = std::move(detail);
   return t;
+}
+
+std::size_t TurnReplaceMachine::leg_count_for(State state) const noexcept
+{
+  if (!config_.staged) {return 0U;}
+  switch (state) {
+    case State::kForward: return config_.carry_legs;
+    case State::kTurn: return config_.turn_legs;
+    case State::kReturnOver: return return_legs_;
+    default: return 0U;
+  }
+}
+
+TurnReplaceTransition TurnReplaceMachine::begin_return(std::string detail)
+{
+  ladder_active_ = true;
+  returning_ = true;
+  if (!config_.staged) {
+    return enter(State::kReturnOver, std::move(detail));
+  }
+  // Back to the lift pose one leg at a time (the lift itself is undone by the descent), then down.
+  return_legs_ = held_legs_ > 0U ? held_legs_ - 1U : 0U;
+  return enter(return_legs_ > 0U ? State::kReturnOver : State::kReturnDescend, std::move(detail));
 }
 
 TurnReplaceTransition TurnReplaceMachine::status() const
@@ -150,6 +179,7 @@ TurnReplaceTransition TurnReplaceMachine::enter(State next, std::string detail)
 {
   state_ = next;
   attempt_ = 0U;
+  leg_ = 0U;
   return snapshot(std::move(detail));
 }
 
@@ -232,10 +262,8 @@ TurnReplaceTransition TurnReplaceMachine::on_failure(std::string detail)
     case State::kTurn:
     case State::kDescend:
       // Held and over the tray: put it back where it came from.
-      ladder_active_ = true;
-      returning_ = true;
       pending_detail_ = detail;
-      return enter(State::kReturnOver, "failed while held (" + detail + "): returning to the original pose");
+      return begin_return("failed while held (" + detail + "): returning to the original pose");
     case State::kReturnOver:
     case State::kReturnDescend:
       // The way back failed too. Set the product down where it is; the lift is at most a few
@@ -291,16 +319,35 @@ TurnReplaceTransition TurnReplaceMachine::on_success()
       return enter(State::kLift);
     case State::kLift:
       product_displaced_ = true;
+      held_legs_ = 1U;
       return enter(State::kForward);
     case State::kForward:
+      if (config_.staged) {
+        ++held_legs_;
+        if (++leg_ < config_.carry_legs) {
+          attempt_ = 0U;
+          return snapshot("next carry leg");
+        }
+      }
       return enter(State::kRecheckSpot);
     case State::kRecheckSpot:
-      return enter(State::kTurn);
+      return enter(config_.staged && config_.turn_legs == 0U ? State::kDescend : State::kTurn);
     case State::kTurn:
+      if (config_.staged) {
+        ++held_legs_;
+        if (++leg_ < config_.turn_legs) {
+          attempt_ = 0U;
+          return snapshot("next turn leg");
+        }
+      }
       return enter(State::kDescend);
     case State::kDescend:
       return enter(State::kRelease);
     case State::kReturnOver:
+      if (config_.staged && ++leg_ < return_legs_) {
+        attempt_ = 0U;
+        return snapshot("next return leg");
+      }
       return enter(State::kReturnDescend);
     case State::kReturnDescend:
       product_displaced_ = false;
@@ -362,6 +409,15 @@ TurnReplaceTransition TurnReplaceMachine::dispatch(TurnReplaceEvent event, std::
         t.accepted = false;
         return t;
       }
+    case TurnReplaceEvent::kDeclined:
+      if (config_.staged && state_ == State::kPreGrasp) {
+        return finish(TurnReplaceResult::kDeclinedUnchanged, std::move(detail));
+      }
+      {
+        auto t = snapshot("a decline is only valid at the pre-grasp of a staged cycle");
+        t.accepted = false;
+        return t;
+      }
     case TurnReplaceEvent::kIndeterminate:
       // Fail closed and stop commanding: the reservation stays and an operator reconciles.
       result_ = TurnReplaceResult::kHeldOperatorRequired;
@@ -385,9 +441,7 @@ TurnReplaceTransition TurnReplaceMachine::dispatch(TurnReplaceEvent event, std::
         case State::kRecheckSpot:
         case State::kTurn:
         case State::kDescend:
-          ladder_active_ = true;
-          returning_ = true;
-          return enter(State::kReturnOver, "canceled while held: returning to the original pose");
+          return begin_return("canceled while held: returning to the original pose");
         default:
           // Release, detach, retreat and the ladder legs already end in a safe state.
           return snapshot("cancel noted; the current leg ends in a safe state");

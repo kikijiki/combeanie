@@ -156,6 +156,36 @@ def test_an_announced_move_never_takes_another_instances_object_or_two_unexplain
     assert assigner.assign([(0.0, -0.72)])[0].source_object_id == "sim:a"
 
 
+def test_a_staged_product_is_found_again_at_the_announced_spot_far_from_where_it_stood():
+    assigner = HandleAssigner(_manifest())
+    # Carried 0.6 m across the tray: far outside any radius around where it stood.
+    assert assigner.expect_at("sim:a", (-0.55, -0.82), 0.05)
+    out = assigner.assign([(-0.552, -0.821), (0.0, -0.88)])
+    assert [o.source_object_id for o in out] == ["sim:a", "sim:b"]
+    assert assigner.moving() == {}
+    # The reference followed it: the next look binds at the spot and the old place binds nothing.
+    assert assigner.assign([(-0.55, -0.82)])[0].source_object_id == "sim:a"
+    assert assigner.assign([(0.0, -0.80)]) == [None]
+
+
+def test_an_announced_spot_never_takes_a_candidate_outside_its_radius_or_two_inside_it():
+    assigner = HandleAssigner(_manifest())
+    assigner.expect_at("sim:a", (-0.55, -0.82), 0.05)
+    # Something stands 0.2 m from the announced spot: nobody's.
+    assert assigner.assign([(-0.35, -0.82)]) == [None]
+    assert "sim:a" in assigner.moving()
+    # Two unexplained candidates at the spot: not a safe claim.
+    assert assigner.assign([(-0.55, -0.82), (-0.58, -0.84)]) == [None, None]
+    assert "sim:a" in assigner.moving()
+    # A product that never left keeps its handle by the ordinary pose gate: the announced spot adds a
+    # place to look, it does not take the old one away.
+    assert assigner.assign([(0.0, -0.80)])[0].source_object_id == "sim:a"
+
+
+def test_an_announced_spot_of_an_unknown_product_is_ignored():
+    assert not HandleAssigner(_manifest()).expect_at("sim:zzz", (0.0, 0.0), 0.05)
+
+
 def test_an_announced_move_of_an_unknown_product_is_ignored():
     assert not HandleAssigner(_manifest()).expect_move("sim:zzz", 0.12)
 

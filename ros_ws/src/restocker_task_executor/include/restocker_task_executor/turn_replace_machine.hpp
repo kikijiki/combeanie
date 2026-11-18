@@ -80,6 +80,9 @@ enum class TurnReplaceEvent : std::uint8_t
   // no further motion, the reservation stays, an operator is needed.
   kIndeterminate,
   kCancelRequested,
+  // Staged cycles only, valid only at the pre-grasp: the planner found no IK branch that proves the
+  // whole staged chain. Nothing moved; the cycle is declined rather than failed (CMB-117B).
+  kDeclined,
 };
 
 // How the cycle ended. Exactly one is reported, together with held == false except for
@@ -102,6 +105,8 @@ enum class TurnReplaceResult : std::uint8_t
   // The product could not be released. The one case that leaves it held; an operator is needed.
   kHeldOperatorRequired,
   kCanceled,
+  // Staged cycle declined at the pre-grasp (no branch proves the carry and turn). Nothing moved.
+  kDeclinedUnchanged,
 };
 
 [[nodiscard]] const char * to_string(TurnReplaceState state) noexcept;
@@ -113,6 +118,11 @@ struct TurnReplaceConfig
   // Retries of one failed command before the ladder takes over. Gripper and attachment steps get
   // exactly this many; the release is retried because a held product is the one unacceptable end.
   std::size_t max_retries{1U};
+  // CMB-117B staging: the held carry (kForward) and the turn (kTurn) are runs of straight legs, and the failure
+  // ladder retraces the legs already made (kReturnOver, one straight leg per retraced leg) before the descent.
+  bool staged{false};
+  std::size_t carry_legs{3U};
+  std::size_t turn_legs{4U};
 };
 
 struct TurnReplaceTransition
@@ -131,6 +141,9 @@ struct TurnReplaceTransition
   // True while the ladder is returning the product to its original pose.
   bool returning{false};
   std::size_t attempt{0U};
+  // Staged cycles: the leg inside a run (kForward, kTurn, kReturnOver) and the length of that run.
+  std::size_t leg{0U};
+  std::size_t leg_count{0U};
   std::string detail;
 };
 
@@ -153,12 +166,19 @@ private:
   [[nodiscard]] TurnReplaceTransition after_release_success();
   [[nodiscard]] TurnReplaceTransition after_retreat();
   [[nodiscard]] TurnReplaceTransition snapshot(std::string detail) const;
+  // The failure ladder after a failure or cancel while held over the tray.
+  [[nodiscard]] TurnReplaceTransition begin_return(std::string detail);
+  [[nodiscard]] std::size_t leg_count_for(TurnReplaceState state) const noexcept;
   [[nodiscard]] bool held_in_air() const noexcept;
 
   TurnReplaceConfig config_;
   TurnReplaceState state_{TurnReplaceState::kIdle};
   TurnReplaceResult result_{TurnReplaceResult::kNone};
   std::size_t attempt_{0U};
+  std::size_t leg_{0U};
+  // Held legs completed (the lift, the carry legs, the turn legs) and the legs the ladder retraces.
+  std::size_t held_legs_{0U};
+  std::size_t return_legs_{0U};
   bool object_held_{false};
   bool reservation_active_{false};
   bool product_displaced_{false};

@@ -130,10 +130,10 @@ private:
   };
   [[nodiscard]] TurnCycle run_turn_cycle(
     const std::string & source_object_id, const std::string & anchor_lane_id, double turn_deg,
-    const Eigen::Vector3d & from);
+    const Eigen::Vector3d & from, bool staged = false);
   void publish_replaced(
     const std::string & source_object_id, const Eigen::Vector3d & from, const Eigen::Vector3d & to,
-    bool final);
+    bool final, double placed_tolerance_m = 0.0);
   // Folds one leg's first-hand motion evidence into this attempt's result (Milestone 10 §6,
   // Card 052): a leg that never issued a command leaves the prior state untouched, a leg
   // that may have moved clears the not-started claim, and the stop flag takes the leg's own
@@ -209,6 +209,12 @@ private:
   double turn_min_deg_{5.0};
   double turn_expected_cycle_s_{70.0};
   double turn_forward_m_{0.08};
+  // CMB-117B staging (off unless the parameter says so): policy bounds and the identity gate around the spot.
+  bool staging_enabled_{false};
+  double stage_above_deg_{45.0};
+  double staged_turn_bound_deg_{60.0};
+  int max_staged_cycles_per_product_{2};
+  double staged_placed_tolerance_m_{0.05};
   rclcpp_action::Server<SurveyTray>::SharedPtr server_;
   std::thread worker_;
   mutable std::mutex mutex_;

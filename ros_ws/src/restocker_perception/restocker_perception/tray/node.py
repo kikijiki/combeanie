@@ -210,7 +210,15 @@ class LearnedTrayPerception(Node):
                 name, (message.placed.x, message.placed.y) if moved else None
             )
         else:
-            self._assigner.expect_move(name, float(message.expect_within_m))
+            if message.placed_tolerance_m > 0.0:
+                # Staged: the arm's plan says where it is set down, however far from where it stood.
+                self._assigner.expect_at(
+                    name,
+                    (message.placed.x, message.placed.y),
+                    float(message.placed_tolerance_m),
+                )
+            else:
+                self._assigner.expect_move(name, float(message.expect_within_m))
             self._announce_placed(name, message)
         self.get_logger().info(
             f"{name} replaced ({'final' if message.is_final else 'released'}): "

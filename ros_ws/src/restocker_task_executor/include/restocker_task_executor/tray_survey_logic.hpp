@@ -299,6 +299,12 @@ struct TurnPolicy
   double expected_cycle_s{70.0};
   // A product is the same one when a candidate stands this close to where the ledger last saw it.
   double follow_radius_m{0.035};
+  // CMB-117B staging: a suggestion above stage_above_deg (or an in-place refusal) is carried out as a staged cycle
+  // (carry to a free spot, turn up to max_staged_turn_deg, set down), at most max_staged_cycles_per_product times.
+  bool staging_enabled{false};
+  double stage_above_deg{45.0};
+  double max_staged_turn_deg{60.0};
+  std::uint32_t max_staged_cycles_per_product{2U};
 };
 
 enum class TurnDecisionKind : std::uint8_t
@@ -309,6 +315,7 @@ enum class TurnDecisionKind : std::uint8_t
   kTurnsExhausted,
   kBudgetExhausted,
   kRefusedBefore,
+  kStagedExhausted,
 };
 
 struct TurnDecision
@@ -316,6 +323,8 @@ struct TurnDecision
   TurnDecisionKind kind{TurnDecisionKind::kNoGuidance};
   // clamp(suggested, -max, +max), counter-clockwise seen from above; meaningful for kTurn.
   double turn_deg{0.0};
+  // The turn is carried out as a staged cycle.
+  bool staged{false};
 };
 
 [[nodiscard]] const char * turn_decision_name(TurnDecisionKind kind) noexcept;
@@ -330,13 +339,17 @@ public:
 
   [[nodiscard]] TurnDecision decide(
     const Eigen::Vector2d & position, std::optional<double> suggested_deg) const;
+  // The same decision for a staged cycle (the in-place spot was refused): the turn bounded at max_staged_turn_deg.
+  [[nodiscard]] TurnDecision decide_staged(
+    const Eigen::Vector2d & position, std::optional<double> suggested_deg) const;
   // A cycle was spent on the product standing at `from`; it now stands at `to` (the same point
   // when the replacement was refused or failed unchanged). `moved` false and `refused` true make
   // the ledger refuse further turns for the product.
   void note_cycle(
     const Eigen::Vector2d & from, const Eigen::Vector2d & to, double seconds, bool moved,
-    bool refused);
+    bool refused, bool staged = false);
   [[nodiscard]] std::uint32_t turns_of(const Eigen::Vector2d & position) const;
+  [[nodiscard]] std::uint32_t staged_cycles_of(const Eigen::Vector2d & position) const;
   void set_policy(const TurnPolicy & policy) {policy_ = policy;}
   [[nodiscard]] const TurnPolicy & policy() const noexcept {return policy_;}
 
@@ -345,6 +358,7 @@ private:
   {
     Eigen::Vector2d position;
     std::uint32_t turns{0U};
+    std::uint32_t staged_cycles{0U};
     double spent_s{0.0};
     bool refused{false};
   };

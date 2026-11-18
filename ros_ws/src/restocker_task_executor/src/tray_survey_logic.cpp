@@ -688,6 +688,7 @@ const char * turn_decision_name(const TurnDecisionKind kind) noexcept
     case TurnDecisionKind::kTurnsExhausted: return "turn count exhausted";
     case TurnDecisionKind::kBudgetExhausted: return "turn budget exhausted";
     case TurnDecisionKind::kRefusedBefore: return "a turn of this product was refused";
+    case TurnDecisionKind::kStagedExhausted: return "staged cycles exhausted";
   }
   return "unknown";
 }
@@ -722,32 +723,67 @@ const TurnLedger::Entry * TurnLedger::find(const Eigen::Vector2d & position) con
 TurnDecision TurnLedger::decide(
   const Eigen::Vector2d & position, const std::optional<double> suggested_deg) const
 {
+  if (policy_.staging_enabled && suggested_deg && std::isfinite(*suggested_deg) &&
+    std::abs(*suggested_deg) > policy_.stage_above_deg)
+  {
+    return decide_staged(position, suggested_deg);
+  }
   if (!suggested_deg || !std::isfinite(*suggested_deg)) {
-    return {TurnDecisionKind::kNoGuidance, 0.0};
+    return {TurnDecisionKind::kNoGuidance, 0.0, false};
   }
   const double turn = std::clamp(*suggested_deg, -policy_.max_turn_deg, policy_.max_turn_deg);
   if (std::abs(turn) < policy_.min_turn_deg) {
-    return {TurnDecisionKind::kTurnTooSmall, 0.0};
+    return {TurnDecisionKind::kTurnTooSmall, 0.0, false};
   }
   if (const Entry * entry = find(position); entry != nullptr) {
     if (entry->refused) {
-      return {TurnDecisionKind::kRefusedBefore, 0.0};
+      return {TurnDecisionKind::kRefusedBefore, 0.0, false};
     }
     if (entry->turns >= policy_.max_turns_per_product) {
-      return {TurnDecisionKind::kTurnsExhausted, 0.0};
+      return {TurnDecisionKind::kTurnsExhausted, 0.0, false};
     }
     if (entry->spent_s + policy_.expected_cycle_s > policy_.budget_s) {
-      return {TurnDecisionKind::kBudgetExhausted, 0.0};
+      return {TurnDecisionKind::kBudgetExhausted, 0.0, false};
     }
   } else if (policy_.max_turns_per_product == 0U || policy_.expected_cycle_s > policy_.budget_s) {
-    return {TurnDecisionKind::kTurnsExhausted, 0.0};
+    return {TurnDecisionKind::kTurnsExhausted, 0.0, false};
   }
-  return {TurnDecisionKind::kTurn, turn};
+  return {TurnDecisionKind::kTurn, turn, false};
+}
+
+TurnDecision TurnLedger::decide_staged(
+  const Eigen::Vector2d & position, const std::optional<double> suggested_deg) const
+{
+  if (!policy_.staging_enabled || !suggested_deg || !std::isfinite(*suggested_deg)) {
+    return {TurnDecisionKind::kNoGuidance, 0.0, false};
+  }
+  const double turn = std::clamp(
+    *suggested_deg, -policy_.max_staged_turn_deg, policy_.max_staged_turn_deg);
+  if (std::abs(turn) < policy_.min_turn_deg) {
+    return {TurnDecisionKind::kTurnTooSmall, 0.0, false};
+  }
+  if (const Entry * entry = find(position); entry != nullptr) {
+    if (entry->refused) {
+      return {TurnDecisionKind::kRefusedBefore, 0.0, false};
+    }
+    if (entry->staged_cycles >= policy_.max_staged_cycles_per_product) {
+      return {TurnDecisionKind::kStagedExhausted, 0.0, false};
+    }
+    if (entry->turns >= policy_.max_turns_per_product) {
+      return {TurnDecisionKind::kTurnsExhausted, 0.0, false};
+    }
+    if (entry->spent_s + policy_.expected_cycle_s > policy_.budget_s) {
+      return {TurnDecisionKind::kBudgetExhausted, 0.0, false};
+    }
+  } else if (policy_.max_turns_per_product == 0U || policy_.expected_cycle_s > policy_.budget_s) {
+    return {TurnDecisionKind::kTurnsExhausted, 0.0, false};
+  }
+  return {TurnDecisionKind::kTurn, turn, true};
 }
 
 void TurnLedger::note_cycle(
   const Eigen::Vector2d & from, const Eigen::Vector2d & to, const double seconds, const bool moved,
-  const bool refused)
+  const bool refused, const bool staged)
 {
   Entry * entry = nullptr;
   const Entry * known = find(from);
@@ -757,17 +793,26 @@ void TurnLedger::note_cycle(
     }
   }
   if (entry == nullptr) {
-    entries_.push_back(Entry{from, 0U, 0.0, false});
+    entries_.push_back(Entry{from, 0U, 0U, 0.0, false});
     entry = &entries_.back();
   }
   entry->spent_s += std::max(0.0, seconds);
   if (!refused) {
     ++entry->turns;
   }
+  if (staged) {
+    ++entry->staged_cycles;
+  }
   entry->refused = entry->refused || refused;
   if (moved) {
     entry->position = to;
   }
+}
+
+std::uint32_t TurnLedger::staged_cycles_of(const Eigen::Vector2d & position) const
+{
+  const Entry * entry = find(position);
+  return entry != nullptr ? entry->staged_cycles : 0U;
 }
 
 std::uint32_t TurnLedger::turns_of(const Eigen::Vector2d & position) const

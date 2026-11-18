@@ -23,6 +23,9 @@ string anchor_lane_id
 float32 turn_deg
 # Zero takes the node's default (0.08 m). Bounded to [0.02, 0.10] m.
 float32 forward_m
+# CMB-117B. Carry the product to a free spot of the tray (the node chooses it), turn it there by up to 60 degrees
+# and set it down; |turn_deg| <= 60 and forward_m is ignored. The failure ladder retraces the carry.
+bool staged
 ---
 uint8 OUTCOME_UNSET=0
 # Turned and set down at the target spot.
@@ -41,6 +44,8 @@ uint8 OUTCOME_DISPLACED_RELEASED=6
 # leaves it held; an operator is needed.
 uint8 OUTCOME_HELD_OPERATOR_REQUIRED=7
 uint8 OUTCOME_CANCELED=8
+# Staged cycle only: the pre-grasp found no IK branch that proves the carry and the turn. Nothing moved.
+uint8 OUTCOME_DECLINED_UNCHANGED=9
 
 uint8 outcome
 string detail

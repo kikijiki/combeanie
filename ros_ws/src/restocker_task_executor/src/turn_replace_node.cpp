@@ -17,6 +17,7 @@
 // of the tool's arc keeps the product within about a millimetre of its spot.
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -85,6 +86,7 @@ constexpr double kTurnLegDeg = 15.0;
     case TurnReplaceResult::kHeldOperatorRequired:
       return Action::Result::OUTCOME_HELD_OPERATOR_REQUIRED;
     case TurnReplaceResult::kCanceled: return Action::Result::OUTCOME_CANCELED;
+    case TurnReplaceResult::kDeclinedUnchanged: return Action::Result::OUTCOME_DECLINED_UNCHANGED;
     case TurnReplaceResult::kNone: break;
   }
   return Action::Result::OUTCOME_UNSET;
@@ -245,6 +247,8 @@ private:
     geometry_.forward_m = declare("turn.forward_m", geometry_.forward_m);
     geometry_.edge_margin_m = declare("turn.edge_margin_m", geometry_.edge_margin_m);
     geometry_.product_gap_m = declare("turn.product_gap_m", geometry_.product_gap_m);
+    staging_.base = geometry_;
+    staging_.maximum_turn_deg = declare("staging.maximum_turn_deg", 60.0);
     grasp_escape_links_ = declare(
       "grasp_escape_finger_links", std::vector<std::string>{"left_finger", "right_finger"});
   }
@@ -411,6 +415,11 @@ private:
     std::optional<geometry_msgs::msg::Pose> watched_pose;
     // The turn is carried out leg by leg; a retried turn resumes where it stopped.
     std::size_t turn_legs_done{0U};
+    // CMB-117B staging: the carry and turn legs, and the held poses already reached (the failure
+    // ladder retraces them in reverse).
+    bool staged{false};
+    std::optional<StagingPoses> staging;
+    std::vector<Eigen::Isometry3d> visited;
   };
 
   void run_cycle(std::shared_ptr<GoalHandle> handle)
@@ -419,7 +428,13 @@ private:
     operation_generation_ = 0U;
     Cycle cycle;
     cycle.goal = *handle->get_goal();
-    TurnReplaceMachine machine;
+    TurnReplaceConfig machine_config;
+    machine_config.staged = cycle.goal.staged;
+    cycle.staged = cycle.goal.staged;
+    machine_config.carry_legs = 3U;  // retract, slide, advance
+    machine_config.turn_legs = static_cast<std::size_t>(std::ceil(
+        std::abs(static_cast<double>(cycle.goal.turn_deg)) / kTurnLegDeg - 1.0e-9));
+    TurnReplaceMachine machine(machine_config);
     auto transition = machine.begin();
     TurnReplaceTransition last = transition;
     auto feedback = std::make_shared<Action::Feedback>();
@@ -524,14 +539,24 @@ private:
       case TurnReplaceState::kClose: return do_close(cycle);
       case TurnReplaceState::kAttach: return do_attach(cycle);
       case TurnReplaceState::kLift:
-        return motion_step(cycle, cycle.poses->lift, "turn lift", true, false);
+        return staged_held_leg(cycle, cycle.poses->lift, "turn lift");
       case TurnReplaceState::kForward:
+        if (cycle.staged) {return do_staged_carry(cycle, t);}
         return motion_step(cycle, cycle.poses->forward, "turn forward", true, false);
-      case TurnReplaceState::kRecheckSpot: return do_recheck(cycle);
-      case TurnReplaceState::kTurn: return do_turn(cycle);
+      case TurnReplaceState::kRecheckSpot:
+        return cycle.staged ? do_staged_recheck(cycle) : do_recheck(cycle);
+      case TurnReplaceState::kTurn:
+        return cycle.staged ? do_staged_turn(cycle, t) : do_turn(cycle);
       case TurnReplaceState::kDescend:
         return motion_step(cycle, cycle.poses->descended, "turn descend", true, false);
       case TurnReplaceState::kReturnOver:
+        if (cycle.staged) {
+          // One leg back along the way the product came: the held pose before the last one reached.
+          if (cycle.visited.size() < 2U + t.leg) {return fail("no held pose to retrace");}
+          return motion_step(
+            cycle, cycle.visited[cycle.visited.size() - 2U - t.leg],
+            "return leg " + std::to_string(t.leg + 1U), true, false);
+        }
         return motion_step(cycle, cycle.poses->return_over, "return over original spot", true, false);
       case TurnReplaceState::kReturnDescend:
         return motion_step(cycle, cycle.poses->return_descended, "return descend", true, false);
@@ -630,7 +655,11 @@ private:
     cycle.turn_rad = static_cast<double>(cycle.goal.turn_deg) * 3.14159265358979323846 / 180.0;
     cycle.forward_m = cycle.goal.forward_m > 0.0F ? static_cast<double>(cycle.goal.forward_m) :
       geometry_.forward_m;
-    if (const auto bad = validate_turn_request(cycle.goal.turn_deg, cycle.forward_m, geometry_)) {
+    if (cycle.staged) {
+      if (const auto bad = validate_staging_request(cycle.goal.turn_deg, staging_)) {
+        return refuse(*bad);
+      }
+    } else if (const auto bad = validate_turn_request(cycle.goal.turn_deg, cycle.forward_m, geometry_)) {
       return refuse(*bad);
     }
     std::string detail;
@@ -698,6 +727,40 @@ private:
     }
     cycle.grasp = *best;
     cycle.tray_bounds = tray_bounds(cycle.world_from_shelf);
+    if (cycle.staged) {
+      const auto staging_search = choose_staging_spot(
+        best->poses.world_from_grasp_tool0, gripper_geometry_.tool0_from_grasp_center,
+        cycle.turn_rad, cycle.selection->product_envelope.radius_m,
+        other_tray_products(*cycle.snapshot, *object_id, cycle.world_from_shelf), cycle.tray_bounds,
+        staging_);
+      if (!staging_search.choice) {
+        return refuse(staging_search.refusal_detail);
+      }
+      cycle.staging = staging_search.choice->poses;
+      // The common legs of the cycle read these fields; the staged cycle fills them from its own poses.
+      TurnReplacePoses common;
+      common.grasp = cycle.staging->grasp;
+      common.lift = cycle.staging->lift;
+      common.forward = cycle.staging->advance;
+      common.turned = cycle.staging->turned;
+      common.descended = cycle.staging->descended;
+      common.retreat = cycle.staging->retreat;
+      common.return_over = cycle.staging->lift;
+      common.return_descended = cycle.staging->return_descended;
+      common.return_retreat = cycle.staging->return_descended;
+      common.return_retreat.translation() -= staging_.retreat_m * Eigen::Vector3d(
+        cycle.staging->approach_xy.x(), cycle.staging->approach_xy.y(), 0.0);
+      common.set_down_approach_xy = cycle.staging->turned_approach_xy;
+      common.original_xy = cycle.staging->original_xy;
+      common.target_xy = cycle.staging->spot_xy;
+      cycle.poses = common;
+      cycle.spot.verdict = SpotVerdict::kFree;
+      cycle.spot.margin_m = staging_search.choice->margin_m;
+      RCLCPP_INFO(
+        node_->get_logger(), "staging spot (%.3f, %.3f), margin %.3f m, carry via the aisle",
+        cycle.staging->spot_xy.x(), cycle.staging->spot_xy.y(), cycle.spot.margin_m);
+      return ok("staging spot found, margin " + std::to_string(cycle.spot.margin_m) + " m");
+    }
     const auto search = choose_set_down(
       best->poses.world_from_grasp_tool0, gripper_geometry_.tool0_from_grasp_center,
       cycle.turn_rad, cycle.forward_m, cycle.selection->product_envelope.radius_m,
@@ -836,8 +899,95 @@ private:
     goal.required_postcontinuation_linear_egress_pose = cycle.poses->forward;
     goal.required_postcontinuation_gripper_joint_position_m =
       cycle.grasp->planning_hold_joint_position_m;
+    if (cycle.staged && cycle.staging) {
+      // CMB-117B: the same IK branch must also carry the slide, the advance, every turn leg, the set-down
+      // and the retreat (the gate showed the failures there), or the cycle is declined before anything moves.
+      goal.required_postcontinuation_linear_retract_pose = cycle.staging->lift;
+      goal.required_postcontinuation_linear_egress_pose = cycle.staging->retract;
+      goal.required_postcontinuation_extra_poses = {cycle.staging->slide, cycle.staging->advance};
+      const std::size_t legs = static_cast<std::size_t>(std::ceil(
+          std::abs(static_cast<double>(cycle.goal.turn_deg)) / kTurnLegDeg - 1.0e-9));
+      for (std::size_t leg = 0U; leg < legs; ++leg) {
+        const auto pose = staging_turn_pose(
+          cycle.staging->grasp, gripper_geometry_.tool0_from_grasp_center, *cycle.staging,
+          cycle.turn_rad, static_cast<double>(leg + 1U) / static_cast<double>(legs));
+        if (!pose) {return fail("turn leg could not be derived");}
+        goal.required_postcontinuation_extra_poses.push_back(*pose);
+      }
+      goal.required_postcontinuation_extra_poses.push_back(cycle.staging->descended);
+      goal.required_postcontinuation_extra_poses.push_back(cycle.staging->retreat);
+    }
     goal.free_space_plan_candidates = 4U;
-    return motion_verdict(run_motion(std::move(goal)));
+    const auto verdict = motion_verdict(run_motion(std::move(goal)));
+    if (cycle.staged && verdict.event != TurnReplaceEvent::kSucceeded &&
+      verdict.detail.find("none was retained") != std::string::npos)
+    {
+      return StepVerdict{TurnReplaceEvent::kDeclined, verdict.detail};
+    }
+    return verdict;
+  }
+
+  // A held straight leg of a staged cycle; the pose reached is remembered for the ladder.
+  [[nodiscard]] StepVerdict staged_held_leg(
+    Cycle & cycle, const Eigen::Isometry3d & target, const std::string & label)
+  {
+    const auto verdict = motion_step(cycle, target, label, true, false);
+    if (cycle.staged && verdict.event == TurnReplaceEvent::kSucceeded) {
+      cycle.visited.push_back(target);
+    }
+    return verdict;
+  }
+
+  [[nodiscard]] StepVerdict do_staged_carry(Cycle & cycle, const TurnReplaceTransition & t)
+  {
+    const std::array<const Eigen::Isometry3d *, 3> legs{
+      &cycle.staging->retract, &cycle.staging->slide, &cycle.staging->advance};
+    if (t.leg >= legs.size()) {return fail("carry leg out of range");}
+    static const char * const names[] = {"carry retract", "carry slide", "carry advance"};
+    return staged_held_leg(cycle, *legs[t.leg], names[t.leg]);
+  }
+
+  [[nodiscard]] StepVerdict do_staged_turn(Cycle & cycle, const TurnReplaceTransition & t)
+  {
+    const auto pose = staging_turn_pose(
+      cycle.staging->grasp, gripper_geometry_.tool0_from_grasp_center, *cycle.staging,
+      cycle.turn_rad, static_cast<double>(t.leg + 1U) / static_cast<double>(t.leg_count));
+    if (!pose) {return fail("turn leg could not be derived");}
+    return staged_held_leg(cycle, *pose, "staged turn leg " + std::to_string(t.leg + 1U));
+  }
+
+  // The staging spot against a fresh snapshot, with the product in the air: the turned hand, the
+  // withdrawal and the product's own footprint against every other tray product.
+  [[nodiscard]] StepVerdict do_staged_recheck(Cycle & cycle)
+  {
+    std::string detail;
+    const auto snapshot = read_snapshot(detail);
+    if (!snapshot) {
+      return StepVerdict{TurnReplaceEvent::kFailed, detail};
+    }
+    cycle.snapshot = *snapshot;
+    const auto others = other_tray_products(*snapshot, cycle.selection->object_id, cycle.world_from_shelf);
+    const double radius = cycle.selection->product_envelope.radius_m;
+    for (const auto & other : others) {
+      const double gap = (other.center - cycle.staging->spot_xy).norm() - other.radius_m - radius;
+      if (gap < staging_.carry_gap_m) {
+        return StepVerdict{
+          TurnReplaceEvent::kRefused, "a product now stands at the staging spot (" + other.id + ")"};
+      }
+    }
+    const auto turn = check_hand_turn(
+      cycle.staging->spot_xy, cycle.staging->approach_xy, cycle.turn_rad, others, staging_);
+    if (turn.verdict != SpotVerdict::kFree) {
+      return StepVerdict{TurnReplaceEvent::kRefused, "the turned hand is no longer clear: " + turn.detail};
+    }
+    const auto retreat = check_hand_retreat(
+      cycle.staging->spot_xy, cycle.staging->turned_approach_xy, others, staging_);
+    if (retreat.verdict != SpotVerdict::kFree) {
+      return StepVerdict{TurnReplaceEvent::kRefused, "the withdrawal is no longer clear: " + retreat.detail};
+    }
+    cycle.spot.verdict = SpotVerdict::kFree;
+    cycle.spot.margin_m = std::min(turn.margin_m, retreat.margin_m);
+    return ok("staging spot still free, margin " + std::to_string(cycle.spot.margin_m) + " m");
   }
 
   // One straight segment. `held` bounds the held product's tilt; `escape` is the scoped contact
@@ -1158,6 +1308,7 @@ private:
   SelectionConfig selection_;
   GraspGenerationConfig grasp_;
   TurnReplaceGeometryConfig geometry_;
+  StagingConfig staging_;
   double pregrasp_margin_m_{0.005};
   std::chrono::milliseconds planning_time_{20000};
   std::chrono::milliseconds segment_wait_{240000};

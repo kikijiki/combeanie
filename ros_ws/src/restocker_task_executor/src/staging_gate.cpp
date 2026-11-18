@@ -823,6 +823,7 @@ private:
         pre.required_postcontinuation_extra_poses.push_back(*turn_pose);
       }
       pre.required_postcontinuation_extra_poses.push_back(poses->descended);
+      if (retreat_in_chain_) {pre.required_postcontinuation_extra_poses.push_back(poses->retreat);}
     }
     pre.free_space_plan_candidates = 4U;
     if (!leg(rig, "pre_grasp", pregrasp, MotionPathKind::kFreeSpace, false, false, pre)) {return finish(rig);}
@@ -904,6 +905,7 @@ private:
   bool pad_{false};
   double turn_bound_deg_{90.0};
   bool chain_turn_{true};
+  bool retreat_in_chain_{true};
   std::string only_product_;
   std::string workcell_description_;
   std::chrono::milliseconds planning_time_{20000};

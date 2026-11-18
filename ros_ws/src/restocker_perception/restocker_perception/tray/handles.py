@@ -82,6 +82,9 @@ class HandleAssigner:
         self.refusals: dict[str, int] = {"outside": 0, "ambiguous": 0, "contested": 0}
         # source_object_id -> search radius, for products announced as moving.
         self._moving: dict[str, float] = {}
+        # source_object_id -> where it is announced to be (staged products), searched instead of
+        # the place it stood.
+        self._moving_at: dict[str, tuple[float, float]] = {}
 
     def expect_move(self, source_object_id: str, radius_m: float) -> bool:
         """Let the instance be found again within ``radius_m`` of its reference."""
@@ -90,9 +93,24 @@ class HandleAssigner:
         self._moving[source_object_id] = float(radius_m)
         return True
 
+    def expect_at(
+        self, source_object_id: str, centre: tuple[float, float], radius_m: float
+    ) -> bool:
+        """Let the instance be found again within ``radius_m`` of ``centre``, wherever it stood.
+
+        A product carried to a staging spot far from its column cannot be found by a radius around
+        where it stood (that radius would contain its neighbours): the arm's own plan says where it
+        is being set down, and only the candidate standing there is claimed.
+        """
+        if not self.expect_move(source_object_id, radius_m):
+            return False
+        self._moving_at[source_object_id] = (float(centre[0]), float(centre[1]))
+        return True
+
     def settle_move(self, source_object_id: str, centre: tuple[float, float] | None) -> None:
         """The product was set down at ``centre`` (None: it did not move): end the search."""
         self._moving.pop(source_object_id, None)
+        self._moving_at.pop(source_object_id, None)
         if centre is None:
             return
         for inst in self._instances:
@@ -115,7 +133,7 @@ class HandleAssigner:
             )
             if index is None or index in proposed:
                 continue
-            ref = self._instances[index].reference
+            ref = self._moving_at.get(source_id, self._instances[index].reference)
             options = sorted(
                 (math.hypot(cx - ref[0], cy - ref[1]), c)
                 for c, (cx, cy) in enumerate(centres)
@@ -132,6 +150,7 @@ class HandleAssigner:
             if len(options) == 1:
                 proposed[options[0][1]] = index
                 del self._moving[source_id]
+                self._moving_at.pop(source_id, None)
 
     def assign(self, centres: list[tuple[float, float]]) -> list[ManifestObject | None]:
         """The instance each centre takes, decided against the references at the start."""

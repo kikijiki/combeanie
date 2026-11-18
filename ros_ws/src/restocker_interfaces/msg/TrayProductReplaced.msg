@@ -8,4 +8,7 @@ string source_object_id
 geometry_msgs/Point origin
 geometry_msgs/Point placed
 float64 expect_within_m
+# CMB-117B staging. When positive, the product is being set down at placed, possibly far from origin: the
+# identity duty searches only within this radius of placed (HandleAssigner.expect_at), not around origin.
+float64 placed_tolerance_m
 bool is_final

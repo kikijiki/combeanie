@@ -1197,15 +1197,28 @@ TraySurveyNode::TurnCycle TraySurveyNode::run_turn_cycle(
   goal.forward_m = static_cast<float>(turn_forward_m_);
   goal.staged = staged;
   auto announced = std::make_shared<std::atomic<bool>>(false);
+  // The planned spot is announced only after the set-down descent: a ladder release (return descent) leaves the
+  // product where it stood, and a hint at the planned spot would put it somewhere it is not (pilot 2, 006_01).
+  // 0 nothing yet, 1 descending, 2 the set-down descent finished (release follows it), -1 the ladder took over.
+  auto descended = std::make_shared<std::atomic<int>>(0);
   rclcpp_action::Client<TurnReplace>::SendGoalOptions options;
   // From the detach on, the product may be found at its new place: the identity duty is told so
   // it keeps naming the object there while the replace waits for the world state to re-track it.
   options.feedback_callback =
-    [this, announced, source_object_id, from, staged](
+    [this, announced, descended, source_object_id, from, staged](
 
     rclcpp_action::ClientGoalHandle<TurnReplace>::SharedPtr,
     const std::shared_ptr<const TurnReplace::Feedback> feedback) {
-      if (feedback && !announced->load() &&
+      if (feedback) {
+        if (feedback->state == "descend") {
+          descended->store(1);
+        } else if (feedback->state == "release" && descended->load() == 1) {
+          descended->store(2);
+        } else if (feedback->state.rfind("return", 0) == 0) {
+          descended->store(-1);
+        }
+      }
+      if (feedback && !announced->load() && descended->load() == 2 &&
         (feedback->state == "detach" || feedback->state == "retreat" ||
         feedback->state == "await_retrack"))
       {

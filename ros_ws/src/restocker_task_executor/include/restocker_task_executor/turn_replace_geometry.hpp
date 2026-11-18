@@ -189,6 +189,10 @@ struct StagingConfig
   // The spot must be at least this far from the original pose.
   double minimum_spot_distance_m{0.15};
   double search_step_m{0.02};
+  // The ranked alternatives the search returns (the best first): the executor tries the next one when the planner
+  // finds no IK branch that proves the carry and the turn of a spot. Distinct means at least this far apart.
+  std::size_t candidate_count{3U};
+  double candidate_separation_m{0.10};
 };
 
 [[nodiscard]] std::optional<std::string> validate_staging_request(
@@ -267,6 +271,8 @@ struct StagingChoice
 struct StagingSearch
 {
   std::optional<StagingChoice> choice;
+  // The best candidates in rank order, at most candidate_count and at least candidate_separation_m apart; the first is `choice`.
+  std::vector<StagingChoice> ranked;
   // Candidates examined, and how many each check refused (for the refusal detail and the gate record).
   std::size_t examined{0U};
   std::size_t refused_spot{0U};

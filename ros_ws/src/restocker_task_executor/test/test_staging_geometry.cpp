@@ -297,5 +297,67 @@ TEST(StagingGeometry, ThePositiveTurnStagesOnTheNegativeXSideAndTheNegativeTurnO
   EXPECT_GT(negative.choice->spot_xy.x(), 0.45);
 }
 
+// CMB-117B: a pre-grasp that finds no IK branch for the chain of one spot (6 of 11 staged cycles of the full pilot)
+// is retried at the next spot of a ranked list: distinct, each one passing every geometry check.
+TEST(StagingGeometry, RankedCandidatesStartWithTheChoiceAreDistinctAndEachRechecksClean)
+{
+  const StagingConfig config;
+  std::size_t pairs = 0U;
+  std::size_t with_alternative = 0U;
+  for (const auto & layout : staging_test::kDevLayouts) {
+    for (int i = 0; i < layout.count; ++i) {
+      const auto & product = layout.products[i];
+      if (is_box(product) || !is_front(layout, i)) {continue;}
+      const auto others = others_of(layout, i);
+      for (const double sign : {1.0, -1.0}) {
+        const double turn = sign * kPi / 3.0;
+        const auto search = choose_staging_spot(
+          grasp_tool0(product.x, product.y), tool0_from_center(), turn, product.radius, others,
+          tray(), config);
+        if (!search.choice) {
+          EXPECT_TRUE(search.ranked.empty());
+          continue;
+        }
+        ++pairs;
+        ASSERT_FALSE(search.ranked.empty());
+        EXPECT_LE(search.ranked.size(), config.candidate_count);
+        EXPECT_NEAR((search.ranked.front().spot_xy - search.choice->spot_xy).norm(), 0.0, 1e-9);
+        if (search.ranked.size() > 1U) {++with_alternative;}
+        for (std::size_t a = 0U; a < search.ranked.size(); ++a) {
+          const auto & candidate = search.ranked[a];
+          EXPECT_EQ(
+            check_target_spot(candidate.spot_xy, product.radius, others, tray(), config.base).verdict,
+            SpotVerdict::kFree) << layout.seed << " " << product.id;
+          EXPECT_EQ(
+            check_hand_turn(candidate.spot_xy, candidate.poses.approach_xy, turn, others, config).verdict,
+            SpotVerdict::kFree) << layout.seed << " " << product.id;
+          EXPECT_EQ(
+            check_carry(
+              candidate.poses.carry_xy, candidate.poses.approach_xy, product.radius, others,
+              config).verdict, SpotVerdict::kFree) << layout.seed << " " << product.id;
+          for (std::size_t b = a + 1U; b < search.ranked.size(); ++b) {
+            EXPECT_GE(
+              (candidate.spot_xy - search.ranked[b].spot_xy).norm(), config.candidate_separation_m - 1e-9);
+          }
+        }
+      }
+    }
+  }
+  std::printf("at 60 degrees: %zu of %zu requests have a second spot\n", with_alternative, pairs);
+  EXPECT_GT(with_alternative, pairs / 2U);
+}
+
+TEST(StagingGeometry, ACandidateCountOfOneKeepsTheSingleChoice)
+{
+  StagingConfig config;
+  config.candidate_count = 1U;
+  const auto & layout = staging_test::kDevLayouts[0];
+  const auto & product = layout.products[0];
+  const auto search = choose_staging_spot(
+    grasp_tool0(product.x, product.y), tool0_from_center(), kPi / 3.0, product.radius,
+    others_of(layout, 0), tray(), config);
+  if (search.choice) {EXPECT_EQ(search.ranked.size(), 1U);}
+}
+
 }  // namespace
 }  // namespace restocker_task_executor

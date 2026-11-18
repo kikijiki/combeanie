@@ -419,6 +419,8 @@ private:
     // ladder retraces them in reverse).
     bool staged{false};
     std::optional<StagingPoses> staging;
+    // The ranked staging spots (best first); a pre-grasp that finds no IK branch for one spot's chain tries the next.
+    std::vector<StagingChoice> ranked_spots;
     std::vector<Eigen::Isometry3d> visited;
   };
 
@@ -647,6 +649,34 @@ private:
     return others;
   }
 
+  // Makes one ranked staging spot the cycle's: the common legs of the cycle read cycle.poses, the staged legs
+  // cycle.staging.
+  void apply_staging_choice(Cycle & cycle, const StagingChoice & choice)
+  {
+    cycle.staging = choice.poses;
+    TurnReplacePoses common;
+    common.grasp = cycle.staging->grasp;
+    common.lift = cycle.staging->lift;
+    common.forward = cycle.staging->advance;
+    common.turned = cycle.staging->turned;
+    common.descended = cycle.staging->descended;
+    common.retreat = cycle.staging->retreat;
+    common.return_over = cycle.staging->lift;
+    common.return_descended = cycle.staging->return_descended;
+    common.return_retreat = cycle.staging->return_descended;
+    common.return_retreat.translation() -= staging_.retreat_m * Eigen::Vector3d(
+      cycle.staging->approach_xy.x(), cycle.staging->approach_xy.y(), 0.0);
+    common.set_down_approach_xy = cycle.staging->turned_approach_xy;
+    common.original_xy = cycle.staging->original_xy;
+    common.target_xy = cycle.staging->spot_xy;
+    cycle.poses = common;
+    cycle.spot.verdict = SpotVerdict::kFree;
+    cycle.spot.margin_m = choice.margin_m;
+    RCLCPP_INFO(
+      node_->get_logger(), "staging spot (%.3f, %.3f), margin %.3f m, carry via the aisle",
+      cycle.staging->spot_xy.x(), cycle.staging->spot_xy.y(), cycle.spot.margin_m);
+  }
+
   [[nodiscard]] StepVerdict do_validate(Cycle & cycle)
   {
     const auto refuse = [](std::string detail) {
@@ -736,29 +766,9 @@ private:
       if (!staging_search.choice) {
         return refuse(staging_search.refusal_detail);
       }
-      cycle.staging = staging_search.choice->poses;
-      // The common legs of the cycle read these fields; the staged cycle fills them from its own poses.
-      TurnReplacePoses common;
-      common.grasp = cycle.staging->grasp;
-      common.lift = cycle.staging->lift;
-      common.forward = cycle.staging->advance;
-      common.turned = cycle.staging->turned;
-      common.descended = cycle.staging->descended;
-      common.retreat = cycle.staging->retreat;
-      common.return_over = cycle.staging->lift;
-      common.return_descended = cycle.staging->return_descended;
-      common.return_retreat = cycle.staging->return_descended;
-      common.return_retreat.translation() -= staging_.retreat_m * Eigen::Vector3d(
-        cycle.staging->approach_xy.x(), cycle.staging->approach_xy.y(), 0.0);
-      common.set_down_approach_xy = cycle.staging->turned_approach_xy;
-      common.original_xy = cycle.staging->original_xy;
-      common.target_xy = cycle.staging->spot_xy;
-      cycle.poses = common;
-      cycle.spot.verdict = SpotVerdict::kFree;
-      cycle.spot.margin_m = staging_search.choice->margin_m;
-      RCLCPP_INFO(
-        node_->get_logger(), "staging spot (%.3f, %.3f), margin %.3f m, carry via the aisle",
-        cycle.staging->spot_xy.x(), cycle.staging->spot_xy.y(), cycle.spot.margin_m);
+      cycle.ranked_spots = staging_search.ranked;
+      if (cycle.ranked_spots.empty()) {cycle.ranked_spots.push_back(*staging_search.choice);}
+      apply_staging_choice(cycle, cycle.ranked_spots.front());
       return ok("staging spot found, margin " + std::to_string(cycle.spot.margin_m) + " m");
     }
     const auto search = choose_set_down(
@@ -885,7 +895,25 @@ private:
       std::string(motion_outcome_name(completion.outcome)) + ": " + completion.detail);
   }
 
+  // The pre-grasp of a staged cycle tries the ranked spots in turn: a spot whose carry and turn no IK branch can
+  // prove is not a failure of the cycle, the next one may be reachable (CMB-117B decline analysis). The
+  // cycle is declined only when every ranked spot found no branch. Nothing moves in between.
   [[nodiscard]] StepVerdict do_pregrasp(Cycle & cycle)
+  {
+    StepVerdict verdict = do_pregrasp_once(cycle);
+    for (std::size_t index = 1U;
+      cycle.staged && verdict.event == TurnReplaceEvent::kDeclined && index < cycle.ranked_spots.size();
+      ++index)
+    {
+      RCLCPP_INFO(
+        node_->get_logger(), "no IK branch proves the carry and turn at that spot; trying the next ranked spot");
+      apply_staging_choice(cycle, cycle.ranked_spots[index]);
+      verdict = do_pregrasp_once(cycle);
+    }
+    return verdict;
+  }
+
+  [[nodiscard]] StepVerdict do_pregrasp_once(Cycle & cycle)
   {
     MotionGoal goal = base_goal(cycle.grasp->poses.world_from_pregrasp_tool0, "turn pre-grasp");
     goal.path = MotionPathKind::kFreeSpace;

@@ -181,6 +181,8 @@ struct RunRecord
   double spot_x{0.0};
   double spot_y{0.0};
   double margin_m{0.0};
+  int spots_tried{0};
+  int declined_spots{0};
   bool complete{false};
   std::string failed_leg;
   std::vector<LegRecord> legs;
@@ -212,6 +214,17 @@ public:
     chain_turn_ = declare<bool>("chain_turn", true);
     retreat_in_chain_ = declare<bool>("retreat_in_chain", true);
     chain_upto_ = declare<int>("chain_upto", -1);
+    ik_attempts_ = static_cast<std::size_t>(declare<int64_t>("ik_attempts", 0));
+    rail_limit_m_ = declare<double>("rail_limit_m", 0.0);
+    rail_offset_m_ = declare<double>("rail_offset_m", 0.0);
+    rail_mode_ = static_cast<int>(declare<int64_t>("rail_mode", 0));
+    spot_ignores_others_ = declare<bool>("spot_ignores_others", false);
+    spot_candidates_ = static_cast<std::size_t>(declare<int64_t>("spot_candidates", 1));
+    replay_cases_ = declare<std::vector<std::string>>("replay_cases", std::vector<std::string>{});
+    repeats_ = static_cast<int>(declare<int64_t>("repeats", 1));
+    replay_cases_.erase(
+      std::remove_if(replay_cases_.begin(), replay_cases_.end(), [](const std::string & c) {return c.empty();}),
+      replay_cases_.end());
     workcell_description_ = declare<std::string>("workcell_description", "");
     const auto catalog_path = declare<std::string>("product_catalog_path", "");
     const auto geometry_path = declare<std::string>("workcell_geometry_path", "");
@@ -260,6 +273,69 @@ public:
       return 2;
     }
     std::ofstream out(out_path_, std::ios::app);
+    // Replay of cases recorded from a simulator run: "seed;source;turn_deg;remove=a,b;move=src:x:y,src:x:y".
+    for (const auto & text : replay_cases_) {
+      std::vector<std::string> parts;
+      {
+        std::stringstream stream(text);
+        std::string piece;
+        while (std::getline(stream, piece, ';')) {parts.push_back(piece);}
+      }
+      if (parts.size() < 3U) {continue;}
+      const int seed = std::stoi(parts[0]);
+      if (!load_scene(seed)) {return 3;}
+      forced_spot_.reset();
+      hidden_.clear();
+      for (std::size_t k = 3U; k < parts.size(); ++k) {
+        const auto split = [](const std::string & value, char separator) {
+            std::vector<std::string> pieces;
+            std::stringstream stream(value);
+            std::string piece;
+            while (std::getline(stream, piece, separator)) {pieces.push_back(piece);}
+            return pieces;
+          };
+        if (parts[k].rfind("hide=", 0) == 0) {
+          for (const auto & name : split(parts[k].substr(5), ',')) {hidden_.insert(name);}
+        } else if (parts[k].rfind("spot=", 0) == 0) {
+          const auto fields = split(parts[k].substr(5), ':');
+          if (fields.size() == 2U) {
+            forced_spot_ = Eigen::Vector2d(std::stod(fields[0]), std::stod(fields[1]));
+          }
+        } else if (parts[k].rfind("remove=", 0) == 0) {
+          for (const auto & name : split(parts[k].substr(7), ',')) {
+            scene_.erase(
+              std::remove_if(scene_.begin(), scene_.end(), [&](const ScenarioProduct & p) {return p.source == name;}),
+              scene_.end());
+          }
+        } else if (parts[k].rfind("move=", 0) == 0) {
+          for (const auto & entry : split(parts[k].substr(5), ',')) {
+            const auto fields = split(entry, ':');
+            // "sim:stock_x:x:y" -> source "sim:stock_x"
+            if (fields.size() != 4U) {continue;}
+            const std::string name = fields[0] + ":" + fields[1];
+            for (auto & p : scene_) {
+              if (p.source == name) {
+                p.pose.translation().x() = std::stod(fields[2]);
+                p.pose.translation().y() = std::stod(fields[3]);
+              }
+            }
+          }
+        }
+      }
+      for (const auto & p : scene_) {
+        if (p.source != parts[1]) {continue;}
+        for (int repeat = 0; repeat < repeats_; ++repeat) {
+          RunRecord record = run_cycle(seed, p, "forward", std::stod(parts[2]));
+          out << to_json(record) << std::endl;
+          RCLCPP_INFO(
+            node_->get_logger(), "RESULT replay seed %d %s turn %+.0f: %s%s", record.seed, record.product.c_str(),
+            record.turn_deg,
+            record.geometry_refused ? "GEOMETRY_REFUSED" : (record.complete ? "COMPLETE" : "FAILED at "),
+            record.failed_leg.c_str());
+        }
+      }
+    }
+    if (!replay_cases_.empty()) {return 0;}
     for (const auto seed : seeds_) {
       if (!load_scene(static_cast<int>(seed))) {return 3;}
       const auto picks = pick_products();
@@ -499,7 +575,8 @@ private:
     out << "{\"seed\":" << r.seed << ",\"product\":\"" << json_escape(r.product) << "\",\"mode\":\"" << r.mode
         << "\",\"turn_deg\":" << r.turn_deg << ",\"geometry_refused\":" << (r.geometry_refused ? "true" : "false")
         << ",\"refusal\":\"" << json_escape(r.refusal) << "\",\"spot\":[" << r.spot_x << "," << r.spot_y
-        << "],\"margin_m\":" << r.margin_m << ",\"complete\":" << (r.complete ? "true" : "false")
+        << "],\"margin_m\":" << r.margin_m << ",\"spots_tried\":" << r.spots_tried
+        << ",\"declined_spots\":" << r.declined_spots << ",\"complete\":" << (r.complete ? "true" : "false")
         << ",\"failed_leg\":\"" << json_escape(r.failed_leg) << "\",\"legs\":[";
     for (std::size_t i = 0; i < r.legs.size(); ++i) {
       const auto & l = r.legs[i];
@@ -745,6 +822,7 @@ private:
     std::vector<TrayFootprint> others;
     for (const auto & p : scene_) {
       if (p.source == product.source || p.source.find("stock_") == std::string::npos) {continue;}
+      if (hidden_.count(p.source) != 0U) {continue;}
       others.push_back(TrayFootprint{p.source, p.pose.translation().head<2>(), p.radius});
     }
     Eigen::AlignedBox2d bounds;
@@ -753,11 +831,15 @@ private:
         static_cast<Eigen::AlignedBox3d::CornerType>(corner));
       bounds.extend(Eigen::Vector2d(p.x(), p.y()));
     }
-    const StagingConfig config;
+    StagingConfig config;
+    config.candidate_count = std::max<std::size_t>(spot_candidates_, 1U);
     std::optional<StagingPoses> poses;
-    if (pad_) {
-      // A dedicated pad: free area beside the tray, on the side the turn swings the approach toward.
-      const Eigen::Vector2d spot(turn_deg > 0.0 ? -0.95 : 0.95, -0.80);
+    std::vector<StagingPoses> candidates;
+    if (pad_ || forced_spot_) {
+      // A dedicated pad: free area beside the tray, on the side the turn swings the approach toward; or the spot a
+      // simulator run chose (replay), with the aisle line this scene's products give.
+      const Eigen::Vector2d spot = forced_spot_ ? *forced_spot_ :
+        Eigen::Vector2d(turn_deg > 0.0 ? -0.95 : 0.95, -0.80);
       double aisle_t = product.pose.translation().y() + config.minimum_retract_m;
       for (const auto & o : others) {
         aisle_t = std::max(
@@ -766,9 +848,22 @@ private:
       }
       poses = build_staging_poses(grasp, tool0_from_center, spot, aisle_t, turn_rad, config);
       record.margin_m = 0.0;
+      if (poses) {candidates.push_back(*poses);}
+      if (forced_spot_ && spot_candidates_ > 1U) {
+        // The simulator's spot first, then the alternatives this scene's search ranks.
+        const auto more = choose_staging_spot(grasp, tool0_from_center, turn_rad, product.radius, others, bounds, config);
+        for (const auto & alternative : more.ranked) {
+          if ((alternative.spot_xy - spot).norm() >= config.candidate_separation_m &&
+            candidates.size() < spot_candidates_)
+          {
+            candidates.push_back(alternative.poses);
+          }
+        }
+      }
     } else {
       const auto search = choose_staging_spot(
-        grasp, tool0_from_center, turn_rad, product.radius, others, bounds, config);
+        grasp, tool0_from_center, turn_rad, product.radius,
+        spot_ignores_others_ ? std::vector<TrayFootprint>{} : others, bounds, config);
       if (!search.choice) {
         record.geometry_refused = true;
         record.refusal = search.refusal_detail;
@@ -776,6 +871,7 @@ private:
       }
       poses = search.choice->poses;
       record.margin_m = search.choice->margin_m;
+      for (const auto & ranked : search.ranked) {candidates.push_back(ranked.poses);}
     }
     if (!poses) {
       record.geometry_refused = true;
@@ -802,7 +898,16 @@ private:
     }
     std::this_thread::sleep_for(1500ms);
 
-    // Pre-grasp with the continuations of do_pregrasp.
+    // Pre-grasp with the continuations of do_pregrasp, at each ranked spot until one has an IK branch.
+    for (std::size_t candidate_index = 0U; candidate_index < std::max<std::size_t>(candidates.size(), 1U);
+      ++candidate_index)
+    {
+    if (!candidates.empty()) {
+      poses = candidates[candidate_index];
+      record.spot_x = poses->spot_xy.x();
+      record.spot_y = poses->spot_xy.y();
+    }
+    ++record.spots_tried;
     MotionGoal pre;
     Eigen::Isometry3d pregrasp = grasp;
     pregrasp.translation() -= kPregraspDistance * approach;
@@ -831,7 +936,26 @@ private:
       }
     }
     pre.free_space_plan_candidates = 4U;
-    if (!leg(rig, "pre_grasp", pregrasp, MotionPathKind::kFreeSpace, false, false, pre)) {return finish(rig);}
+    pre.continuation_ik_attempts = ik_attempts_;
+    if (rail_limit_m_ > 0.0) {
+      const double gx = grasp.translation().x();
+      const double sx = poses->spot_xy.x();
+      pre.continuation_rail_seed_m = (rail_mode_ == 1 ? sx : (rail_mode_ == 2 ? 0.5 * (gx + sx) : gx)) + rail_offset_m_;
+      pre.continuation_rail_limit_m = rail_limit_m_;
+    }
+    if (!leg(rig, "pre_grasp", pregrasp, MotionPathKind::kFreeSpace, false, false, pre)) {
+      // No IK branch proves the chain of this spot: nothing moved; try the next ranked spot.
+      const bool no_branch = rig.record.failed_leg.find("none was retained") != std::string::npos;
+      if (no_branch && candidate_index + 1U < candidates.size()) {
+        ++record.declined_spots;
+        rig.record.legs.clear();
+        rig.record.failed_leg.clear();
+        continue;
+      }
+      return finish(rig);
+    }
+    break;
+    }
     fake_->set_fingers(rig.open_joint);
     std::this_thread::sleep_for(300ms);
     if (!leg(rig, "approach", grasp, MotionPathKind::kLinear, false, false)) {return finish(rig);}
@@ -912,6 +1036,16 @@ private:
   bool chain_turn_{true};
   bool retreat_in_chain_{true};
   int chain_upto_{-1};
+  std::size_t ik_attempts_{0U};
+  double rail_limit_m_{0.0};
+  double rail_offset_m_{0.0};
+  std::size_t spot_candidates_{1U};
+  bool spot_ignores_others_{false};  // the spot search sees no neighbours (what the node saw when nothing was fresh)
+  int rail_mode_{0};  // 0 seed at the grasp x, 1 at the spot x, 2 midway
+  std::vector<std::string> replay_cases_;
+  std::optional<Eigen::Vector2d> forced_spot_;
+  std::set<std::string> hidden_;  // products the spot search does not see (the node ignores stale neighbours)
+  int repeats_{1};
   std::string only_product_;
   std::string workcell_description_;
   std::chrono::milliseconds planning_time_{20000};

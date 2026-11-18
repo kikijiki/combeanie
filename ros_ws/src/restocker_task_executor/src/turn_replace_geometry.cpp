@@ -582,6 +582,13 @@ StagingSearch choose_staging_spot(
       config.aisle_clearance_m);
   }
   constexpr double kMarginCap = 0.15;
+  struct Ranked
+  {
+    double margin;
+    double length;
+    StagingChoice choice;
+  };
+  std::vector<Ranked> all;
   double best_margin = -1.0;
   double best_length = std::numeric_limits<double>::infinity();
   const double step = std::max(config.search_step_m, 0.005);
@@ -631,7 +638,23 @@ StagingSearch choose_staging_spot(
         search.choice = StagingChoice{
           spot, aisle_t, std::min({footprint.margin_m, turn.margin_m, carry.margin_m}), *poses};
       }
+      all.push_back(Ranked{
+        margin, length,
+        StagingChoice{spot, aisle_t, std::min({footprint.margin_m, turn.margin_m, carry.margin_m}), *poses}});
     }
+  }
+  // Rank by the same key as the choice (capped margin, then the shorter carry) and keep distinct spots.
+  std::stable_sort(all.begin(), all.end(), [](const Ranked & a, const Ranked & b) {
+      if (std::abs(a.margin - b.margin) > 1e-9) {return a.margin > b.margin;}
+      return a.length < b.length;
+    });
+  for (const auto & candidate : all) {
+    if (search.ranked.size() >= std::max<std::size_t>(config.candidate_count, 1U)) {break;}
+    bool distinct = true;
+    for (const auto & kept : search.ranked) {
+      if ((kept.spot_xy - candidate.choice.spot_xy).norm() < config.candidate_separation_m) {distinct = false;}
+    }
+    if (distinct) {search.ranked.push_back(candidate.choice);}
   }
   if (!search.choice) {
     std::ostringstream out;

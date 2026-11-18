@@ -184,6 +184,12 @@ struct MotionGoal
   // previous line reached with the same IK branch (CMB-117B: the staged turn's slide, advance, turn
   // legs and set-down, so the planner keeps only a branch that can turn). Only valid with the pair.
   std::vector<Eigen::Isometry3d> required_postcontinuation_extra_poses;
+  // CMB-117B offline analysis: how many random IK endpoints the continuation selection samples (0 keeps the
+  // port's default of 128) and an optional rail station the sampling is seeded at, with the half-range the
+  // rail may deviate from it (0 leaves the rail unconstrained). Neither relaxes any check on the endpoints.
+  std::size_t continuation_ik_attempts{0U};
+  std::optional<double> continuation_rail_seed_m;
+  double continuation_rail_limit_m{0.0};
   // Optional line that the endpoint of this linear motion must support at a specified later jaw
   // aperture. Insert uses it to prove the post-release lane egress before any insertion executes.
   std::optional<Eigen::Isometry3d> required_postmotion_linear_egress_pose;

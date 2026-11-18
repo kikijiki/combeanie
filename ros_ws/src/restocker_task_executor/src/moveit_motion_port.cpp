@@ -261,8 +261,13 @@ struct ContinuationEndpointSelection
   std::size_t continuation_rejected = 0U;
   std::size_t duplicates = 0U;
   bool any_continuation_checked = false;
+  // Which required line ended each rejected endpoint: [0] the approach, [1] its vertical margin, [2] unused,
+  // [3 + k] held chain line k (retract, egress, then the extra poses).
+  std::vector<std::size_t> leg_rejections(3U + 2U + goal.required_postcontinuation_extra_poses.size(), 0U);
+  const std::size_t maximum_attempts = goal.continuation_ik_attempts > 0U ?
+    goal.continuation_ik_attempts : kMaximumContinuationIkAttempts;
   for (std::size_t attempt = 1U;
-    attempt <= kMaximumContinuationIkAttempts &&
+    attempt <= maximum_attempts &&
     selection.endpoints.size() < goal.free_space_plan_candidates;
     ++attempt)
   {
@@ -272,10 +277,27 @@ struct ContinuationEndpointSelection
     sampled_endpoints = attempt;
     moveit::core::RobotState endpoint(current_state);
     endpoint.setToRandomPositions(planning_group);
-    if (!endpoint.setFromIK(
-        planning_group, goal.planning_frame_from_tool0,
-        config.end_effector_link, kContinuationIkTimeoutS))
-    {
+    bool ik_solved = false;
+    if (goal.continuation_rail_seed_m && goal.continuation_rail_limit_m > 0.0) {
+      // Seed the rail at the requested station and keep the solution within the half-range of it.
+      const auto & names = planning_group->getVariableNames();
+      std::vector<double> limits(names.size(), 2.0 * M_PI);
+      for (std::size_t index = 0U; index < names.size(); ++index) {
+        if (names[index] == "rail_joint") {
+          endpoint.setVariablePosition(names[index], *goal.continuation_rail_seed_m);
+          limits[index] = goal.continuation_rail_limit_m;
+        }
+      }
+      endpoint.update();
+      ik_solved = endpoint.setFromIK(
+        planning_group, goal.planning_frame_from_tool0, config.end_effector_link, limits,
+        kContinuationIkTimeoutS);
+    } else {
+      ik_solved = endpoint.setFromIK(
+        planning_group, goal.planning_frame_from_tool0, config.end_effector_link,
+        kContinuationIkTimeoutS);
+    }
+    if (!ik_solved) {
       ++ik_unsolved;
       continue;
     }
@@ -340,6 +362,7 @@ struct ContinuationEndpointSelection
     any_continuation_checked = true;
     if (last_fraction < goal.minimum_cartesian_fraction) {
       ++continuation_rejected;
+      ++leg_rejections[0];
       continue;
     }
     if (goal.required_linear_continuation_vertical_margin_m > 0.0) {
@@ -356,6 +379,7 @@ struct ContinuationEndpointSelection
       any_continuation_checked = true;
       if (last_fraction < goal.minimum_cartesian_fraction) {
         ++continuation_rejected;
+        ++leg_rejections[1];
         continue;
       }
     }
@@ -386,6 +410,7 @@ struct ContinuationEndpointSelection
       for (const auto & extra : goal.required_postcontinuation_extra_poses) {
         chain.push_back(&extra);
       }
+      std::size_t chain_index = 0U;
       for (const auto * continuation_pose : chain) {
         for (const auto & joint : config.gripper_joint_names) {
           endpoint.setVariablePosition(
@@ -403,8 +428,10 @@ struct ContinuationEndpointSelection
         any_continuation_checked = true;
         if (last_fraction < goal.minimum_cartesian_fraction || !advance_endpoint(path)) {
           chain_supported = false;
+          ++leg_rejections[std::min<std::size_t>(3U + chain_index, leg_rejections.size() - 1U)];
           break;
         }
+        ++chain_index;
       }
       if (!chain_supported) {
         ++continuation_rejected;
@@ -437,6 +464,10 @@ struct ContinuationEndpointSelection
            << endpoint_rejected_by_scene
            << " were rejected by the planning scene before any continuation was checked, "
            << continuation_rejected << " failed the required linear continuation";
+    detail << "; rejected by line [approach, margin, -, held chain 0..]:";
+    for (const std::size_t count : leg_rejections) {
+      detail << ' ' << count;
+    }
     if (any_continuation_checked) {
       detail << " (last fraction=" << std::setprecision(6) << 100.0 * last_fraction
              << "% and MoveIt reported " << moveit_error_name(last_error) << " (code "

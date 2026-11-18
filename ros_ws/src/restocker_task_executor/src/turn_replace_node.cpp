@@ -249,7 +249,7 @@ private:
     geometry_.product_gap_m = declare("turn.product_gap_m", geometry_.product_gap_m);
     staging_.base = geometry_;
     staging_.maximum_turn_deg = declare("staging.maximum_turn_deg", 60.0);
-    closed_hand_margin_m_ = declare("closed_hand_margin_m", 0.003);
+    closed_hand_margin_m_ = declare("closed_hand_margin_m", kClosedHandMarginM);
     grasp_escape_links_ = declare(
       "grasp_escape_finger_links", std::vector<std::string>{"left_finger", "right_finger"});
   }
@@ -1059,6 +1059,11 @@ private:
     if (turn.verdict != SpotVerdict::kFree) {
       return StepVerdict{TurnReplaceEvent::kRefused, "the turned hand is no longer clear: " + turn.detail};
     }
+    const auto feed = check_feed_lanes(
+      cycle.staging->spot_xy, radius, -cycle.staging->approach_xy, others, staging_);
+    if (feed.verdict != SpotVerdict::kFree) {
+      return StepVerdict{TurnReplaceEvent::kRefused, "the spot would block a feed lane: " + feed.detail};
+    }
     const auto retreat = check_hand_retreat(
       cycle.staging->spot_xy, cycle.staging->turned_approach_xy, others, staging_);
     if (retreat.verdict != SpotVerdict::kFree) {
@@ -1409,7 +1414,7 @@ private:
   GraspGenerationConfig grasp_;
   TurnReplaceGeometryConfig geometry_;
   StagingConfig staging_;
-  double closed_hand_margin_m_{0.003};
+  double closed_hand_margin_m_{kClosedHandMarginM};
   double pregrasp_margin_m_{0.005};
   std::chrono::milliseconds planning_time_{20000};
   std::chrono::milliseconds segment_wait_{240000};

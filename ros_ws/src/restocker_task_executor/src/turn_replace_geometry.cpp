@@ -450,6 +450,44 @@ std::vector<TrayFootprint> staging_obstacles(const std::vector<StagingNeighbour>
   return kept;
 }
 
+SpotCheck check_feed_lanes(
+  const Eigen::Vector2d & spot_xy, double radius_m, const Eigen::Vector2d & toward_robot_xy,
+  const std::vector<TrayFootprint> & others, const StagingConfig & config)
+{
+  SpotCheck check;
+  if (!spot_xy.allFinite() || !toward_robot_xy.allFinite() || toward_robot_xy.norm() < 1e-9) {
+    check.verdict = SpotVerdict::kInvalid;
+    check.detail = "spot or feed direction not usable";
+    return check;
+  }
+  const Eigen::Vector2d t = toward_robot_xy.normalized();
+  const Eigen::Vector2d lateral(-t.y(), t.x());
+  double worst = std::numeric_limits<double>::infinity();
+  std::string worst_id;
+  for (const auto & other : others) {
+    const Eigen::Vector2d d = spot_xy - other.center;
+    if (d.dot(t) <= 0.0) {
+      continue;  // level with or behind this product: it is not ahead of it
+    }
+    const double half = other.radius_m + radius_m + config.feed_lane_margin_m;
+    const double gap = std::abs(d.dot(lateral)) - half;
+    if (gap < worst) {
+      worst = gap;
+      worst_id = other.id;
+    }
+  }
+  check.margin_m = worst;
+  if (worst < 0.0) {
+    check.verdict = SpotVerdict::kOccupied;
+    std::ostringstream out;
+    out << "the spot stands ahead of tray product " << worst_id << " inside its feed lane";
+    check.detail = out.str();
+    return check;
+  }
+  check.verdict = SpotVerdict::kFree;
+  return check;
+}
+
 SpotCheck check_closed_hand(
   const Eigen::Vector2d & centre, const Eigen::Vector2d & approach_xy,
   const std::vector<TrayFootprint> & others, const ClosedHandConfig & config)
@@ -657,6 +695,10 @@ StagingSearch choose_staging_spot(
         ++search.refused_spot;
         continue;
       }
+      if (check_feed_lanes(spot, radius_m, toward_robot, others, config).verdict != SpotVerdict::kFree) {
+        ++search.refused_feed;
+        continue;
+      }
       const auto turn = check_hand_turn(spot, approach_xy, turn_rad, others, config);
       if (turn.verdict != SpotVerdict::kFree) {
         ++search.refused_turn;
@@ -712,7 +754,8 @@ StagingSearch choose_staging_spot(
   if (!search.choice) {
     std::ostringstream out;
     out << "no staging spot: " << search.examined << " tray spots examined, " << search.refused_spot
-        << " refused for the product's footprint, " << search.refused_turn
+        << " refused for the product's footprint, " << search.refused_feed << " for a feed lane, "
+        << search.refused_turn
         << " for the turned hand, " << search.refused_carry << " for the carry";
     search.refusal_detail = out.str();
   }

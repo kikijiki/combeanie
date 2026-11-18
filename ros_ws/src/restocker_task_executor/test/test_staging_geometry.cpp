@@ -479,5 +479,126 @@ TEST(ClosedHand, AnUnusableApproachIsInvalidNotFree)
     SpotVerdict::kInvalid);
 }
 
+// ---- CMB-117B (supervisor): a staged product never stands in a column's feed lane, ahead of its front ------------------
+
+TEST(FeedLane, ASpotAheadOfAColumnWithinItsCorridorIsRefusedAndOneBesideOrBehindIsNot)
+{
+  const StagingConfig config;
+  const Eigen::Vector2d toward_robot(0.0, 1.0);  // ahead = larger y
+  const std::vector<TrayFootprint> column{
+    TrayFootprint{"front", Eigen::Vector2d(-0.206, -0.68), 0.033},
+    TrayFootprint{"second", Eigen::Vector2d(-0.206, -0.758), 0.033}};
+  const double radius = 0.045;
+  // The corridor is the column's footprint plus the product's own and a margin either side of the column's axis.
+  const double half = 0.033 + radius + config.feed_lane_margin_m;
+  // In front of the front product, beside the axis: the cycle that put 010_01 at (-0.200,-0.615) in pilot 4.
+  EXPECT_EQ(
+    check_feed_lanes(Eigen::Vector2d(-0.200, -0.615), radius, toward_robot, column, config).verdict,
+    SpotVerdict::kOccupied);
+  // Just inside and just outside the corridor edge.
+  EXPECT_EQ(
+    check_feed_lanes(Eigen::Vector2d(-0.206 + half - 0.001, -0.615), radius, toward_robot, column, config).verdict,
+    SpotVerdict::kOccupied);
+  EXPECT_EQ(
+    check_feed_lanes(Eigen::Vector2d(-0.206 + half + 0.001, -0.615), radius, toward_robot, column, config).verdict,
+    SpotVerdict::kFree);
+  // At the strip, far to the side.
+  EXPECT_EQ(
+    check_feed_lanes(Eigen::Vector2d(-0.56, -0.675), radius, toward_robot, column, config).verdict,
+    SpotVerdict::kFree);
+  // Behind the last product of the column: not ahead of anything, the queue is not in front of it.
+  EXPECT_EQ(
+    check_feed_lanes(Eigen::Vector2d(-0.206, -0.95), radius, toward_robot, column, config).verdict,
+    SpotVerdict::kFree);
+  // The margin reported is the clearance to the corridor edge.
+  const auto outside = check_feed_lanes(Eigen::Vector2d(-0.206 + half + 0.05, -0.615), radius, toward_robot, column, config);
+  EXPECT_NEAR(outside.margin_m, 0.05, 1e-9);
+  // Nothing around: free.
+  EXPECT_EQ(
+    check_feed_lanes(Eigen::Vector2d(0.0, -0.6), radius, toward_robot, {}, config).verdict, SpotVerdict::kFree);
+}
+
+TEST(FeedLane, EveryRankedSpotOnTheDevLayoutsStaysOutOfEveryFeedLaneAndCoverageIsReported)
+{
+  const StagingConfig config;
+  std::size_t pairs = 0U;
+  std::size_t found = 0U;
+  for (const auto & layout : staging_test::kDevLayouts) {
+    for (int i = 0; i < layout.count; ++i) {
+      const auto & product = layout.products[i];
+      if (is_box(product) || !is_front(layout, i)) {continue;}
+      const auto others = others_of(layout, i);
+      for (const double sign : {1.0, -1.0}) {
+        ++pairs;
+        const auto search = choose_staging_spot(
+          grasp_tool0(product.x, product.y), tool0_from_center(), sign * kPi / 3.0, product.radius, others,
+          tray(), config);
+        if (!search.choice) {continue;}
+        ++found;
+        for (const auto & candidate : search.ranked) {
+          EXPECT_EQ(
+            check_feed_lanes(candidate.spot_xy, product.radius, Eigen::Vector2d(0.0, 1.0), others, config).verdict,
+            SpotVerdict::kFree) << layout.seed << " " << product.id;
+        }
+      }
+    }
+  }
+  std::printf("feed lanes kept free: %zu of %zu (front product, +-60 turn) requests still have a staging spot\n",
+    found, pairs);
+  EXPECT_GT(found, pairs / 2U);
+}
+
+// ---- the aisle carry margin ----------------------------------------------------------------------------------
+
+TEST(StagingGeometry, TheAisleKeepsFourCentimetresBetweenTheFingerTipsAndTheFrontMostProduct)
+{
+  const StagingConfig config;
+  EXPECT_DOUBLE_EQ(config.aisle_clearance_m, 0.04);
+  const std::vector<TrayFootprint> row{
+    TrayFootprint{"a", Eigen::Vector2d(-0.206, -0.68), 0.033},
+    TrayFootprint{"b", Eigen::Vector2d(0.065, -0.68), 0.045}};
+  const auto search = choose_staging_spot(
+    grasp_tool0(-0.076, -0.68), tool0_from_center(), kPi / 3.0, 0.034, row, tray(), config);
+  ASSERT_TRUE(search.choice.has_value());
+  // The aisle line is at least the front-most product's far side, the finger half-length and the clearance away.
+  const double needed = -0.68 + 0.045 + config.base.finger_half_length_m + 0.04;
+  EXPECT_GE(search.choice->aisle_t, needed - 1e-9);
+}
+
+// ---- the closed-hand margin is one documented constant ---------------------------------------------------------
+
+TEST(ClosedHand, TheMarginIsTheDocumentedThreeMillimetresAndTheBandBelowItIsCountedOnTheDevLayouts)
+{
+  EXPECT_DOUBLE_EQ(kClosedHandMarginM, 0.003);
+  EXPECT_DOUBLE_EQ(ClosedHandConfig{}.margin_m, kClosedHandMarginM);
+  std::size_t fronts = 0U;
+  std::size_t refused_at_3mm = 0U;
+  std::size_t refused_at_2_5mm = 0U;
+  std::size_t band = 0U;  // refused by 3 mm but not by 2.5 mm: the 2.5-3 mm cases
+  for (const auto & layout : staging_test::kDevLayouts) {
+    for (int i = 0; i < layout.count; ++i) {
+      const auto & product = layout.products[i];
+      if (is_box(product) || !is_front(layout, i)) {continue;}
+      ++fronts;
+      auto config = ClosedHandConfig{};
+      config.inner_half_m = product.radius + 0.0025;
+      const auto others = others_of(layout, i);
+      const auto at3 = check_closed_hand(
+        Eigen::Vector2d(product.x, product.y), Eigen::Vector2d(0.0, -1.0), others, config);
+      config.margin_m = 0.0025;
+      const auto at25 = check_closed_hand(
+        Eigen::Vector2d(product.x, product.y), Eigen::Vector2d(0.0, -1.0), others, config);
+      if (at3.verdict != SpotVerdict::kFree) {++refused_at_3mm;}
+      if (at25.verdict != SpotVerdict::kFree) {++refused_at_2_5mm;}
+      if (at3.verdict != SpotVerdict::kFree && at25.verdict == SpotVerdict::kFree) {++band;}
+    }
+  }
+  std::printf(
+    "closed hand on the dev layouts: %zu fronts, refused at 3 mm %zu, at 2.5 mm %zu, in the 2.5-3 mm band %zu\n",
+    fronts, refused_at_3mm, refused_at_2_5mm, band);
+  EXPECT_GE(refused_at_3mm, refused_at_2_5mm);
+  EXPECT_EQ(band, refused_at_3mm - refused_at_2_5mm);
+}
+
 }  // namespace
 }  // namespace restocker_task_executor

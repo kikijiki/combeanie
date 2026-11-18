@@ -169,7 +169,12 @@ struct StagingConfig
   // The retract that clears the column (the executor's own grasp retract distance).
   double minimum_retract_m{0.12};
   // The aisle line keeps this much between the fingers' leading tips and the nearest tray product.
-  double aisle_clearance_m{0.02};
+  // 4 cm since pilot 3 (the planned carry passed the front row at about 1.5-2 cm and three unhandled products moved
+  // 2-17 cm; STAGING_DISPLACEMENT.md).
+  double aisle_clearance_m{0.04};
+  // A staged product keeps this much beyond the sum of the radii from the axis of every column it would stand ahead of
+  // (the feed lane: the queue rule of task_selection looks at the same x +- r/2, this corridor is wider on purpose).
+  double feed_lane_margin_m{0.02};
   // The withdrawal after the release: back along the turned approach with the jaws open, as the in-place
   // cycle's retreat does (the gate found that a straight rise of 0.20 m stops at 73 percent at the right strip).
   double retreat_m{0.18};
@@ -276,6 +281,7 @@ struct StagingSearch
   // Candidates examined, and how many each check refused (for the refusal detail and the gate record).
   std::size_t examined{0U};
   std::size_t refused_spot{0U};
+  std::size_t refused_feed{0U};
   std::size_t refused_turn{0U};
   std::size_t refused_carry{0U};
   std::string refusal_detail;
@@ -289,6 +295,13 @@ struct StagingSearch
   const Eigen::Isometry3d & tool0_from_grasp_center, double turn_rad, double radius_m,
   const std::vector<TrayFootprint> & others, const Eigen::AlignedBox2d & tray_bounds,
   const StagingConfig & config);
+
+// A spot ahead of a column (nearer the robot than a product of it, along `toward_robot_xy`) within its corridor blocks
+// that column's feed: the product behind it could no longer be nominated. Refused. Margin: the smallest distance
+// beyond the corridor edge of the columns it stands ahead of (infinite when it is ahead of none).
+[[nodiscard]] SpotCheck check_feed_lanes(
+  const Eigen::Vector2d & spot_xy, double radius_m, const Eigen::Vector2d & toward_robot_xy,
+  const std::vector<TrayFootprint> & others, const StagingConfig & config);
 
 // ---- CMB-117B: the neighbours of a staged cycle, and the closed hand at the grasp ------------------------------------
 //
@@ -314,12 +327,17 @@ struct StagingNeighbour
 // The closed hand at the grasp: two fingers whose inner faces stand inner_half_m either side of the product's axis,
 // thickness_m thick, half_length_m either side of the grasp centre along the approach. A tray product nearer than
 // margin_m to a finger refuses the cycle before anything moves (the closed finger touches it at the first held leg).
+// The margin the closed hand keeps from every other tray product (supervisor, CMB-117B: 3 mm, not to be changed to make
+// a pilot pass). A packed column puts the row mate behind a front product 3.6-4.4 mm from a finger; 2.5-3 mm cases are
+// refused; the number of those on the dev layouts is printed by test_staging_geometry (STAGING_PILOT5.md).
+inline constexpr double kClosedHandMarginM = 0.003;
+
 struct ClosedHandConfig
 {
   double inner_half_m{0.0365};
   double thickness_m{0.018};
   double half_length_m{0.07};
-  double margin_m{0.003};
+  double margin_m{kClosedHandMarginM};
 };
 
 [[nodiscard]] SpotCheck check_closed_hand(

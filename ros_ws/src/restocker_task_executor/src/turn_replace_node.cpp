@@ -27,6 +27,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -193,6 +194,28 @@ private:
       throw std::invalid_argument("invalid product catalog: " + catalog.error().detail);
     }
     catalog_ = std::make_unique<ProductCollisionCatalog>(std::move(catalog.value()));
+    // CMB-117B (replan): the scenario-declared products. The planning scene carries each as an obstacle until world state
+    // tracks it, so the staging search must keep clear of it too (a box perception never admits is not in the snapshot).
+    const auto scenario_path = declare("scenario_path", std::string());
+    if (!scenario_path.empty()) {
+      const auto declared = load_scenario_products(std::filesystem::path(scenario_path));
+      if (!declared) {
+        throw std::invalid_argument("invalid scenario products: " + declared.error().detail);
+      }
+      for (const auto & product : declared.value()) {
+        const auto entry = catalog_->entries().find(product.geometry_key);
+        if (entry == catalog_->entries().end()) {
+          throw std::invalid_argument("scenario product " + product.source_object_id + " names an unknown geometry_key");
+        }
+        const auto & primitive = entry->second.primitive;
+        const auto & dims = primitive.dimensions;
+        const double radius =
+          (primitive.type == shape_msgs::msg::SolidPrimitive::BOX && dims.size() >= 2U) ?
+          0.5 * std::hypot(dims[0], dims[1]) : (dims.size() >= 2U ? dims[1] : 0.06);
+        declared_products_.push_back(
+          DeclaredProduct{product.source_object_id, product.planning_from_product.translation(), radius});
+      }
+    }
     auto geometry = load_manipulation_geometry(std::filesystem::path(geometry_path));
     if (!geometry) {
       throw std::invalid_argument("invalid workcell geometry: " + geometry.error().detail);
@@ -651,6 +674,11 @@ private:
           object.source_object_id, object.pose_in_world.translation().head<2>(),
           footprint_radius(object)});
     }
+    for (const auto & extra : staging_obstacles(
+        untracked_declared_neighbours(declared_footprints(snapshot, shelf_from_world), tracked_source_ids(snapshot))))
+    {
+      others.push_back(extra);
+    }
     return others;
   }
 
@@ -706,7 +734,35 @@ private:
         shelf_from_world * object.pose_in_world.translation());
       entries.push_back(std::move(entry));
     }
+    for (auto & extra : untracked_declared_neighbours(declared_footprints(snapshot, shelf_from_world), tracked_source_ids(snapshot))) {
+      entries.push_back(std::move(extra));
+    }
     return staging_obstacles(entries);
+  }
+
+  // The scenario-declared products as footprints (stock-region flag from the shelf frame), and the source ids the snapshot
+  // carries (those are tracked: their tracked pose replaces the seed).
+  [[nodiscard]] std::vector<DeclaredProductFootprint> declared_footprints(
+    const WorldStateSnapshot &, const Eigen::Isometry3d & shelf_from_world) const
+  {
+    std::vector<DeclaredProductFootprint> out;
+    for (const auto & product : declared_products_) {
+      out.push_back(
+        DeclaredProductFootprint{
+          product.source_object_id, product.position.head<2>(), product.radius_m,
+          workcell_.stock_region_in_shelf.contains(shelf_from_world * product.position)});
+    }
+    return out;
+  }
+
+  [[nodiscard]] static std::set<std::string> tracked_source_ids(const WorldStateSnapshot & snapshot)
+  {
+    std::set<std::string> ids;
+    for (const auto & [id, object] : snapshot.objects) {
+      (void)id;
+      ids.insert(object.source_object_id);
+    }
+    return ids;
   }
 
   [[nodiscard]] StepVerdict do_validate(Cycle & cycle)
@@ -1424,6 +1480,13 @@ private:
   std::string workcell_root_frame_;
   bool require_scene_authority_{true};
   std::unique_ptr<ProductCollisionCatalog> catalog_;
+  struct DeclaredProduct
+  {
+    std::string source_object_id;
+    Eigen::Vector3d position;
+    double radius_m;
+  };
+  std::vector<DeclaredProduct> declared_products_;
   WorkcellManipulationGeometry workcell_;
   GripperStagingGeometry gripper_geometry_;
   SelectionConfig selection_;

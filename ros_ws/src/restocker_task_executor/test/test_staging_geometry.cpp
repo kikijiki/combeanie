@@ -565,6 +565,61 @@ TEST(StagingGeometry, TheAisleKeepsFourCentimetresBetweenTheFingerTipsAndTheFron
   EXPECT_GE(search.choice->aisle_t, needed - 1e-9);
 }
 
+// ---- products the world state does not track are still obstacles (replan, defect E) -----------------------------
+
+TEST(DeclaredNeighbours, OnlyTheDeclaredProductsTheWorldStateDoesNotCarryAreAddedAndNoneIsAgedOut)
+{
+  const std::vector<DeclaredProductFootprint> declared{
+    DeclaredProductFootprint{"sim:a", Eigen::Vector2d(-0.47, -0.68), 0.038, true},
+    DeclaredProductFootprint{"sim:b", Eigen::Vector2d(0.10, -0.68), 0.033, true},
+    DeclaredProductFootprint{"sim:lane", Eigen::Vector2d(0.2, -0.20), 0.033, false}};
+  const auto extra = untracked_declared_neighbours(declared, {"sim:b"});
+  ASSERT_EQ(extra.size(), 2U);  // b is tracked (the snapshot carries it); the lane product is returned but flagged
+  EXPECT_EQ(extra[0].id, "sim:a");
+  EXPECT_DOUBLE_EQ(extra[0].radius_m, 0.038);
+  EXPECT_TRUE(extra[1].outside_stock_region);
+  // They enter staging_obstacles like any unobserved neighbour: kept, whatever the clock says.
+  const auto kept = staging_obstacles(extra);
+  ASSERT_EQ(kept.size(), 1U);
+  EXPECT_EQ(kept[0].id, "sim:a");
+}
+
+TEST(DeclaredNeighbours, TheSpotSeedTwoNineFiveTwoChoseBesideTheNeverAdmittedBoxIsRefusedOnceTheBoxIsAnObstacle)
+{
+  const StagingConfig config;
+  const staging_test::DevLayout * layout = nullptr;
+  for (const auto & l : staging_test::kDevLayouts) {
+    if (l.seed == 952) {layout = &l;}
+  }
+  ASSERT_NE(layout, nullptr);
+  int self = -1;
+  std::vector<TrayFootprint> world_view;  // what the world state knew in the run: no box of the first column
+  std::vector<DeclaredProductFootprint> declared;
+  for (int i = 0; i < layout->count; ++i) {
+    const auto & p = layout->products[i];
+    if (std::string(p.id) == "stock_gen_003_01") {self = i; continue;}
+    const std::string pid(p.id);
+    if (pid.find("_018_") != std::string::npos || pid.find("_019_") != std::string::npos) {  // the boxes of the scene: GEN-018 / GEN-019, which perception never admitted in the run
+      declared.push_back(DeclaredProductFootprint{p.id, Eigen::Vector2d(p.x, p.y), p.radius, true});
+      continue;
+    }
+    world_view.push_back(TrayFootprint{p.id, Eigen::Vector2d(p.x, p.y), p.radius});
+  }
+  ASSERT_GE(self, 0);
+  const Eigen::Vector2d spot(-0.580, -0.635);
+  const auto grasp = grasp_tool0(layout->products[self].x, layout->products[self].y);
+  // Without the box the spot passes every geometric check (this is what the simulator run did).
+  const auto blind = evaluate_staging_spot(
+    grasp, tool0_from_center(), spot, -kPi / 3.0, 0.033, world_view, tray(), config, config.base.product_gap_m);
+  // With the box as an obstacle it is refused: the open fingers would overlap it.
+  auto aware_view = world_view;
+  for (const auto & o : staging_obstacles(untracked_declared_neighbours(declared, {}))) {aware_view.push_back(o);}
+  const auto aware = evaluate_staging_spot(
+    grasp, tool0_from_center(), spot, -kPi / 3.0, 0.033, aware_view, tray(), config, config.base.product_gap_m);
+  EXPECT_TRUE(blind.has_value());
+  EXPECT_FALSE(aware.has_value());
+}
+
 // ---- the closed-hand margin is one documented constant ---------------------------------------------------------
 
 TEST(ClosedHand, TheMarginIsTheDocumentedThreeMillimetresAndTheBandBelowItIsCountedOnTheDevLayouts)

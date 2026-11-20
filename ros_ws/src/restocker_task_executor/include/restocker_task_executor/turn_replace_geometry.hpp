@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -331,6 +332,23 @@ struct StagingNeighbour
 };
 
 [[nodiscard]] std::vector<TrayFootprint> staging_obstacles(const std::vector<StagingNeighbour> & entries);
+
+// A scenario-declared product (the planning scene carries it as `restocker/declared/<id>` until world state tracks it).
+// The search must keep clear of it exactly as MoveIt does: a box perception never admitted is invisible in the world
+// state snapshot but is a collision object of the scene (CMB-117B, seed 952: an open finger struck declared 018_01).
+struct DeclaredProductFootprint
+{
+  std::string id;
+  Eigen::Vector2d center{Eigen::Vector2d::Zero()};
+  double radius_m{0.0};
+  bool inside_stock_region{true};
+};
+
+// The declared products the world state does not carry (`tracked_ids` are the snapshot's source ids), as staging
+// neighbours: obstacles, never aged out (no observation exists to age). One outside the stock region is not a tray
+// product and is left out.
+[[nodiscard]] std::vector<StagingNeighbour> untracked_declared_neighbours(
+  const std::vector<DeclaredProductFootprint> & declared, const std::set<std::string> & tracked_ids);
 
 // The closed hand at the grasp: two fingers whose inner faces stand inner_half_m either side of the product's axis,
 // thickness_m thick, half_length_m either side of the grasp centre along the approach. A tray product nearer than

@@ -376,6 +376,9 @@ def generate_launch_description() -> LaunchDescription:
                 "product_catalog_path": product_catalog,
                 "workcell_geometry_path": workcell_geometry,
                 "gripper_geometry_path": gripper_geometry,
+                # CMB-117B: the products the scenario declares are obstacles of the staging search while world
+                # state does not track them, exactly as the projector seeds them into the planning scene.
+                "scenario_path": scenario_config,
                 "selection.maximum_object_age_ms": ParameterValue(
                     selection_object_max_age_ms, value_type=int
                 ),

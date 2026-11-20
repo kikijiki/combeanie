@@ -450,6 +450,22 @@ std::vector<TrayFootprint> staging_obstacles(const std::vector<StagingNeighbour>
   return kept;
 }
 
+std::vector<StagingNeighbour> untracked_declared_neighbours(
+  const std::vector<DeclaredProductFootprint> & declared, const std::set<std::string> & tracked_ids)
+{
+  std::vector<StagingNeighbour> entries;
+  for (const auto & product : declared) {
+    if (tracked_ids.count(product.id) != 0U) {continue;}  // world state carries it: its tracked pose is the evidence
+    StagingNeighbour entry;
+    entry.id = product.id;
+    entry.center = product.center;
+    entry.radius_m = product.radius_m;
+    entry.outside_stock_region = !product.inside_stock_region;
+    entries.push_back(std::move(entry));
+  }
+  return entries;
+}
+
 SpotCheck check_feed_lanes(
   const Eigen::Vector2d & spot_xy, double radius_m, const Eigen::Vector2d & toward_robot_xy,
   const std::vector<TrayFootprint> & others, const StagingConfig & config, const double own_lane_tolerance_m)

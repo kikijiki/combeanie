@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <string>
 #include <vector>
@@ -638,13 +639,80 @@ TEST(TransferClosedHand, Seed963TheObservedRowMateBehindOverlapsTheFingerAndIsRe
   EXPECT_GT(ok.margin_m, 0.003);
 }
 
-TEST(TransferClosedHand, Seed957TheCanBehindTouchingTheModelFingerAtZeroGapIsRefusedByTheMillimetreMargin)
+TEST(TransferClosedHand, Seed957TheCanBehindTouchingTheModelFingerAtZeroGapIsRefused)
 {
   const std::vector<TrayFootprint> observed{TrayFootprint{"007_02", Eigen::Vector2d(0.274, -0.761), 0.034}};
   const auto verdict = check_transfer_closed_hand(Eigen::Vector2d(0.278, -0.681), Eigen::Vector2d(0.0, -1.0), 0.034, observed);
   EXPECT_NEAR(verdict.margin_m, 0.0, 1e-4);
   EXPECT_EQ(verdict.verdict, SpotVerdict::kOccupied);
-  EXPECT_DOUBLE_EQ(kTransferClosedHandMarginM, 0.001);
+  EXPECT_DOUBLE_EQ(kTransferClosedHandMarginM, kClosedHandMarginM);  // one constant for staged turns and transfers
+}
+
+TEST(TransferClosedHand, Seed963SecondRerunTheGraspThatPassedAtOneMillimetreAndTouchedAtTheRetractIsRefusedByTheDocumentedMargin)
+{
+  // 002_02 held at x = 0.0688 when the grasp was generated (0.0700 in the scene at the retract), 002_03 behind it at 0.066:
+  // a model gap of +1.2 mm at generation, about 0 at the scene's poses: the contact of the held record.
+  const std::vector<TrayFootprint> observed{TrayFootprint{"002_03", Eigen::Vector2d(0.066, -0.837), 0.033}};
+  const auto at_generation = check_transfer_closed_hand(Eigen::Vector2d(0.0688, -0.757), Eigen::Vector2d(0.0, -1.0), 0.033, observed);
+  EXPECT_NEAR(at_generation.margin_m, 0.0012, 0.0004);
+  EXPECT_EQ(at_generation.verdict, SpotVerdict::kOccupied);
+  const auto at_retract = check_transfer_closed_hand(Eigen::Vector2d(0.0700, -0.757), Eigen::Vector2d(0.0, -1.0), 0.033, observed);
+  EXPECT_NEAR(at_retract.margin_m, 0.0, 0.0004);
+}
+
+// The cost of the margin on the dev layouts, printed for the record: nominal poses, and every pose jittered by up to
+// +-1.5 mm in x and y (the flicker between snapshots seen in the held record).
+TEST(TransferClosedHand, TheCostOfTheMarginOnTheDevFrontsAtNominalPosesAndUnderPoseJitter)
+{
+  std::srand(20261121);
+  const double jitter = 0.0015;
+  const int trials = 400;
+  int fronts = 0;
+  int nominal_refused = 0;
+  long jitter_total = 0;
+  long jitter_refused = 0;
+  int fronts_mostly_refused = 0;
+  const Eigen::Vector2d dirs[] = {{0.0, -1.0}, {0.0, 1.0}, {1.0, 0.0}, {-1.0, 0.0}};
+  int per_dir_refused[4] = {0, 0, 0, 0};
+  const auto unit = [] {return 2.0 * static_cast<double>(std::rand()) / RAND_MAX - 1.0;};
+  for (const auto & layout : staging_test::kDevLayouts) {
+    for (int i = 0; i < layout.count; ++i) {
+      if (!is_front(layout, i) || std::string(layout.products[i].id).find("_018_") != std::string::npos) {continue;}
+      ++fronts;
+      const auto & p = layout.products[i];
+      if (check_transfer_closed_hand(Eigen::Vector2d(p.x, p.y), dirs[0], p.radius, others_of(layout, i)).verdict !=
+        SpotVerdict::kFree)
+      {
+        ++nominal_refused;
+      }
+      for (int d = 0; d < 4; ++d) {
+        if (check_transfer_closed_hand(Eigen::Vector2d(p.x, p.y), dirs[d], p.radius, others_of(layout, i)).verdict !=
+          SpotVerdict::kFree)
+        {
+          ++per_dir_refused[d];
+        }
+      }
+      int refused = 0;
+      for (int t = 0; t < trials; ++t) {
+        auto others = others_of(layout, i);
+        for (auto & o : others) {o.center += Eigen::Vector2d(jitter * unit(), jitter * unit());}
+        const Eigen::Vector2d centre(p.x + jitter * unit(), p.y + jitter * unit());
+        if (check_transfer_closed_hand(centre, dirs[0], p.radius, others).verdict != SpotVerdict::kFree) {++refused;}
+      }
+      jitter_total += trials;
+      jitter_refused += refused;
+      if (refused * 2 > trials) {++fronts_mostly_refused;}
+    }
+  }
+  std::printf(
+    "transfer closed hand, margin %.1f mm: %d fronts; nominal robot-side approach refused %d (%.1f %%); "
+    "refused by direction (-y,+y,+x,-x): %d %d %d %d; under +-1.5 mm jitter: %.1f %% of trials refused, %d fronts refused in "
+    "more than half of the trials\n",
+    kTransferClosedHandMarginM * 1000.0, fronts, nominal_refused, 100.0 * nominal_refused / fronts, per_dir_refused[0],
+    per_dir_refused[1], per_dir_refused[2], per_dir_refused[3], 100.0 * static_cast<double>(jitter_refused) / jitter_total,
+    fronts_mostly_refused);
+  EXPECT_GT(fronts, 50);
+  EXPECT_LE(100.0 * nominal_refused / fronts, 15.0);  // the stop condition of the order
 }
 
 TEST(TransferClosedHand, EveryFrontOfTheDevLayoutsAtItsNominalPoseIsGraspableFromTheRobotSide)

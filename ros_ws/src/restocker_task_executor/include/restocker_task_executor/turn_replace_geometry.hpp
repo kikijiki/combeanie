@@ -372,13 +372,12 @@ struct ClosedHandConfig
 
 // A TRANSFER grasp closes the same hand on a tray product, so the same overlap decides whether the planning scene sees the
 // held pose in collision: a retract that starts in collision latches the coordinator with the product in the hand
-// (CMB-117B, seed 963: observed 004_03 0.9 mm inside the left finger of the grasp of 004_02; the nominal clearance of a packed
-// column is 3.4 mm and a position estimate is good to a few mm; seed 957 attempt 3: observed 007_02 at +0.004 mm of the model
-// gap from the finger of the grasp of 007_01 and the scene still reported the contact). The refusal margin is 1 mm: it
-// covers the difference between this finger model and the scene's, seen as >= 0 on both held-product records, and refuses
-// before anything moves (the 3 mm margin of the staged turns is a stricter choice and is not applied to transfers, whose
-// packed-column grasps would nearly all be refused by it: they have 3.4-4.4 mm of nominal clearance).
-inline constexpr double kTransferClosedHandMarginM = 0.001;
+// (CMB-117B: seed 963 observed 004_03 0.9 mm inside the finger; seed 957 attempt 3 at +0.004 mm; seed 963 second rerun
+// 002_03 at +1.2 mm at generation and about 0 at the scene's poses, the pose of the grasped can flickering 1.2 mm between
+// snapshots against a nominal clearance of 3.4 mm). The margin is the one documented constant of the closed hand,
+// kClosedHandMarginM (3 mm), the same as the staged turns use: one source, no second number. Dev-layout cost: see
+// test_staging_geometry (TheCostOfTheMarginOnTheDevFrontsAtNominalPosesAndUnderPoseJitter).
+inline constexpr double kTransferClosedHandMarginM = kClosedHandMarginM;
 
 [[nodiscard]] SpotCheck check_transfer_closed_hand(
   const Eigen::Vector2d & product_xy, const Eigen::Vector2d & approach_xy, double product_radius_m,

@@ -34,6 +34,9 @@ enum class GraspCandidateErrorCode : std::uint8_t
   ReservationMismatch,
   SelectionChanged,
   CandidateIntentChanged,
+  // CMB-117B: every candidate was refused by GraspGenerationConfig::candidate_veto (the closed hand would overlap a tray
+  // neighbour). A product-level refusal before any motion: the driver delivers a typed recoverable skip, not a latch.
+  ClosedHandVeto,
 };
 
 struct GraspCandidateError

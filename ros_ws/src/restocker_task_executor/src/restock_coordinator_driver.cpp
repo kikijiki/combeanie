@@ -98,6 +98,7 @@ constexpr std::size_t kMaximumAdvanceSteps = 64U;
     case GraspCandidateErrorCode::StaleEvidence:
     case GraspCandidateErrorCode::ReservationMismatch:
     case GraspCandidateErrorCode::SelectionChanged:
+    case GraspCandidateErrorCode::ClosedHandVeto:
       return false;
   }
   return true;
@@ -2830,8 +2831,11 @@ void RestockCoordinatorDriver::reject_grasp_staging(
     return;
   }
   const bool internal = internal_grasp_error(error.code);
+  // CMB-117B: a closed-hand veto refuses this product before anything moved: the typed recoverable skip (Milestone 10 §6
+  // rung 5) names it, the campaign marks it and goes on with the next candidate; no latch, no blocked phase.
   primary_outcome_ = internal ? RestockActionOutcome::kExternalInconsistency :
-    RestockActionOutcome::kValidationFailed;
+    (error.code == GraspCandidateErrorCode::ClosedHandVeto ? RestockActionOutcome::kRecoverableSkip :
+    RestockActionOutcome::kValidationFailed);
   primary_detail_ = std::move(prefix) + error.detail;
   if (internal) {
     deferred_inhibition_detail_ = *primary_detail_;

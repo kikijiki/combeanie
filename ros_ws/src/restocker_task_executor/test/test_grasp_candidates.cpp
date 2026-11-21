@@ -553,7 +553,7 @@ TEST(GraspCandidates, AFilterThatDropsEveryCandidateRefusesTheBatchWithItsDetail
     snapshot(), selection(), gripper(), tool_offset(), filtered, rclcpp::Time(10'000'000'000LL, RCL_ROS_TIME),
     std::chrono::milliseconds(500), std::chrono::milliseconds(500), std::chrono::milliseconds(50));
   ASSERT_FALSE(result);
-  EXPECT_EQ(result.error().code, GraspCandidateErrorCode::NoValidJawTarget);
+  EXPECT_EQ(result.error().code, GraspCandidateErrorCode::ClosedHandVeto);
   EXPECT_NE(result.error().detail.find("1 mm test"), std::string::npos);
 }
 

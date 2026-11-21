@@ -515,7 +515,7 @@ GraspCandidateResult<GraspCandidateBatch> generate_grasp_candidate_batch(
     }
     if (kept.empty()) {
       return failure<GraspCandidateBatch>(
-        GraspCandidateErrorCode::NoValidJawTarget,
+        GraspCandidateErrorCode::ClosedHandVeto,
         last_detail.empty() ? std::string("every grasp candidate was refused") : last_detail);
     }
     candidates.value() = std::move(kept);

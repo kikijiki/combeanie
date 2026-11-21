@@ -2100,6 +2100,68 @@ TEST_F(RestockCoordinatorDriverTest, GeneratorRejectionReleasesWithoutGlobalInhi
       }));
 }
 
+// ---- the closed-hand veto of the transfer grasp is a pair-level skip (replan) -------------------------------------------
+
+TEST_F(RestockCoordinatorDriverTest, AVetoedGraspIsATypedRecoverableSkipWithoutAnyLatchOrMotion)
+{
+  install_driver(
+    [](const auto &, const auto &, const auto &, const auto &) {
+      return GraspCandidateResult<GraspCandidateBatch>::failure(
+        GraspCandidateError{
+          GraspCandidateErrorCode::ClosedHandVeto, "closed hand at the grasp: 1 mm from a row mate"});
+    });
+  const auto reserve = reach_reservation_request();
+  now_ += 1ms;
+  port_.complete_front<WorldStateCoordinatorPort::ReserveTask>(port_.reservations, reserve);
+  driver_->pump(now_);
+  now_ += 1ms;
+  port_.complete_front<WorldStateCoordinatorPort::ValidateReservation>(
+    port_.validations, validation_response(*reserve));
+  driver_->pump(now_);
+  complete_failed_safe_release(*reserve);
+
+  EXPECT_FALSE(driver_->snapshot().inhibited);
+  bool saw_skip = false;
+  for (const auto & output : driver_->take_outputs()) {
+    if (output.kind == CoordinatorDriverOutputKind::kAborted &&
+      output.outcome == RestockActionOutcome::kRecoverableSkip)
+    {
+      saw_skip = true;
+      EXPECT_TRUE(output.metrics.motion_definitely_not_started);
+      // The skip names the product, so the campaign marks it and selects the next compatible pair.
+      ASSERT_TRUE(output.selected_pair.has_value());
+      EXPECT_NE(output.selected_pair->object_id.value, 0U);
+    }
+    EXPECT_NE(output.outcome, RestockActionOutcome::kValidationFailed);
+  }
+  EXPECT_TRUE(saw_skip);
+  EXPECT_FALSE(motion_.outstanding());  // nothing was submitted to the motion port
+}
+
+TEST_F(RestockCoordinatorDriverTest, ARealGeneratorContradictionStillLatchesTheCoordinator)
+{
+  install_driver(
+    [](const auto &, const auto &, const auto &, const auto &) {
+      return GraspCandidateResult<GraspCandidateBatch>::failure(
+        GraspCandidateError{
+          GraspCandidateErrorCode::InvalidCandidateBatch, "grasp candidate batch contradicts deterministic inputs"});
+    });
+  const auto reserve = reach_reservation_request();
+  now_ += 1ms;
+  port_.complete_front<WorldStateCoordinatorPort::ReserveTask>(port_.reservations, reserve);
+  driver_->pump(now_);
+  now_ += 1ms;
+  port_.complete_front<WorldStateCoordinatorPort::ValidateReservation>(
+    port_.validations, validation_response(*reserve));
+  driver_->pump(now_);
+  complete_failed_safe_release(*reserve);
+
+  EXPECT_TRUE(driver_->snapshot().inhibited);
+  for (const auto & output : driver_->take_outputs()) {
+    EXPECT_NE(output.outcome, RestockActionOutcome::kRecoverableSkip);
+  }
+}
+
 TEST_F(RestockCoordinatorDriverTest, StaleGeneratorRejectionReleasesWithoutGlobalInhibition)
 {
   install_driver(

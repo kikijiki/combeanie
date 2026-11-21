@@ -743,6 +743,7 @@ target_link_libraries(
   placement_candidates
   ros_attachment_port
   ros_gripper_port
+  turn_replace_geometry
   restock_coordinator_driver
   manipulation_geometry
   scene_geometry
@@ -1141,6 +1142,7 @@ install(
     restock_task_machine
     scene_geometry
     task_selection
+    turn_replace_geometry
     tray_survey_logic
     tray_survey_server
     world_state_async_port

@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: MIT
 
+#include "restocker_task_executor/turn_replace_geometry.hpp"
 #include "restocker_task_executor/restock_action_coordinator_node.hpp"
 
 #include <algorithm>
@@ -513,10 +514,19 @@ public:
       },
       [this](const auto & snapshot, const auto & selection, const auto & authority,
       const auto & now) {
-        return generate_grasp_candidate_batch(
+        auto batch = generate_grasp_candidate_batch(
           snapshot, selection, authority.gripper, authority.tool0_from_grasp_center,
           authority.config, now, driver_config_.maximum_object_age,
           driver_config_.maximum_robot_age, driver_config_.maximum_future_skew);
+        if (batch) {
+          drop_candidates_whose_closed_hand_overlaps_a_neighbour(snapshot, batch.value());
+          if (batch.value().candidates.empty()) {
+            return GraspCandidateResult<GraspCandidateBatch>::failure(
+              GraspCandidateError{GraspCandidateErrorCode::NoValidJawTarget,
+                last_closed_hand_refusal_});
+          }
+        }
+        return batch;
       },
       [clock = steady_clock_]() {
         return clock->sample().time;
@@ -3455,6 +3465,78 @@ private:
       });
   }
 
+  // CMB-117B (held-product fix): a grasp whose closed hand would overlap a tray neighbour at the OBSERVED poses puts the
+  // held pose in collision in the planning scene: the retract then starts in collision and the coordinator latches with the
+  // product in the hand (seed 963: observed 004_03 0.9 mm inside the left finger of the grasp of 004_02). Such a
+  // candidate is dropped before anything moves; when none is left the pair is refused, nothing held, and the campaign
+  // re-observes. The tray neighbours are every free tracked product in the stock region other than the grasped one.
+  void drop_candidates_whose_closed_hand_overlaps_a_neighbour(
+    const restocker_world_state::WorldStateSnapshot & snapshot, GraspCandidateBatch & batch)
+  {
+    last_closed_hand_refusal_.clear();
+    if (!world_from_shelf_ || !product_catalog_) {return;}
+    const auto selected = snapshot.objects.find(batch.selection.object_id);
+    if (selected == snapshot.objects.end()) {return;}
+    const Eigen::Isometry3d shelf_from_world = world_from_shelf_->inverse();
+    std::vector<TrayFootprint> neighbours;
+    for (const auto & [id, object] : snapshot.objects) {
+      if (id.value == batch.selection.object_id.value ||
+        object.tracking_state != restocker_world_state::TrackingState::Tracked ||
+        object.grasp_state != restocker_world_state::GraspState::Free ||
+        !workcell_geometry_.stock_region_in_shelf.contains(shelf_from_world * object.pose_in_world.translation()))
+      {
+        continue;
+      }
+      neighbours.push_back(
+        TrayFootprint{
+          object.source_object_id, object.pose_in_world.translation().head<2>(), footprint_radius_of(object)});
+    }
+    const double radius = footprint_radius_of(selected->second);
+    std::vector<GraspCandidate> kept;
+    for (auto & candidate : batch.candidates) {
+      const Eigen::Vector3d approach = candidate.poses.world_from_grasp_tool0.linear().col(2);
+      const Eigen::Vector2d horizontal = approach.head<2>();
+      if (horizontal.norm() < 1e-6) {  // not a side grasp: the finger check does not apply
+        kept.push_back(std::move(candidate));
+        continue;
+      }
+      const auto verdict = check_transfer_closed_hand(
+        candidate.poses.world_from_grasp_center.translation().head<2>(), horizontal, radius, neighbours);
+      if (verdict.verdict == SpotVerdict::kFree) {
+        kept.push_back(std::move(candidate));
+      } else {
+        last_closed_hand_refusal_ = "closed hand at the grasp: " + verdict.detail;
+      }
+    }
+    if (kept.size() != batch.candidates.size()) {
+      RCLCPP_WARN(
+        node_.get_logger(), "%zu of %zu grasp candidate(s) dropped before motion: %s",
+        batch.candidates.size() - kept.size(), batch.candidates.size(), last_closed_hand_refusal_.c_str());
+    }
+    batch.candidates = std::move(kept);
+  }
+
+  [[nodiscard]] double footprint_radius_of(const restocker_world_state::TrackedObject & object) const
+  {
+    using restocker_world_state::ProductClass;
+    CatalogProductClass cls = CatalogProductClass::Can;
+    switch (object.product_class) {
+      case ProductClass::Can: cls = CatalogProductClass::Can; break;
+      case ProductClass::SmallBottle: cls = CatalogProductClass::SmallBottle; break;
+      case ProductClass::LargeBottle: cls = CatalogProductClass::LargeBottle; break;
+      case ProductClass::ContourBottle: cls = CatalogProductClass::ContourBottle; break;
+      case ProductClass::Box: cls = CatalogProductClass::Box; break;
+      case ProductClass::Unknown: return 0.06;
+    }
+    const auto resolved = product_catalog_->resolve(cls, object.sku);
+    if (!resolved) {return 0.06;}
+    const auto & dims = resolved.value().primitive.dimensions;
+    if (resolved.value().primitive.type == shape_msgs::msg::SolidPrimitive::BOX && dims.size() >= 2U) {
+      return 0.5 * std::hypot(dims[0], dims[1]);
+    }
+    return dims.size() >= 2U ? dims[1] : 0.06;
+  }
+
   // Placement needs the destination lane's own frame, which only the ROS layer can resolve.
   [[nodiscard]] PlacementCandidateResult<PlacementCandidate> generate_destination_placement(
     const restocker_world_state::WorldStateSnapshot & snapshot,
@@ -4730,6 +4812,7 @@ private:
   double grasp_transform_translation_tolerance_m_{1.0e-6};
   double grasp_transform_rotation_tolerance_rad_{1.0e-6};
   std::unique_ptr<ProductCollisionCatalog> product_catalog_;
+  std::string last_closed_hand_refusal_;
   WorkcellManipulationGeometry workcell_geometry_;
   restocker_perception::WorkcellSurveyGeometry survey_geometry_;
   std::vector<restocker_perception::SurveyStation> survey_stations_;

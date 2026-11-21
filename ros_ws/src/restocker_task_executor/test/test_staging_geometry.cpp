@@ -620,6 +620,52 @@ TEST(DeclaredNeighbours, TheSpotSeedTwoNineFiveTwoChoseBesideTheNeverAdmittedBox
   EXPECT_FALSE(aware.has_value());
 }
 
+// ---- the transfer grasp: refuse before moving when the closed hand overlaps a neighbour (the held product, replan) ---------
+
+TEST(TransferClosedHand, Seed963TheObservedRowMateBehindOverlapsTheFingerAndIsRefusedWhileTheTruePosesClear)
+{
+  const Eigen::Vector2d approach(0.0, -1.0);
+  // As the world state held them in the run (observation error of a few mm): 004_02 and the can behind it.
+  const std::vector<TrayFootprint> observed{TrayFootprint{"004_03", Eigen::Vector2d(-0.482, -0.833), 0.033}};
+  const auto bad = check_transfer_closed_hand(Eigen::Vector2d(-0.478, -0.757), approach, 0.033, observed);
+  EXPECT_EQ(bad.verdict, SpotVerdict::kOccupied);
+  EXPECT_LT(bad.margin_m, 0.0);
+  EXPECT_NEAR(bad.margin_m, -0.0009, 0.0003);
+  // The true poses of the scene: 3.4 mm of clearance, the hand fits.
+  const std::vector<TrayFootprint> truth{TrayFootprint{"004_03", Eigen::Vector2d(-0.4795, -0.836), 0.033}};
+  const auto ok = check_transfer_closed_hand(Eigen::Vector2d(-0.4795, -0.758), approach, 0.033, truth);
+  EXPECT_EQ(ok.verdict, SpotVerdict::kFree);
+  EXPECT_GT(ok.margin_m, 0.003);
+}
+
+TEST(TransferClosedHand, Seed957TheCanBehindTouchingTheModelFingerAtZeroGapIsRefusedByTheMillimetreMargin)
+{
+  const std::vector<TrayFootprint> observed{TrayFootprint{"007_02", Eigen::Vector2d(0.274, -0.761), 0.034}};
+  const auto verdict = check_transfer_closed_hand(Eigen::Vector2d(0.278, -0.681), Eigen::Vector2d(0.0, -1.0), 0.034, observed);
+  EXPECT_NEAR(verdict.margin_m, 0.0, 1e-4);
+  EXPECT_EQ(verdict.verdict, SpotVerdict::kOccupied);
+  EXPECT_DOUBLE_EQ(kTransferClosedHandMarginM, 0.001);
+}
+
+TEST(TransferClosedHand, EveryFrontOfTheDevLayoutsAtItsNominalPoseIsGraspableFromTheRobotSide)
+{
+  int checked = 0;
+  int refused = 0;
+  for (const auto & layout : staging_test::kDevLayouts) {
+    for (int i = 0; i < layout.count; ++i) {
+      if (!is_front(layout, i) || std::string(layout.products[i].id).find("_018_") != std::string::npos) {continue;}
+      const auto & p = layout.products[i];
+      ++checked;
+      const auto verdict = check_transfer_closed_hand(
+        Eigen::Vector2d(p.x, p.y), Eigen::Vector2d(0.0, -1.0), p.radius, others_of(layout, i));
+      if (verdict.verdict != SpotVerdict::kFree) {++refused;}
+    }
+  }
+  std::printf("transfer closed hand at nominal poses: %d fronts, %d refused\n", checked, refused);
+  EXPECT_GT(checked, 50);
+  EXPECT_EQ(refused, 0);
+}
+
 // ---- the closed-hand margin is one documented constant ---------------------------------------------------------
 
 TEST(ClosedHand, TheMarginIsTheDocumentedThreeMillimetresAndTheBandBelowItIsCountedOnTheDevLayouts)

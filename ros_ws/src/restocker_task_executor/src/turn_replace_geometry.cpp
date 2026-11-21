@@ -546,6 +546,16 @@ SpotCheck check_closed_hand(
   return check;
 }
 
+SpotCheck check_transfer_closed_hand(
+  const Eigen::Vector2d & product_xy, const Eigen::Vector2d & approach_xy, double product_radius_m,
+  const std::vector<TrayFootprint> & others)
+{
+  ClosedHandConfig config;
+  config.inner_half_m = product_radius_m + 0.0025;  // the real hold clearance of the weld hold
+  config.margin_m = kTransferClosedHandMarginM;
+  return check_closed_hand(product_xy, approach_xy, others, config);
+}
+
 SpotCheck check_hand_turn(
   const Eigen::Vector2d & centre, const Eigen::Vector2d & approach_xy, double turn_rad,
   const std::vector<TrayFootprint> & others, const StagingConfig & config)

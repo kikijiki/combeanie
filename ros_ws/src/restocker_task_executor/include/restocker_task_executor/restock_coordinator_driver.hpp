@@ -589,6 +589,10 @@ private:
   bool release_submission_exhausted_{false};
   std::optional<std::string> deferred_inhibition_detail_;
   std::optional<RestockActionOutcome> primary_outcome_;
+  // CMB-117B: set when a grasp generation refused the pair before anything moved, was attached or was held (not an internal
+  // inconsistency). The reservation then ends as a cancellation (Idle, no fault) instead of FailedSafe/Fault: nothing is
+  // wrong with the robot, and a Recoverable fault in the world state makes every later task selection refuse.
+  bool pre_motion_refusal_{false};
   std::optional<std::string> primary_detail_;
   std::vector<CoordinatorDriverOutput> outputs_;
 };

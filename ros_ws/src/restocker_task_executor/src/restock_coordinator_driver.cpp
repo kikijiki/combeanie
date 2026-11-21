@@ -948,6 +948,7 @@ void RestockCoordinatorDriver::accept_goal(
   release_submission_exhausted_ = false;
   primary_outcome_.reset();
   primary_detail_.reset();
+  pre_motion_refusal_ = false;
   inhibited_ = retained_overflow_handoff;
   executed_segment_.reset();
   perception_reacquire_.reset();
@@ -2643,7 +2644,9 @@ void RestockCoordinatorDriver::advance(SteadyTime now)
             // placement (Milestone 10 §6 rung 5, Card 051) — the world state accepts the same
             // terminal outcome, while terminal_outcome() still reports the typed skip.
             const bool canceled =
-              transition.fault == RestockTaskFault::kCanceled || transition.recoverable_skip;
+              transition.fault == RestockTaskFault::kCanceled || transition.recoverable_skip ||
+              (pre_motion_refusal_ && !record.placed_in_destination &&
+              record.stage == restocker_world_state::ReservationStage::Reserved);
             const bool normal_terminal = succeeded || canceled;
             auto request = make_release_task_reservation_request(
               *context_->reservation(), *operation_id,
@@ -2837,6 +2840,7 @@ void RestockCoordinatorDriver::reject_grasp_staging(
     (error.code == GraspCandidateErrorCode::ClosedHandVeto ? RestockActionOutcome::kRecoverableSkip :
     RestockActionOutcome::kValidationFailed);
   primary_detail_ = std::move(prefix) + error.detail;
+  pre_motion_refusal_ = !internal;
   if (internal) {
     deferred_inhibition_detail_ = *primary_detail_;
   }

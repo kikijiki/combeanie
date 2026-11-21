@@ -857,6 +857,27 @@ protected:
     return reserve;
   }
 
+  // The pending release request of a refusal that happened before anything moved or was held: the reservation ends as a
+  // cancellation (Idle, no fault), so the world state does not keep a Recoverable fault that makes every later task
+  // selection answer "robot is not available" (CMB-117B, final dev run, seeds 951 and 963).
+  void expect_release_as_cancellation()
+  {
+    ASSERT_EQ(port_.releases.size(), 1U);
+    const auto & request = *port_.releases.front().request;
+    EXPECT_EQ(request.outcome, restocker_interfaces::srv::ReleaseTaskReservation::Request::OUTCOME_CANCELED);
+    EXPECT_EQ(static_cast<TaskPhase>(request.terminal_task_phase), TaskPhase::Idle);
+    EXPECT_EQ(static_cast<FaultState>(request.terminal_fault_state), FaultState::None);
+  }
+
+  void expect_release_as_failed_safe_fault()
+  {
+    ASSERT_EQ(port_.releases.size(), 1U);
+    const auto & request = *port_.releases.front().request;
+    EXPECT_EQ(request.outcome, restocker_interfaces::srv::ReleaseTaskReservation::Request::OUTCOME_FAILED_SAFE);
+    EXPECT_EQ(static_cast<TaskPhase>(request.terminal_task_phase), TaskPhase::Fault);
+    EXPECT_EQ(static_cast<FaultState>(request.terminal_fault_state), FaultState::Recoverable);
+  }
+
   void complete_failed_safe_release(
     const restocker_interfaces::srv::ReserveTask::Response & reserve)
   {
@@ -2088,6 +2109,7 @@ TEST_F(RestockCoordinatorDriverTest, GeneratorRejectionReleasesWithoutGlobalInhi
   EXPECT_EQ(admission.first_termination->kind, GoalTerminationKind::kSafeAbort);
   EXPECT_EQ(admission.first_termination->arrived_at, now_);
   EXPECT_FALSE(admission.first_termination->source_generation);
+  expect_release_as_cancellation();  // a validation refusal before any motion is not a fault of the robot
   complete_failed_safe_release(*reserve);
 
   EXPECT_FALSE(driver_->snapshot().inhibited);
@@ -2118,6 +2140,7 @@ TEST_F(RestockCoordinatorDriverTest, AVetoedGraspIsATypedRecoverableSkipWithoutA
   port_.complete_front<WorldStateCoordinatorPort::ValidateReservation>(
     port_.validations, validation_response(*reserve));
   driver_->pump(now_);
+  expect_release_as_cancellation();
   complete_failed_safe_release(*reserve);
 
   EXPECT_FALSE(driver_->snapshot().inhibited);
@@ -2154,6 +2177,7 @@ TEST_F(RestockCoordinatorDriverTest, ARealGeneratorContradictionStillLatchesTheC
   port_.complete_front<WorldStateCoordinatorPort::ValidateReservation>(
     port_.validations, validation_response(*reserve));
   driver_->pump(now_);
+  expect_release_as_failed_safe_fault();
   complete_failed_safe_release(*reserve);
 
   EXPECT_TRUE(driver_->snapshot().inhibited);

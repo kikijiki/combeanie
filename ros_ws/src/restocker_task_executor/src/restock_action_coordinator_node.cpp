@@ -509,24 +509,20 @@ public:
         }
         auto config = grasp_generation_config_;
         config.current_rail_position_m = snapshot.robot.rail_position;
+        config.candidate_veto = [this](
+          const restocker_world_state::WorldStateSnapshot & world,
+          const restocker_world_state::TrackedObject & selected, const GraspCandidate & candidate) {
+            return closed_hand_veto(world, selected, candidate);
+          };
         return GraspCandidateResult<GraspGenerationAuthority>::success(
           GraspGenerationAuthority{gripper_geometry_.jaw, *tool0_from_grasp_center_, config});
       },
       [this](const auto & snapshot, const auto & selection, const auto & authority,
       const auto & now) {
-        auto batch = generate_grasp_candidate_batch(
+        return generate_grasp_candidate_batch(
           snapshot, selection, authority.gripper, authority.tool0_from_grasp_center,
           authority.config, now, driver_config_.maximum_object_age,
           driver_config_.maximum_robot_age, driver_config_.maximum_future_skew);
-        if (batch) {
-          drop_candidates_whose_closed_hand_overlaps_a_neighbour(snapshot, batch.value());
-          if (batch.value().candidates.empty()) {
-            return GraspCandidateResult<GraspCandidateBatch>::failure(
-              GraspCandidateError{GraspCandidateErrorCode::NoValidJawTarget,
-                last_closed_hand_refusal_});
-          }
-        }
-        return batch;
       },
       [clock = steady_clock_]() {
         return clock->sample().time;
@@ -3467,20 +3463,22 @@ private:
 
   // CMB-117B (held-product fix): a grasp whose closed hand would overlap a tray neighbour at the OBSERVED poses puts the
   // held pose in collision in the planning scene: the retract then starts in collision and the coordinator latches with the
-  // product in the hand (seed 963: observed 004_03 0.9 mm inside the left finger of the grasp of 004_02). Such a
-  // candidate is dropped before anything moves; when none is left the pair is refused, nothing held, and the campaign
-  // re-observes. The tray neighbours are every free tracked product in the stock region other than the grasped one.
-  void drop_candidates_whose_closed_hand_overlaps_a_neighbour(
-    const restocker_world_state::WorldStateSnapshot & snapshot, GraspCandidateBatch & batch)
+  // product in the hand (seed 963: observed 004_03 0.9 mm inside the left finger of the grasp of 004_02). The candidate is
+  // refused before anything moves. It is a pure function of the snapshot and the grasp, applied by the grasp generator
+  // itself (GraspGenerationConfig::candidate_veto), so the lineage validation regenerates the same batch. The tray
+  // neighbours are every free tracked product in the stock region other than the grasped one. Returns "" to keep.
+  [[nodiscard]] std::string closed_hand_veto(
+    const restocker_world_state::WorldStateSnapshot & snapshot,
+    const restocker_world_state::TrackedObject & selected, const GraspCandidate & candidate) const
   {
-    last_closed_hand_refusal_.clear();
-    if (!world_from_shelf_ || !product_catalog_) {return;}
-    const auto selected = snapshot.objects.find(batch.selection.object_id);
-    if (selected == snapshot.objects.end()) {return;}
+    if (!world_from_shelf_ || !product_catalog_) {return {};}
+    const Eigen::Vector3d approach = candidate.poses.world_from_grasp_tool0.linear().col(2);
+    const Eigen::Vector2d horizontal = approach.head<2>();
+    if (horizontal.norm() < 1e-6) {return {};}  // not a side grasp: the finger check does not apply
     const Eigen::Isometry3d shelf_from_world = world_from_shelf_->inverse();
     std::vector<TrayFootprint> neighbours;
     for (const auto & [id, object] : snapshot.objects) {
-      if (id.value == batch.selection.object_id.value ||
+      if (object.source_object_id == selected.source_object_id ||
         object.tracking_state != restocker_world_state::TrackingState::Tracked ||
         object.grasp_state != restocker_world_state::GraspState::Free ||
         !workcell_geometry_.stock_region_in_shelf.contains(shelf_from_world * object.pose_in_world.translation()))
@@ -3491,29 +3489,14 @@ private:
         TrayFootprint{
           object.source_object_id, object.pose_in_world.translation().head<2>(), footprint_radius_of(object)});
     }
-    const double radius = footprint_radius_of(selected->second);
-    std::vector<GraspCandidate> kept;
-    for (auto & candidate : batch.candidates) {
-      const Eigen::Vector3d approach = candidate.poses.world_from_grasp_tool0.linear().col(2);
-      const Eigen::Vector2d horizontal = approach.head<2>();
-      if (horizontal.norm() < 1e-6) {  // not a side grasp: the finger check does not apply
-        kept.push_back(std::move(candidate));
-        continue;
-      }
-      const auto verdict = check_transfer_closed_hand(
-        candidate.poses.world_from_grasp_center.translation().head<2>(), horizontal, radius, neighbours);
-      if (verdict.verdict == SpotVerdict::kFree) {
-        kept.push_back(std::move(candidate));
-      } else {
-        last_closed_hand_refusal_ = "closed hand at the grasp: " + verdict.detail;
-      }
-    }
-    if (kept.size() != batch.candidates.size()) {
-      RCLCPP_WARN(
-        node_.get_logger(), "%zu of %zu grasp candidate(s) dropped before motion: %s",
-        batch.candidates.size() - kept.size(), batch.candidates.size(), last_closed_hand_refusal_.c_str());
-    }
-    batch.candidates = std::move(kept);
+    const auto verdict = check_transfer_closed_hand(
+      candidate.poses.world_from_grasp_center.translation().head<2>(), horizontal, footprint_radius_of(selected),
+      neighbours);
+    if (verdict.verdict == SpotVerdict::kFree) {return {};}
+    RCLCPP_WARN(
+      node_.get_logger(), "grasp candidate (yaw %zu) dropped before motion: closed hand at the grasp: %s",
+      candidate.source_yaw_index, verdict.detail.c_str());
+    return "closed hand at the grasp: " + verdict.detail;
   }
 
   [[nodiscard]] double footprint_radius_of(const restocker_world_state::TrackedObject & object) const
@@ -4812,7 +4795,6 @@ private:
   double grasp_transform_translation_tolerance_m_{1.0e-6};
   double grasp_transform_rotation_tolerance_rad_{1.0e-6};
   std::unique_ptr<ProductCollisionCatalog> product_catalog_;
-  std::string last_closed_hand_refusal_;
   WorkcellManipulationGeometry workcell_geometry_;
   restocker_perception::WorkcellSurveyGeometry survey_geometry_;
   std::vector<restocker_perception::SurveyStation> survey_stations_;

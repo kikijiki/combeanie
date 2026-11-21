@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <utility>
 #include <variant>
@@ -81,6 +82,8 @@ struct ParallelJawGeometry
   double joint_upper_m{0.0};
 };
 
+struct GraspCandidate;
+
 struct GraspGenerationConfig
 {
   std::vector<double> approach_yaws_rad;
@@ -118,6 +121,13 @@ struct GraspGenerationConfig
   // friction there is a torque about the jaw axis that the pads cannot resist. Rising from the
   // first millimetre of the retract unloads the base. Zero keeps the old straight pull.
   double retract_lift_m{0.0};
+  // CMB-117B: an optional filter on the generated candidates, part of the deterministic inputs: generation and
+  // validate_grasp_candidate_batch both apply it from the same snapshot, so a batch with a dropped candidate reproduces.
+  // It returns an empty string to keep the candidate, else the refusal detail (the closed hand would overlap a tray
+  // neighbour). Empty function: no filter. A batch whose candidates are all dropped is refused (NoValidJawTarget).
+  std::function<std::string(
+      const restocker_world_state::WorldStateSnapshot &, const restocker_world_state::TrackedObject &,
+      const GraspCandidate &)> candidate_veto;
 };
 
 // Inputs owned by the coordinator rather than by a candidate-producing backend. A returned batch

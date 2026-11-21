@@ -128,7 +128,8 @@ template<typename T>
          left.rail_travel_weight == right.rail_travel_weight &&
          left.rear_access_weight == right.rear_access_weight &&
          left.wrist_clearance_weight == right.wrist_clearance_weight &&
-         left.maximum_upright_tilt_rad == right.maximum_upright_tilt_rad;
+         left.maximum_upright_tilt_rad == right.maximum_upright_tilt_rad &&
+         static_cast<bool>(left.candidate_veto) == static_cast<bool>(right.candidate_veto);
 }
 
 [[nodiscard]] bool same_candidate(
@@ -500,6 +501,24 @@ GraspCandidateResult<GraspCandidateBatch> generate_grasp_candidate_batch(
     object->second, selection, gripper, tool0_from_grasp_center, config);
   if (!candidates) {
     return failure<GraspCandidateBatch>(candidates.error().code, candidates.error().detail);
+  }
+  if (config.candidate_veto) {
+    std::vector<GraspCandidate> kept;
+    std::string last_detail;
+    for (auto & candidate : candidates.value()) {
+      auto detail = config.candidate_veto(snapshot, object->second, candidate);
+      if (detail.empty()) {
+        kept.push_back(std::move(candidate));
+      } else {
+        last_detail = std::move(detail);
+      }
+    }
+    if (kept.empty()) {
+      return failure<GraspCandidateBatch>(
+        GraspCandidateErrorCode::NoValidJawTarget,
+        last_detail.empty() ? std::string("every grasp candidate was refused") : last_detail);
+    }
+    candidates.value() = std::move(kept);
   }
   return GraspCandidateResult<GraspCandidateBatch>::success(
     GraspCandidateBatch{

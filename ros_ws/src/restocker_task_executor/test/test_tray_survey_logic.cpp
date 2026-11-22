@@ -1202,7 +1202,9 @@ TEST(TraySurveyIdentity, AnIdentifiedSkuNobodyWantsIsRefutedNotConfirmed)
   EXPECT_EQ(
     evaluate_confirmation(selected, window, config, {"GEN-001", "GEN-004"}).verdict,
     ConfirmationVerdict::kConfirmed);
-  EXPECT_EQ(evaluate_confirmation(selected, window, config).verdict, ConfirmationVerdict::kConfirmed);
+  EXPECT_EQ(
+    evaluate_confirmation(selected, window, config).verdict,
+    ConfirmationVerdict::kConfirmed);
 }
 
 TEST(TraySurveyIdentity, AnUnknownProductIsUnresolvedAndNeverConfirmed)
@@ -1226,7 +1228,9 @@ TEST(TraySurveyIdentity, AnObservationWithNoVerdictIsPendingOnlyForADutyThatCarr
   const std::vector<Observation> window{observation(
       0.004, -0.25, 0.7, Observation::PRODUCT_CLASS_CAN, 0.85F, "", "wrist_rgbd_tray_confirm")};
   // The legacy duty (verdict-free, always carries a SKU in practice) is judged as before.
-  EXPECT_EQ(evaluate_confirmation(selected, window, config).verdict, ConfirmationVerdict::kConfirmed);
+  EXPECT_EQ(
+    evaluate_confirmation(selected, window, config).verdict,
+    ConfirmationVerdict::kConfirmed);
   config.identity_from_close_view = true;
   EXPECT_EQ(
     evaluate_confirmation(selected, window, config).verdict, ConfirmationVerdict::kIdentityPending);
@@ -1234,9 +1238,10 @@ TEST(TraySurveyIdentity, AnObservationWithNoVerdictIsPendingOnlyForADutyThatCarr
   const std::vector<Observation> named{observation(
       0.004, -0.25, 0.7, Observation::PRODUCT_CLASS_CAN, 0.85F, "SIM-CAN-STD",
       "wrist_rgbd_tray_confirm")};
-  EXPECT_EQ(evaluate_confirmation(selected, named, config).verdict, ConfirmationVerdict::kConfirmed);
+  EXPECT_EQ(
+    evaluate_confirmation(selected, named, config).verdict,
+    ConfirmationVerdict::kConfirmed);
 }
-
 
 
 // -- turn-and-replace bookkeeping (CMB-117B) ----------------------------------------------------
@@ -1439,13 +1444,15 @@ TEST(TurnLedger, ARelocatedCandidateIsTheSameObjectAtItsNewPose)
     observation(0.30, -0.66, 0.8, Observation::PRODUCT_CLASS_CAN),
     observation(0.40, -0.60, 0.8, Observation::PRODUCT_CLASS_CAN)};
   candidates[0].source_object_id = "sim:stock_001";
-  ASSERT_TRUE(relocate_candidate(
+  ASSERT_TRUE(
+    relocate_candidate(
       candidates, Eigen::Vector3d(0.30, -0.60, 0.8), Eigen::Vector3d(0.30, -0.52, 0.8), 0.035));
   EXPECT_EQ(candidates[0].source_object_id, "sim:stock_001");
   EXPECT_EQ(candidates[0].sku, "SIM-CAN-STD");
   EXPECT_DOUBLE_EQ(candidates[0].pose.pose.position.y, -0.52);
   EXPECT_DOUBLE_EQ(candidates[1].pose.pose.position.y, -0.66);
-  EXPECT_FALSE(relocate_candidate(
+  EXPECT_FALSE(
+    relocate_candidate(
       candidates, Eigen::Vector3d(0.9, 0.9, 0.8), Eigen::Vector3d(0.9, 1.0, 0.8), 0.035));
 }
 
@@ -1459,7 +1466,8 @@ TEST(TurnLedger, ARelocatedFrontStaysTheFrontOfItsColumnAndTheOthersStayBehind)
     observation(0.0, -0.17, 0.8, Observation::PRODUCT_CLASS_CAN)};
   const FeedOrder feed = dense_feed_order();
   const auto before = feed_column_fronts(column, feed);
-  ASSERT_TRUE(relocate_candidate(
+  ASSERT_TRUE(
+    relocate_candidate(
       column, Eigen::Vector3d(0.0, -0.05, 0.8), Eigen::Vector3d(0.0, 0.03, 0.8), 0.035));
   const auto after = feed_column_fronts(column, feed);
   EXPECT_EQ(before, after);

@@ -129,7 +129,8 @@ struct GraspGenerationConfig
   // It returns an empty string to keep the candidate, else the refusal detail (the closed hand would overlap a tray
   // neighbour). Empty function: no filter. A batch whose candidates are all dropped is refused (NoValidJawTarget).
   std::function<std::string(
-      const restocker_world_state::WorldStateSnapshot &, const restocker_world_state::TrackedObject &,
+      const restocker_world_state::WorldStateSnapshot &,
+      const restocker_world_state::TrackedObject &,
       const GraspCandidate &)> candidate_veto;
 };
 

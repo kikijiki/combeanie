@@ -512,21 +512,27 @@ TEST(GraspCandidates, BatchRejectsStaleFutureAndMismatchedTelemetryEvidence)
 
 // ---- a candidate filter is part of the deterministic inputs (replan: the closed-hand veto of the transfer grasp) -------
 
-TEST(GraspCandidates, ADroppedCandidateStillPassesTheLineageValidationWhenTheAuthorityCarriesTheSameFilter)
+TEST(
+  GraspCandidates,
+  ADroppedCandidateStillPassesTheLineageValidationWhenTheAuthorityCarriesTheSameFilter)
 {
   const auto now = rclcpp::Time(10'000'000'000LL, RCL_ROS_TIME);
   const auto full = generate_grasp_candidate_batch(
-    snapshot(), selection(), gripper(), tool_offset(), config(), now, std::chrono::milliseconds(500),
+    snapshot(), selection(), gripper(), tool_offset(), config(), now,
+    std::chrono::milliseconds(500),
     std::chrono::milliseconds(500), std::chrono::milliseconds(50));
   ASSERT_TRUE(full);
   ASSERT_GE(full.value().candidates.size(), 2U);
   const std::size_t dropped_yaw = full.value().candidates.front().source_yaw_index;
   auto filtered = config();
-  filtered.candidate_veto = [dropped_yaw](const auto &, const auto &, const GraspCandidate & candidate) {
-      return candidate.source_yaw_index == dropped_yaw ? std::string("closed hand overlaps a neighbour") : std::string();
-    };
+  filtered.candidate_veto = [dropped_yaw](const auto &, const auto &,
+    const GraspCandidate & candidate) {
+    return candidate.source_yaw_index ==
+           dropped_yaw ? std::string("closed hand overlaps a neighbour") : std::string();
+  };
   const auto batch = generate_grasp_candidate_batch(
-    snapshot(), selection(), gripper(), tool_offset(), filtered, now, std::chrono::milliseconds(500),
+    snapshot(), selection(), gripper(), tool_offset(), filtered, now,
+    std::chrono::milliseconds(500),
     std::chrono::milliseconds(500), std::chrono::milliseconds(50));
   ASSERT_TRUE(batch) << batch.error().detail;
   EXPECT_EQ(batch.value().candidates.size() + 1U, full.value().candidates.size());
@@ -547,10 +553,11 @@ TEST(GraspCandidates, AFilterThatDropsEveryCandidateRefusesTheBatchWithItsDetail
 {
   auto filtered = config();
   filtered.candidate_veto = [](const auto &, const auto &, const GraspCandidate &) {
-      return std::string("closed hand at the grasp: 1 mm test");
-    };
+    return std::string("closed hand at the grasp: 1 mm test");
+  };
   const auto result = generate_grasp_candidate_batch(
-    snapshot(), selection(), gripper(), tool_offset(), filtered, rclcpp::Time(10'000'000'000LL, RCL_ROS_TIME),
+    snapshot(), selection(), gripper(), tool_offset(), filtered,
+    rclcpp::Time(10'000'000'000LL, RCL_ROS_TIME),
     std::chrono::milliseconds(500), std::chrono::milliseconds(500), std::chrono::milliseconds(50));
   ASSERT_FALSE(result);
   EXPECT_EQ(result.error().code, GraspCandidateErrorCode::ClosedHandVeto);

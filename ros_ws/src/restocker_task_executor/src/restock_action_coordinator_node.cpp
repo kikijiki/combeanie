@@ -512,8 +512,8 @@ public:
         config.candidate_veto = [this](
           const restocker_world_state::WorldStateSnapshot & world,
           const restocker_world_state::TrackedObject & selected, const GraspCandidate & candidate) {
-            return closed_hand_veto(world, selected, candidate);
-          };
+        return closed_hand_veto(world, selected, candidate);
+      };
         return GraspCandidateResult<GraspGenerationAuthority>::success(
           GraspGenerationAuthority{gripper_geometry_.jaw, *tool0_from_grasp_center_, config});
       },
@@ -3481,25 +3481,31 @@ private:
       if (object.source_object_id == selected.source_object_id ||
         object.tracking_state != restocker_world_state::TrackingState::Tracked ||
         object.grasp_state != restocker_world_state::GraspState::Free ||
-        !workcell_geometry_.stock_region_in_shelf.contains(shelf_from_world * object.pose_in_world.translation()))
+        !workcell_geometry_.stock_region_in_shelf.contains(
+          shelf_from_world *
+          object.pose_in_world.translation()))
       {
         continue;
       }
       neighbours.push_back(
         TrayFootprint{
-          object.source_object_id, object.pose_in_world.translation().head<2>(), footprint_radius_of(object)});
+          object.source_object_id, object.pose_in_world.translation().head<2>(),
+          footprint_radius_of(object)});
     }
     const auto verdict = check_transfer_closed_hand(
-      candidate.poses.world_from_grasp_center.translation().head<2>(), horizontal, footprint_radius_of(selected),
+      candidate.poses.world_from_grasp_center.translation().head<2>(), horizontal,
+      footprint_radius_of(selected),
       neighbours);
     if (verdict.verdict == SpotVerdict::kFree) {return {};}
     RCLCPP_WARN(
-      node_.get_logger(), "grasp candidate (yaw %zu) dropped before motion: closed hand at the grasp: %s",
+      node_.get_logger(),
+      "grasp candidate (yaw %zu) dropped before motion: closed hand at the grasp: %s",
       candidate.source_yaw_index, verdict.detail.c_str());
     return "closed hand at the grasp: " + verdict.detail;
   }
 
-  [[nodiscard]] double footprint_radius_of(const restocker_world_state::TrackedObject & object) const
+  [[nodiscard]] double footprint_radius_of(
+    const restocker_world_state::TrackedObject & object) const
   {
     using restocker_world_state::ProductClass;
     CatalogProductClass cls = CatalogProductClass::Can;
@@ -3514,7 +3520,9 @@ private:
     const auto resolved = product_catalog_->resolve(cls, object.sku);
     if (!resolved) {return 0.06;}
     const auto & dims = resolved.value().primitive.dimensions;
-    if (resolved.value().primitive.type == shape_msgs::msg::SolidPrimitive::BOX && dims.size() >= 2U) {
+    if (resolved.value().primitive.type == shape_msgs::msg::SolidPrimitive::BOX &&
+      dims.size() >= 2U)
+    {
       return 0.5 * std::hypot(dims[0], dims[1]);
     }
     return dims.size() >= 2U ? dims[1] : 0.06;

@@ -864,7 +864,9 @@ protected:
   {
     ASSERT_EQ(port_.releases.size(), 1U);
     const auto & request = *port_.releases.front().request;
-    EXPECT_EQ(request.outcome, restocker_interfaces::srv::ReleaseTaskReservation::Request::OUTCOME_CANCELED);
+    EXPECT_EQ(
+      request.outcome,
+      restocker_interfaces::srv::ReleaseTaskReservation::Request::OUTCOME_CANCELED);
     EXPECT_EQ(static_cast<TaskPhase>(request.terminal_task_phase), TaskPhase::Idle);
     EXPECT_EQ(static_cast<FaultState>(request.terminal_fault_state), FaultState::None);
   }
@@ -873,7 +875,9 @@ protected:
   {
     ASSERT_EQ(port_.releases.size(), 1U);
     const auto & request = *port_.releases.front().request;
-    EXPECT_EQ(request.outcome, restocker_interfaces::srv::ReleaseTaskReservation::Request::OUTCOME_FAILED_SAFE);
+    EXPECT_EQ(
+      request.outcome,
+      restocker_interfaces::srv::ReleaseTaskReservation::Request::OUTCOME_FAILED_SAFE);
     EXPECT_EQ(static_cast<TaskPhase>(request.terminal_task_phase), TaskPhase::Fault);
     EXPECT_EQ(static_cast<FaultState>(request.terminal_fault_state), FaultState::Recoverable);
   }
@@ -2130,7 +2134,8 @@ TEST_F(RestockCoordinatorDriverTest, AVetoedGraspIsATypedRecoverableSkipWithoutA
     [](const auto &, const auto &, const auto &, const auto &) {
       return GraspCandidateResult<GraspCandidateBatch>::failure(
         GraspCandidateError{
-          GraspCandidateErrorCode::ClosedHandVeto, "closed hand at the grasp: 1 mm from a row mate"});
+          GraspCandidateErrorCode::ClosedHandVeto,
+          "closed hand at the grasp: 1 mm from a row mate"});
     });
   const auto reserve = reach_reservation_request();
   now_ += 1ms;
@@ -2167,7 +2172,8 @@ TEST_F(RestockCoordinatorDriverTest, ARealGeneratorContradictionStillLatchesTheC
     [](const auto &, const auto &, const auto &, const auto &) {
       return GraspCandidateResult<GraspCandidateBatch>::failure(
         GraspCandidateError{
-          GraspCandidateErrorCode::InvalidCandidateBatch, "grasp candidate batch contradicts deterministic inputs"});
+          GraspCandidateErrorCode::InvalidCandidateBatch,
+          "grasp candidate batch contradicts deterministic inputs"});
     });
   const auto reserve = reach_reservation_request();
   now_ += 1ms;

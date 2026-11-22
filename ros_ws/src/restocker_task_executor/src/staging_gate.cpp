@@ -222,13 +222,19 @@ public:
     inflate_m_ = declare<double>("inflate_m", 0.0);
     inflate_only_ = declare<std::vector<std::string>>("inflate_only", std::vector<std::string>{});
     inflate_only_.erase(
-      std::remove_if(inflate_only_.begin(), inflate_only_.end(), [](const std::string & c) {return c.empty();}),
+      std::remove_if(
+        inflate_only_.begin(), inflate_only_.end(), [](const std::string & c) {
+          return c.empty();
+        }),
       inflate_only_.end());
     spot_candidates_ = static_cast<std::size_t>(declare<int64_t>("spot_candidates", 1));
     replay_cases_ = declare<std::vector<std::string>>("replay_cases", std::vector<std::string>{});
     repeats_ = static_cast<int>(declare<int64_t>("repeats", 1));
     replay_cases_.erase(
-      std::remove_if(replay_cases_.begin(), replay_cases_.end(), [](const std::string & c) {return c.empty();}),
+      std::remove_if(
+        replay_cases_.begin(), replay_cases_.end(), [](const std::string & c) {
+          return c.empty();
+        }),
       replay_cases_.end());
     workcell_description_ = declare<std::string>("workcell_description", "");
     const auto catalog_path = declare<std::string>("product_catalog_path", "");
@@ -247,10 +253,13 @@ public:
     world_from_shelf_.translation() = Eigen::Vector3d(0.0, 0.55, 0.75);
 
     fake_ = std::make_unique<FakeRobot>(node_);
-    apply_client_ = node_->create_client<moveit_msgs::srv::ApplyPlanningScene>("/apply_planning_scene");
-    validity_client_ = node_->create_client<moveit_msgs::srv::GetStateValidity>("/check_state_validity");
+    apply_client_ =
+      node_->create_client<moveit_msgs::srv::ApplyPlanningScene>("/apply_planning_scene");
+    validity_client_ =
+      node_->create_client<moveit_msgs::srv::GetStateValidity>("/check_state_validity");
     scene_client_ = node_->create_client<moveit_msgs::srv::GetPlanningScene>("/get_planning_scene");
-    cartesian_client_ = node_->create_client<moveit_msgs::srv::GetCartesianPath>("/compute_cartesian_path");
+    cartesian_client_ =
+      node_->create_client<moveit_msgs::srv::GetCartesianPath>("/compute_cartesian_path");
     executor_ = std::make_shared<rclcpp::executors::MultiThreadedExecutor>();
     executor_->add_node(node_);
     spinner_ = std::thread([this]() {executor_->spin();});
@@ -261,7 +270,9 @@ public:
     MoveItMotionPortConfig motion_config;
     motion_config.planning_frame = "world";
     motion_config.require_planning_scene_authority = false;
-    motion_ = std::make_unique<MoveItMotionPort>(motion_options, motion_config, "staging_gate_motion_client");
+    motion_ = std::make_unique<MoveItMotionPort>(
+      motion_options, motion_config,
+      "staging_gate_motion_client");
   }
 
   ~Gate()
@@ -293,12 +304,12 @@ public:
       hidden_.clear();
       for (std::size_t k = 3U; k < parts.size(); ++k) {
         const auto split = [](const std::string & value, char separator) {
-            std::vector<std::string> pieces;
-            std::stringstream stream(value);
-            std::string piece;
-            while (std::getline(stream, piece, separator)) {pieces.push_back(piece);}
-            return pieces;
-          };
+          std::vector<std::string> pieces;
+          std::stringstream stream(value);
+          std::string piece;
+          while (std::getline(stream, piece, separator)) {pieces.push_back(piece);}
+          return pieces;
+        };
         if (parts[k].rfind("hide=", 0) == 0) {
           for (const auto & name : split(parts[k].substr(5), ',')) {hidden_.insert(name);}
         } else if (parts[k].rfind("spot=", 0) == 0) {
@@ -309,7 +320,10 @@ public:
         } else if (parts[k].rfind("remove=", 0) == 0) {
           for (const auto & name : split(parts[k].substr(7), ',')) {
             scene_.erase(
-              std::remove_if(scene_.begin(), scene_.end(), [&](const ScenarioProduct & p) {return p.source == name;}),
+              std::remove_if(
+                scene_.begin(), scene_.end(), [&](const ScenarioProduct & p) {
+                  return p.source == name;
+                }),
               scene_.end());
           }
         } else if (parts[k].rfind("move=", 0) == 0) {
@@ -333,9 +347,11 @@ public:
           RunRecord record = run_cycle(seed, p, "forward", std::stod(parts[2]));
           out << to_json(record) << std::endl;
           RCLCPP_INFO(
-            node_->get_logger(), "RESULT replay seed %d %s turn %+.0f: %s%s", record.seed, record.product.c_str(),
+            node_->get_logger(), "RESULT replay seed %d %s turn %+.0f: %s%s", record.seed,
+            record.product.c_str(),
             record.turn_deg,
-            record.geometry_refused ? "GEOMETRY_REFUSED" : (record.complete ? "COMPLETE" : "FAILED at "),
+            record.geometry_refused ? "GEOMETRY_REFUSED" :
+            (record.complete ? "COMPLETE" : "FAILED at "),
             record.failed_leg.c_str());
         }
       }
@@ -349,7 +365,9 @@ public:
           for (const double sign : {1.0, -1.0}) {
             // Ladder runs: one sign per product, alternating.
             if (mode == "ladder" && ((index % 2U == 0U) != (sign > 0.0))) {continue;}
-            RunRecord record = run_cycle(static_cast<int>(seed), picks[index], mode, sign * turn_bound_deg_);
+            RunRecord record = run_cycle(
+              static_cast<int>(seed), picks[index], mode,
+              sign * turn_bound_deg_);
             out << to_json(record) << std::endl;
             if (mode == "return" && record.complete) {
               // The staged product stands at its spot now: put it back into the slot it stood in (turn 0, forced spot).
@@ -361,7 +379,9 @@ public:
                   staged = p;
                 }
               }
-              forced_spot_ = Eigen::Vector2d(picks[index].pose.translation().x(), picks[index].pose.translation().y());
+              forced_spot_ = Eigen::Vector2d(
+                picks[index].pose.translation().x(),
+                picks[index].pose.translation().y());
               RunRecord back = run_cycle(static_cast<int>(seed), staged, "return_leg", 0.0);
               forced_spot_.reset();
               for (auto & p : scene_) {
@@ -369,14 +389,17 @@ public:
               }
               out << to_json(back) << std::endl;
               RCLCPP_INFO(
-                node_->get_logger(), "RESULT return seed %d %s: %s%s", back.seed, back.product.c_str(),
-                back.geometry_refused ? "GEOMETRY_REFUSED" : (back.complete ? "COMPLETE" : "FAILED at "),
+                node_->get_logger(), "RESULT return seed %d %s: %s%s", back.seed,
+                back.product.c_str(),
+                back.geometry_refused ? "GEOMETRY_REFUSED" :
+                (back.complete ? "COMPLETE" : "FAILED at "),
                 back.failed_leg.c_str());
             }
             RCLCPP_INFO(
               node_->get_logger(), "RESULT seed %d %s %s turn %+.0f: %s%s", record.seed,
               record.product.c_str(), record.mode.c_str(), record.turn_deg,
-              record.geometry_refused ? "GEOMETRY_REFUSED" : (record.complete ? "COMPLETE" : "FAILED at "),
+              record.geometry_refused ? "GEOMETRY_REFUSED" :
+              (record.complete ? "COMPLETE" : "FAILED at "),
               record.failed_leg.c_str());
           }
         }
@@ -397,7 +420,9 @@ private:
   {
     const auto deadline = std::chrono::steady_clock::now() + 120s;
     while (std::chrono::steady_clock::now() < deadline) {
-      if (apply_client_->service_is_ready() && validity_client_->service_is_ready() && motion_->ready()) {
+      if (apply_client_->service_is_ready() && validity_client_->service_is_ready() &&
+        motion_->ready())
+      {
         std::this_thread::sleep_for(2s);
         return true;
       }
@@ -420,7 +445,8 @@ private:
 
   bool load_scene(int seed)
   {
-    const auto path = std::filesystem::path(scenario_dir_) / ("scene_" + std::to_string(seed) + ".products.yaml");
+    const auto path = std::filesystem::path(scenario_dir_) /
+      ("scene_" + std::to_string(seed) + ".products.yaml");
     auto products = load_scenario_products(path);
     if (!products) {
       RCLCPP_ERROR(node_->get_logger(), "scene %d: %s", seed, products.error().detail.c_str());
@@ -451,7 +477,8 @@ private:
       if (p.is_box) {continue;}
       bool is_front = true;
       for (const auto & q : stock) {
-        if (&q != &p && std::abs(q.pose.translation().x() - p.pose.translation().x()) <= 0.5 * p.radius &&
+        if (&q != &p &&
+          std::abs(q.pose.translation().x() - p.pose.translation().x()) <= 0.5 * p.radius &&
           q.pose.translation().y() > p.pose.translation().y() + 0.001)
         {
           is_front = false;
@@ -459,7 +486,8 @@ private:
       }
       if (is_front) {front.push_back(p);}
     }
-    std::sort(front.begin(), front.end(), [](const auto & a, const auto & b) {
+    std::sort(
+      front.begin(), front.end(), [](const auto & a, const auto & b) {
         return a.pose.translation().x() < b.pose.translation().x();
       });
     std::vector<ScenarioProduct> picks;
@@ -490,7 +518,8 @@ private:
   bool is_attached(const std::string & id)
   {
     auto request = std::make_shared<moveit_msgs::srv::GetPlanningScene::Request>();
-    request->components.components = moveit_msgs::msg::PlanningSceneComponents::ROBOT_STATE_ATTACHED_OBJECTS;
+    request->components.components =
+      moveit_msgs::msg::PlanningSceneComponents::ROBOT_STATE_ATTACHED_OBJECTS;
     auto future = scene_client_->async_send_request(request);
     if (future.wait_for(10s) != std::future_status::ready) {return false;}
     const auto response = future.get();
@@ -499,14 +528,17 @@ private:
       seen += " " + a.object.id;
       if (a.object.id == id) {return true;}
     }
-    RCLCPP_WARN(node_->get_logger(), "attached objects in the scene:%s (wanted %s)", seen.c_str(), id.c_str());
+    RCLCPP_WARN(
+      node_->get_logger(), "attached objects in the scene:%s (wanted %s)", seen.c_str(),
+      id.c_str());
     return false;
   }
 
   bool world_has(const std::string & id)
   {
     auto request = std::make_shared<moveit_msgs::srv::GetPlanningScene::Request>();
-    request->components.components = moveit_msgs::msg::PlanningSceneComponents::WORLD_OBJECT_GEOMETRY;
+    request->components.components =
+      moveit_msgs::msg::PlanningSceneComponents::WORLD_OBJECT_GEOMETRY;
     auto future = scene_client_->async_send_request(request);
     if (future.wait_for(10s) != std::future_status::ready) {return false;}
     const auto response = future.get();
@@ -525,7 +557,9 @@ private:
     if (future.wait_for(15s) != std::future_status::ready) {return false;}
     const bool success = future.get()->success;
     if (!success) {
-      RCLCPP_WARN(node_->get_logger(), "apply_planning_scene answered success=false (%zu world ops, %zu attached ops)",
+      RCLCPP_WARN(
+        node_->get_logger(),
+        "apply_planning_scene answered success=false (%zu world ops, %zu attached ops)",
         diff.world.collision_objects.size(), diff.robot_state.attached_collision_objects.size());
     }
     return success;
@@ -556,7 +590,9 @@ private:
     }
     tracked_ids_.clear();
     moveit_msgs::msg::PlanningScene add;
-    auto workcell = extract_workcell_collision_objects(workcell_description_, "world", world_from_shelf_);
+    auto workcell = extract_workcell_collision_objects(
+      workcell_description_, "world",
+      world_from_shelf_);
     if (!workcell) {return false;}
     for (auto & object : workcell.value()) {
       object.operation = moveit_msgs::msg::CollisionObject::ADD;
@@ -566,13 +602,18 @@ private:
     for (const auto & p : scene_) {
       const auto geometry = catalog_->entries().find(p.geometry_key);
       if (geometry == catalog_->entries().end()) {return false;}
-      auto object = make_declared_product_collision_object(p.source, "world", p.pose, geometry->second);
+      auto object = make_declared_product_collision_object(
+        p.source, "world", p.pose,
+        geometry->second);
       if (!object) {return false;}
       if (inflate_m_ > 0.0 && p.source != moved_source_ && !object.value().primitives.empty() &&
-        (inflate_only_.empty() || std::find(inflate_only_.begin(), inflate_only_.end(), p.source) != inflate_only_.end()) &&
+        (inflate_only_.empty() || std::find(
+          inflate_only_.begin(), inflate_only_.end(),
+          p.source) != inflate_only_.end()) &&
         object.value().primitives.front().type == shape_msgs::msg::SolidPrimitive::CYLINDER)
       {
-        object.value().primitives.front().dimensions[shape_msgs::msg::SolidPrimitive::CYLINDER_RADIUS] += inflate_m_;
+        object.value().primitives.front().dimensions[shape_msgs::msg::SolidPrimitive::
+          CYLINDER_RADIUS] += inflate_m_;
       }
       object.value().operation = moveit_msgs::msg::CollisionObject::ADD;
       add.world.collision_objects.push_back(object.value());
@@ -605,17 +646,23 @@ private:
   [[nodiscard]] static std::string to_json(const RunRecord & r)
   {
     std::ostringstream out;
-    out << "{\"seed\":" << r.seed << ",\"product\":\"" << json_escape(r.product) << "\",\"mode\":\"" << r.mode
-        << "\",\"turn_deg\":" << r.turn_deg << ",\"geometry_refused\":" << (r.geometry_refused ? "true" : "false")
-        << ",\"refusal\":\"" << json_escape(r.refusal) << "\",\"spot\":[" << r.spot_x << "," << r.spot_y
+    out << "{\"seed\":" << r.seed << ",\"product\":\"" << json_escape(r.product) <<
+      "\",\"mode\":\"" << r.mode
+        << "\",\"turn_deg\":" << r.turn_deg << ",\"geometry_refused\":" <<
+      (r.geometry_refused ? "true" : "false")
+        << ",\"refusal\":\"" << json_escape(r.refusal) << "\",\"spot\":[" << r.spot_x << "," <<
+      r.spot_y
         << "],\"margin_m\":" << r.margin_m << ",\"spots_tried\":" << r.spots_tried
-        << ",\"declined_spots\":" << r.declined_spots << ",\"complete\":" << (r.complete ? "true" : "false")
+        << ",\"declined_spots\":" << r.declined_spots << ",\"complete\":" <<
+      (r.complete ? "true" : "false")
         << ",\"failed_leg\":\"" << json_escape(r.failed_leg) << "\",\"legs\":[";
     for (std::size_t i = 0; i < r.legs.size(); ++i) {
       const auto & l = r.legs[i];
-      out << (i ? "," : "") << "{\"label\":\"" << json_escape(l.label) << "\",\"outcome\":\"" << l.outcome
+      out << (i ? "," : "") << "{\"label\":\"" << json_escape(l.label) << "\",\"outcome\":\"" <<
+        l.outcome
           << "\",\"detail\":\"" << json_escape(l.detail) << "\",\"s\":" << l.seconds
-          << ",\"checked\":" << (l.checked ? "true" : "false") << ",\"valid\":" << (l.valid ? "true" : "false")
+          << ",\"checked\":" << (l.checked ? "true" : "false") << ",\"valid\":" <<
+        (l.valid ? "true" : "false")
           << ",\"contacts\":" << l.contacts << "}";
     }
     out << "]}";
@@ -730,7 +777,8 @@ private:
       if (!verdict->valid) {
         out << "; first invalid state " << k << "/" << points.size() << ":";
         for (std::size_t c = 0; c < verdict->contacts.size() && c < 4U; ++c) {
-          out << " [" << verdict->contacts[c].contact_body_1 << " x " << verdict->contacts[c].contact_body_2 << "]";
+          out << " [" << verdict->contacts[c].contact_body_1 << " x " <<
+            verdict->contacts[c].contact_body_2 << "]";
         }
         break;
       }
@@ -754,7 +802,9 @@ private:
     record.label = label;
     record.outcome = motion_outcome_name(completion.outcome);
     record.detail = completion.detail;
-    record.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    record.seconds = std::chrono::duration<double>(
+      std::chrono::steady_clock::now() -
+      started).count();
     const bool ok = completion.outcome == MotionOutcome::kSucceeded;
     if (ok && check) {
       std::this_thread::sleep_for(150ms);
@@ -764,8 +814,13 @@ private:
     if (!ok) {
       if (kind == MotionPathKind::kLinear) {record.detail += " | " + diagnose_linear(target);}
       rig.record.legs.back() = record;
-      rig.record.failed_leg = label + ": " + record.outcome + " " + record.detail.substr(0, 90) + " | " +
-        (kind == MotionPathKind::kLinear ? record.detail.substr(record.detail.rfind('|') + 2) : std::string());
+      rig.record.failed_leg = label + ": " + record.outcome + " " + record.detail.substr(
+        0,
+        90) + " | " +
+        (kind ==
+        MotionPathKind::kLinear ? record.detail.substr(
+          record.detail.rfind('|') +
+          2) : std::string());
       return false;
     }
     if (check && !record.valid) {
@@ -778,7 +833,9 @@ private:
   bool attach(Rig & rig, const Eigen::Isometry3d & world_from_tool0)
   {
     const auto geometry = catalog_->entries().find(rig.product_geometry);
-    auto object = make_product_collision_object(1U, "world", rig.world_from_product, geometry->second);
+    auto object = make_product_collision_object(
+      1U, "world", rig.world_from_product,
+      geometry->second);
     if (!object) {rig.record.failed_leg = "attach: " + object.error().detail; return false;}
     auto carried = object.value();
     carried.operation = moveit_msgs::msg::CollisionObject::ADD;
@@ -790,12 +847,15 @@ private:
       gone.id = declared_ids_[rig.source];
       gone.operation = moveit_msgs::msg::CollisionObject::REMOVE;
       removal.world.collision_objects.push_back(gone);
-      if (!apply_scene(removal)) {rig.record.failed_leg = "attach: the declared seed could not be removed"; return false;}
+      if (!apply_scene(removal)) {
+        rig.record.failed_leg = "attach: the declared seed could not be removed"; return false;
+      }
       tracked_ids_.erase(gone.id);
     }
     carried.primitives.front().dimensions[shape_msgs::msg::SolidPrimitive::CYLINDER_HEIGHT] -=
       2.0 * kSettleClearance;
-    const Eigen::Isometry3d parent_from_product = world_from_tool0.inverse() * rig.world_from_product;
+    const Eigen::Isometry3d parent_from_product = world_from_tool0.inverse() *
+      rig.world_from_product;
     rig.parent_from_product = tf2::toMsg(parent_from_product);
     auto diff = build_world_to_attached_diff(
       carried, "gripper", {"gripper", "left_finger", "right_finger"}, rig.parent_from_product);
@@ -828,7 +888,9 @@ private:
     return true;
   }
 
-  RunRecord run_cycle(int seed, const ScenarioProduct & product, const std::string & mode, double turn_deg)
+  RunRecord run_cycle(
+    int seed, const ScenarioProduct & product, const std::string & mode,
+    double turn_deg)
   {
     RunRecord record;
     record.seed = seed;
@@ -843,7 +905,8 @@ private:
     const Eigen::Vector3d approach(0.0, -1.0, 0.0);
     // The grasp generator's rule: the centre is max(0.111, height - 0.08) above the product's base.
     const auto geometry_entry = catalog_->entries().find(product.geometry_key);
-    const double height = geometry_entry->second.primitive.dimensions[shape_msgs::msg::SolidPrimitive::CYLINDER_HEIGHT];
+    const double height =
+      geometry_entry->second.primitive.dimensions[shape_msgs::msg::SolidPrimitive::CYLINDER_HEIGHT];
     center.translation() = Eigen::Vector3d(
       product.pose.translation().x(), product.pose.translation().y(),
       kTraySurfaceZ + std::max(kGraspHeightAboveBase, height - 0.08));
@@ -876,7 +939,10 @@ private:
       double aisle_t = product.pose.translation().y() + config.minimum_retract_m;
       for (const auto & o : others) {
         aisle_t = std::max(
-          aisle_t, o.center.y() + o.radius_m + std::max(config.base.finger_half_length_m, product.radius + config.carry_gap_m) +
+          aisle_t,
+          o.center.y() + o.radius_m + std::max(
+            config.base.finger_half_length_m,
+            product.radius + config.carry_gap_m) +
           config.aisle_clearance_m);
       }
       poses = build_staging_poses(grasp, tool0_from_center, spot, aisle_t, turn_rad, config);
@@ -884,7 +950,9 @@ private:
       if (poses) {candidates.push_back(*poses);}
       if (forced_spot_ && spot_candidates_ > 1U) {
         // The simulator's spot first, then the alternatives this scene's search ranks.
-        const auto more = choose_staging_spot(grasp, tool0_from_center, turn_rad, product.radius, others, bounds, config);
+        const auto more = choose_staging_spot(
+          grasp, tool0_from_center, turn_rad, product.radius,
+          others, bounds, config);
         for (const auto & alternative : more.ranked) {
           if ((alternative.spot_xy - spot).norm() >= config.candidate_separation_m &&
             candidates.size() < spot_candidates_)
@@ -933,62 +1001,73 @@ private:
     std::this_thread::sleep_for(1500ms);
 
     // Pre-grasp with the continuations of do_pregrasp, at each ranked spot until one has an IK branch.
-    for (std::size_t candidate_index = 0U; candidate_index < std::max<std::size_t>(candidates.size(), 1U);
+    for (std::size_t candidate_index = 0U;
+      candidate_index < std::max<std::size_t>(candidates.size(), 1U);
       ++candidate_index)
     {
-    if (!candidates.empty()) {
-      poses = candidates[candidate_index];
-      record.spot_x = poses->spot_xy.x();
-      record.spot_y = poses->spot_xy.y();
-    }
-    ++record.spots_tried;
-    MotionGoal pre;
-    Eigen::Isometry3d pregrasp = grasp;
-    pregrasp.translation() -= kPregraspDistance * approach;
-    pre.reset_planning_interface_before_plan = true;
-    pre.required_linear_continuation_pose = grasp;
-    pre.required_linear_continuation_gripper_joint_position_m = rig.open_joint;
-    pre.required_linear_continuation_vertical_margin_m = 0.005;
-    pre.required_postcontinuation_linear_retract_pose = poses->lift;
-    pre.required_postcontinuation_linear_egress_pose = poses->retract;
-    pre.required_postcontinuation_gripper_joint_position_m = rig.hold_joint;
-    if (chain_turn_) {
-      // CMB-117B repeat: the same IK branch must also carry the slide, advance, every turn leg and
-      // the set-down (the legs the first gate showed failing on the forearm x gripper pair).
-      pre.required_postcontinuation_extra_poses = {poses->slide, poses->advance};
-      const std::size_t chain_legs = static_cast<std::size_t>(std::ceil(std::abs(turn_deg) / kTurnLegDeg - 1e-9));
-      for (std::size_t k = 0; k < chain_legs; ++k) {
-        const auto turn_pose = staging_turn_pose(
-          grasp, tool0_from_center, *poses, turn_rad, static_cast<double>(k + 1U) / static_cast<double>(chain_legs));
-        if (!turn_pose) {record.failed_leg = "chain: turn pose not buildable"; return finish(rig);}
-        pre.required_postcontinuation_extra_poses.push_back(*turn_pose);
+      if (!candidates.empty()) {
+        poses = candidates[candidate_index];
+        record.spot_x = poses->spot_xy.x();
+        record.spot_y = poses->spot_xy.y();
       }
-      pre.required_postcontinuation_extra_poses.push_back(poses->descended);
-      if (retreat_in_chain_) {pre.required_postcontinuation_extra_poses.push_back(poses->retreat);}
-      if (chain_upto_ >= 0 && static_cast<std::size_t>(chain_upto_) < pre.required_postcontinuation_extra_poses.size()) {
-        pre.required_postcontinuation_extra_poses.resize(static_cast<std::size_t>(chain_upto_));
+      ++record.spots_tried;
+      MotionGoal pre;
+      Eigen::Isometry3d pregrasp = grasp;
+      pregrasp.translation() -= kPregraspDistance * approach;
+      pre.reset_planning_interface_before_plan = true;
+      pre.required_linear_continuation_pose = grasp;
+      pre.required_linear_continuation_gripper_joint_position_m = rig.open_joint;
+      pre.required_linear_continuation_vertical_margin_m = 0.005;
+      pre.required_postcontinuation_linear_retract_pose = poses->lift;
+      pre.required_postcontinuation_linear_egress_pose = poses->retract;
+      pre.required_postcontinuation_gripper_joint_position_m = rig.hold_joint;
+      if (chain_turn_) {
+        // CMB-117B repeat: the same IK branch must also carry the slide, advance, every turn leg and
+        // the set-down (the legs the first gate showed failing on the forearm x gripper pair).
+        pre.required_postcontinuation_extra_poses = {poses->slide, poses->advance};
+        const std::size_t chain_legs = static_cast<std::size_t>(std::ceil(
+            std::abs(turn_deg) /
+            kTurnLegDeg - 1e-9));
+        for (std::size_t k = 0; k < chain_legs; ++k) {
+          const auto turn_pose = staging_turn_pose(
+            grasp, tool0_from_center, *poses, turn_rad,
+            static_cast<double>(k + 1U) / static_cast<double>(chain_legs));
+          if (!turn_pose) {
+            record.failed_leg = "chain: turn pose not buildable"; return finish(rig);
+          }
+          pre.required_postcontinuation_extra_poses.push_back(*turn_pose);
+        }
+        pre.required_postcontinuation_extra_poses.push_back(poses->descended);
+        if (retreat_in_chain_) {
+          pre.required_postcontinuation_extra_poses.push_back(poses->retreat);
+        }
+        if (chain_upto_ >= 0 &&
+          static_cast<std::size_t>(chain_upto_) < pre.required_postcontinuation_extra_poses.size())
+        {
+          pre.required_postcontinuation_extra_poses.resize(static_cast<std::size_t>(chain_upto_));
+        }
       }
-    }
-    pre.free_space_plan_candidates = 4U;
-    pre.continuation_ik_attempts = ik_attempts_;
-    if (rail_limit_m_ > 0.0) {
-      const double gx = grasp.translation().x();
-      const double sx = poses->spot_xy.x();
-      pre.continuation_rail_seed_m = (rail_mode_ == 1 ? sx : (rail_mode_ == 2 ? 0.5 * (gx + sx) : gx)) + rail_offset_m_;
-      pre.continuation_rail_limit_m = rail_limit_m_;
-    }
-    if (!leg(rig, "pre_grasp", pregrasp, MotionPathKind::kFreeSpace, false, false, pre)) {
-      // No IK branch proves the chain of this spot: nothing moved; try the next ranked spot.
-      const bool no_branch = rig.record.failed_leg.find("none was retained") != std::string::npos;
-      if (no_branch && candidate_index + 1U < candidates.size()) {
-        ++record.declined_spots;
-        rig.record.legs.clear();
-        rig.record.failed_leg.clear();
-        continue;
+      pre.free_space_plan_candidates = 4U;
+      pre.continuation_ik_attempts = ik_attempts_;
+      if (rail_limit_m_ > 0.0) {
+        const double gx = grasp.translation().x();
+        const double sx = poses->spot_xy.x();
+        pre.continuation_rail_seed_m = (rail_mode_ ==
+          1 ? sx : (rail_mode_ == 2 ? 0.5 * (gx + sx) : gx)) + rail_offset_m_;
+        pre.continuation_rail_limit_m = rail_limit_m_;
       }
-      return finish(rig);
-    }
-    break;
+      if (!leg(rig, "pre_grasp", pregrasp, MotionPathKind::kFreeSpace, false, false, pre)) {
+        // No IK branch proves the chain of this spot: nothing moved; try the next ranked spot.
+        const bool no_branch = rig.record.failed_leg.find("none was retained") != std::string::npos;
+        if (no_branch && candidate_index + 1U < candidates.size()) {
+          ++record.declined_spots;
+          rig.record.legs.clear();
+          rig.record.failed_leg.clear();
+          continue;
+        }
+        return finish(rig);
+      }
+      break;
     }
     fake_->set_fingers(rig.open_joint);
     std::this_thread::sleep_for(300ms);
@@ -1000,33 +1079,45 @@ private:
     }
     std::this_thread::sleep_for(500ms);
     for (const auto & [label, pose] : std::vector<std::pair<std::string, Eigen::Isometry3d>>{
-        {"lift", poses->lift}, {"retract", poses->retract}, {"slide", poses->slide},
-        {"advance", poses->advance}})
+          {"lift", poses->lift}, {"retract", poses->retract}, {"slide", poses->slide},
+          {"advance", poses->advance}})
     {
       if (!leg(rig, label, pose, MotionPathKind::kLinear, true, true)) {return finish(rig);}
     }
-    const std::size_t legs = static_cast<std::size_t>(std::ceil(std::abs(turn_deg) / kTurnLegDeg - 1e-9));
+    const std::size_t legs = static_cast<std::size_t>(std::ceil(
+        std::abs(turn_deg) / kTurnLegDeg -
+        1e-9));
     Eigen::Isometry3d here = poses->advance;
     for (std::size_t k = 0; k < legs; ++k) {
       const auto pose = staging_turn_pose(
-        grasp, tool0_from_center, *poses, turn_rad, static_cast<double>(k + 1U) / static_cast<double>(legs));
-      if (!pose || !leg(rig, "turn_" + std::to_string(k + 1U), *pose, MotionPathKind::kLinear, true, true)) {
+        grasp, tool0_from_center, *poses, turn_rad,
+        static_cast<double>(k + 1U) / static_cast<double>(legs));
+      if (!pose || !leg(
+          rig, "turn_" + std::to_string(k + 1U), *pose, MotionPathKind::kLinear, true,
+          true))
+      {
         return finish(rig);
       }
       here = *pose;
     }
     if (mode == "ladder") {
       // The failure ladder from the turned state: un-turn, back along the carry, down, release, retreat.
-      for (std::size_t k = legs; k-- > 0;) {
-        const auto pose = k == 0U ? std::optional<Eigen::Isometry3d>(poses->advance) : staging_turn_pose(
-          grasp, tool0_from_center, *poses, turn_rad, static_cast<double>(k) / static_cast<double>(legs));
-        if (!pose || !leg(rig, "unturn_" + std::to_string(legs - k), *pose, MotionPathKind::kLinear, true, true)) {
+      for (std::size_t k = legs; k-- > 0; ) {
+        const auto pose = k ==
+          0U ? std::optional<Eigen::Isometry3d>(poses->advance) : staging_turn_pose(
+          grasp, tool0_from_center, *poses, turn_rad,
+          static_cast<double>(k) / static_cast<double>(legs));
+        if (!pose || !leg(
+            rig, "unturn_" + std::to_string(legs - k), *pose, MotionPathKind::kLinear,
+            true, true))
+        {
           return finish(rig);
         }
       }
       for (const auto & [label, pose] : std::vector<std::pair<std::string, Eigen::Isometry3d>>{
-          {"back_slide", poses->slide}, {"back_retract", poses->retract}, {"back_lift", poses->lift},
-          {"return_descend", poses->return_descended}})
+            {"back_slide", poses->slide}, {"back_retract", poses->retract},
+            {"back_lift", poses->lift},
+            {"return_descend", poses->return_descended}})
       {
         if (!leg(rig, label, pose, MotionPathKind::kLinear, true, true)) {return finish(rig);}
       }
@@ -1037,8 +1128,11 @@ private:
       std::this_thread::sleep_for(500ms);
       Eigen::Isometry3d back = poses->return_descended;
       back.translation() -= kReturnRetreat * approach;
-      if (!leg(rig, "return_retreat", back, MotionPathKind::kLinear, false, false)) {return finish(rig);}
-      const double home_error = (rig.final_product_xy - product.pose.translation().head<2>()).norm();
+      if (!leg(rig, "return_retreat", back, MotionPathKind::kLinear, false, false)) {
+        return finish(rig);
+      }
+      const double home_error = (rig.final_product_xy -
+        product.pose.translation().head<2>()).norm();
       if (home_error > 0.005) {
         record.failed_leg = "product not back at its original pose: " + std::to_string(home_error);
         return finish(rig);
@@ -1046,13 +1140,17 @@ private:
       record.complete = true;
       return finish(rig);
     }
-    if (!leg(rig, "descend", poses->descended, MotionPathKind::kLinear, true, true)) {return finish(rig);}
+    if (!leg(rig, "descend", poses->descended, MotionPathKind::kLinear, true, true)) {
+      return finish(rig);
+    }
     fake_->set_fingers(gripper_.maximum_open_target_m);
     if (!detach(rig, poses->descended)) {
       return finish(rig);
     }
     std::this_thread::sleep_for(500ms);
-    if (!leg(rig, "retreat_back", poses->retreat, MotionPathKind::kLinear, false, false)) {return finish(rig);}
+    if (!leg(rig, "retreat_back", poses->retreat, MotionPathKind::kLinear, false, false)) {
+      return finish(rig);
+    }
     record.complete = true;
     return finish(rig);
   }

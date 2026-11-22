@@ -335,12 +335,14 @@ struct TurnDecision
 // CMB-117B: a product a staged cycle moved to a strip goes back to where it stood unless the verdict is confirmed (the
 // campaign then transfers it from the strip, which frees the strip). Once per product and goal, never during a stop.
 [[nodiscard]] bool return_staged_product(
-  bool displaced_by_staging, bool verdict_confirmed, bool already_returned, bool stop_requested) noexcept;
+  bool displaced_by_staging, bool verdict_confirmed, bool already_returned,
+  bool stop_requested) noexcept;
 
 class TurnLedger
 {
 public:
-  explicit TurnLedger(TurnPolicy policy = {}) : policy_(policy) {}
+  explicit TurnLedger(TurnPolicy policy = {})
+  : policy_(policy) {}
 
   [[nodiscard]] TurnDecision decide(
     const Eigen::Vector2d & position, std::optional<double> suggested_deg) const;

@@ -396,8 +396,8 @@ void note_pair_refusal(
     }
     return SelectionResult<SelectedTaskPair>::success(
       SelectedTaskPair{
-        object.id, lane.id, snapshot.revision, object.revision, lane.revision,
-        object_result.value(), SelectionScore{}, 0U, 0.0, lane.ledger_unreliable, true});
+          object.id, lane.id, snapshot.revision, object.revision, lane.revision,
+          object_result.value(), SelectionScore{}, 0U, 0.0, lane.ledger_unreliable, true});
   }
   if (!std::isfinite(lane.depth_m) || lane.depth_m <= 0.0 ||
     !std::isfinite(lane.available_depth_m) || lane.available_depth_m < 0.0 ||

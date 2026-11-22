@@ -124,7 +124,9 @@ TEST(StagingGeometry, TheCarryIsRetractSlideAdvanceThenTurnDescendAndBackOutAlon
   EXPECT_NEAR(centre_of(poses->retreat).y(), -0.80, 1e-9);
   ASSERT_EQ(poses->carry_xy.size(), 4U);
   EXPECT_NEAR((poses->carry_xy.back() - Eigen::Vector2d(0.55, -0.80)).norm(), 0.0, 1e-9);
-  EXPECT_NEAR(centre_of(poses->return_descended).z(), kGraspZ + config.base.set_down_clearance_m, 1e-9);
+  EXPECT_NEAR(
+    centre_of(poses->return_descended).z(), kGraspZ + config.base.set_down_clearance_m,
+    1e-9);
   EXPECT_NEAR(centre_of(poses->return_descended).y(), -0.68, 1e-9);
 }
 
@@ -202,7 +204,8 @@ TEST(StagingGeometry, TheSlideInTheAisleIsFreeAndASlideThroughTheFrontRowIsNot)
   EXPECT_EQ(
     check_carry(
       {Eigen::Vector2d(0.0, -0.58), Eigen::Vector2d(0.0, -0.62), Eigen::Vector2d(0.55, -0.62),
-        Eigen::Vector2d(0.55, -0.80)}, approach, 0.033, row, config).verdict, SpotVerdict::kOccupied);
+        Eigen::Vector2d(0.55, -0.80)}, approach, 0.033, row, config).verdict,
+    SpotVerdict::kOccupied);
 }
 
 TEST(StagingGeometry, ASurroundedProductHasNoStagingSpotAndSaysWhy)
@@ -327,10 +330,14 @@ TEST(StagingGeometry, RankedCandidatesStartWithTheChoiceAreDistinctAndEachRechec
         for (std::size_t a = 0U; a < search.ranked.size(); ++a) {
           const auto & candidate = search.ranked[a];
           EXPECT_EQ(
-            check_target_spot(candidate.spot_xy, product.radius, others, tray(), config.base).verdict,
+            check_target_spot(
+              candidate.spot_xy, product.radius, others, tray(),
+              config.base).verdict,
             SpotVerdict::kFree) << layout.seed << " " << product.id;
           EXPECT_EQ(
-            check_hand_turn(candidate.spot_xy, candidate.poses.approach_xy, turn, others, config).verdict,
+            check_hand_turn(
+              candidate.spot_xy, candidate.poses.approach_xy, turn, others,
+              config).verdict,
             SpotVerdict::kFree) << layout.seed << " " << product.id;
           EXPECT_EQ(
             check_carry(
@@ -338,7 +345,8 @@ TEST(StagingGeometry, RankedCandidatesStartWithTheChoiceAreDistinctAndEachRechec
               config).verdict, SpotVerdict::kFree) << layout.seed << " " << product.id;
           for (std::size_t b = a + 1U; b < search.ranked.size(); ++b) {
             EXPECT_GE(
-              (candidate.spot_xy - search.ranked[b].spot_xy).norm(), config.candidate_separation_m - 1e-9);
+              (candidate.spot_xy - search.ranked[b].spot_xy).norm(),
+              config.candidate_separation_m - 1e-9);
           }
         }
       }
@@ -365,12 +373,12 @@ TEST(StagingGeometry, ACandidateCountOfOneKeepsTheSingleChoice)
 TEST(StagingNeighbours, AStaleProductStaysAnObstacleAndOnlyAPositiveDepartureDropsOne)
 {
   const auto entry = [](const char * id, double x) {
-      StagingNeighbour n;
-      n.id = id;
-      n.center = Eigen::Vector2d(x, -0.7);
-      n.radius_m = 0.033;
-      return n;
-    };
+    StagingNeighbour n;
+    n.id = id;
+    n.center = Eigen::Vector2d(x, -0.7);
+    n.radius_m = 0.033;
+    return n;
+  };
   std::vector<StagingNeighbour> entries;
   entries.push_back(entry("fresh", 0.0));
   auto stale = entry("stale", 0.1);
@@ -393,7 +401,9 @@ TEST(StagingNeighbours, AStaleProductStaysAnObstacleAndOnlyAPositiveDepartureDro
   entries.push_back(stale_and_lost);
   const auto kept = staging_obstacles(entries);
   std::vector<std::string> ids;
-  for (const auto & k : kept) {ids.push_back(k.id);}
+  for (const auto & k : kept) {
+    ids.push_back(k.id);
+  }
   EXPECT_EQ(ids, (std::vector<std::string>{"fresh", "stale", "stale_lost_but_present"}));
   EXPECT_DOUBLE_EQ(kept[1].center.x(), 0.1);
   EXPECT_DOUBLE_EQ(kept[1].radius_m, 0.033);
@@ -419,8 +429,9 @@ TEST(ClosedHand, ARowMateWithinThreeMillimetresOfAFingerRefusesAndOneFurtherDoes
   const Eigen::Vector2d approach(0.0, -1.0);
   // A small bottle (radius 0.034 m) in the column behind.
   const auto mate = [&](double dx, double dy) {
-      return std::vector<TrayFootprint>{TrayFootprint{"mate", centre + Eigen::Vector2d(dx, dy), 0.034}};
-    };
+    return std::vector<TrayFootprint>{TrayFootprint{"mate", centre + Eigen::Vector2d(dx, dy),
+      0.034}};
+  };
   // Scene-file pose: dead behind at the packed spacing, just past the finger end: 3.8 mm from each finger.
   const auto clear = check_closed_hand(centre, approach, mate(0.0, -0.08), closed_hand());
   EXPECT_EQ(clear.verdict, SpotVerdict::kFree);
@@ -433,15 +444,22 @@ TEST(ClosedHand, ARowMateWithinThreeMillimetresOfAFingerRefusesAndOneFurtherDoes
   EXPECT_NE(simulator.detail.find("mate"), std::string::npos);
   // Inside the finger length and 1 mm sideways: refused as well.
   EXPECT_EQ(
-    check_closed_hand(centre, approach, mate(-0.001, -0.06), closed_hand()).verdict, SpotVerdict::kOccupied);
+    check_closed_hand(centre, approach, mate(-0.001, -0.06), closed_hand()).verdict,
+    SpotVerdict::kOccupied);
   // A looser margin accepts the 3.8 mm case, a stricter one refuses it.
   auto strict = closed_hand();
   strict.margin_m = 0.0045;
-  EXPECT_EQ(check_closed_hand(centre, approach, mate(0.0, -0.08), strict).verdict, SpotVerdict::kOccupied);
+  EXPECT_EQ(
+    check_closed_hand(centre, approach, mate(0.0, -0.08), strict).verdict,
+    SpotVerdict::kOccupied);
   // Beyond the finger length: the hand does not reach it.
-  EXPECT_EQ(check_closed_hand(centre, approach, mate(-0.0036, -0.2), closed_hand()).verdict, SpotVerdict::kFree);
+  EXPECT_EQ(
+    check_closed_hand(centre, approach, mate(-0.0036, -0.2), closed_hand()).verdict,
+    SpotVerdict::kFree);
   // A neighbour in the row, 0.13 m to the side, is far from both fingers.
-  EXPECT_EQ(check_closed_hand(centre, approach, mate(0.13, 0.0), closed_hand()).verdict, SpotVerdict::kFree);
+  EXPECT_EQ(
+    check_closed_hand(centre, approach, mate(0.13, 0.0), closed_hand()).verdict,
+    SpotVerdict::kFree);
   // Nothing around: free.
   EXPECT_EQ(check_closed_hand(centre, approach, {}, closed_hand()).verdict, SpotVerdict::kFree);
 }
@@ -461,14 +479,17 @@ TEST(ClosedHand, ThePackedColumnsOfTheDevLayoutsAreNotRefusedAsAWhole)
       auto config = closed_hand();
       config.inner_half_m = product.radius + 0.0025;
       const auto check = check_closed_hand(
-        Eigen::Vector2d(product.x, product.y), Eigen::Vector2d(0.0, -1.0), others_of(layout, i), config);
+        Eigen::Vector2d(product.x, product.y), Eigen::Vector2d(0.0, -1.0), others_of(layout, i),
+        config);
       if (check.verdict != SpotVerdict::kFree) {
         ++refused;
         std::printf("  refused: seed %d %s: %s\n", layout.seed, product.id, check.detail.c_str());
       }
     }
   }
-  std::printf("closed hand: %zu of %zu front products refused on the dev layouts\n", refused, fronts);
+  std::printf(
+    "closed hand: %zu of %zu front products refused on the dev layouts\n", refused,
+    fronts);
   EXPECT_GT(fronts, 0U);
   EXPECT_LE(static_cast<double>(refused), 0.1 * static_cast<double>(fronts));
 }
@@ -498,10 +519,14 @@ TEST(FeedLane, ASpotAheadOfAColumnWithinItsCorridorIsRefusedAndOneBesideOrBehind
     SpotVerdict::kOccupied);
   // Just inside and just outside the corridor edge.
   EXPECT_EQ(
-    check_feed_lanes(Eigen::Vector2d(-0.206 + half - 0.001, -0.615), radius, toward_robot, column, config).verdict,
+    check_feed_lanes(
+      Eigen::Vector2d(-0.206 + half - 0.001, -0.615), radius, toward_robot, column,
+      config).verdict,
     SpotVerdict::kOccupied);
   EXPECT_EQ(
-    check_feed_lanes(Eigen::Vector2d(-0.206 + half + 0.001, -0.615), radius, toward_robot, column, config).verdict,
+    check_feed_lanes(
+      Eigen::Vector2d(-0.206 + half + 0.001, -0.615), radius, toward_robot, column,
+      config).verdict,
     SpotVerdict::kFree);
   // At the strip, far to the side.
   EXPECT_EQ(
@@ -512,11 +537,14 @@ TEST(FeedLane, ASpotAheadOfAColumnWithinItsCorridorIsRefusedAndOneBesideOrBehind
     check_feed_lanes(Eigen::Vector2d(-0.206, -0.95), radius, toward_robot, column, config).verdict,
     SpotVerdict::kFree);
   // The margin reported is the clearance to the corridor edge.
-  const auto outside = check_feed_lanes(Eigen::Vector2d(-0.206 + half + 0.05, -0.615), radius, toward_robot, column, config);
+  const auto outside = check_feed_lanes(
+    Eigen::Vector2d(-0.206 + half + 0.05, -0.615), radius,
+    toward_robot, column, config);
   EXPECT_NEAR(outside.margin_m, 0.05, 1e-9);
   // Nothing around: free.
   EXPECT_EQ(
-    check_feed_lanes(Eigen::Vector2d(0.0, -0.6), radius, toward_robot, {}, config).verdict, SpotVerdict::kFree);
+    check_feed_lanes(Eigen::Vector2d(0.0, -0.6), radius, toward_robot, {}, config).verdict,
+    SpotVerdict::kFree);
 }
 
 TEST(FeedLane, EveryRankedSpotOnTheDevLayoutsStaysOutOfEveryFeedLaneAndCoverageIsReported)
@@ -532,19 +560,23 @@ TEST(FeedLane, EveryRankedSpotOnTheDevLayoutsStaysOutOfEveryFeedLaneAndCoverageI
       for (const double sign : {1.0, -1.0}) {
         ++pairs;
         const auto search = choose_staging_spot(
-          grasp_tool0(product.x, product.y), tool0_from_center(), sign * kPi / 3.0, product.radius, others,
+          grasp_tool0(product.x, product.y), tool0_from_center(), sign * kPi / 3.0, product.radius,
+          others,
           tray(), config);
         if (!search.choice) {continue;}
         ++found;
         for (const auto & candidate : search.ranked) {
           EXPECT_EQ(
-            check_feed_lanes(candidate.spot_xy, product.radius, Eigen::Vector2d(0.0, 1.0), others, config).verdict,
+            check_feed_lanes(
+              candidate.spot_xy, product.radius, Eigen::Vector2d(0.0, 1.0), others,
+              config).verdict,
             SpotVerdict::kFree) << layout.seed << " " << product.id;
         }
       }
     }
   }
-  std::printf("feed lanes kept free: %zu of %zu (front product, +-60 turn) requests still have a staging spot\n",
+  std::printf(
+    "feed lanes kept free: %zu of %zu (front product, +-60 turn) requests still have a staging spot\n",
     found, pairs);
   EXPECT_GT(found, pairs / 2U);
 }
@@ -585,7 +617,9 @@ TEST(DeclaredNeighbours, OnlyTheDeclaredProductsTheWorldStateDoesNotCarryAreAdde
   EXPECT_EQ(kept[0].id, "sim:a");
 }
 
-TEST(DeclaredNeighbours, TheSpotSeedTwoNineFiveTwoChoseBesideTheNeverAdmittedBoxIsRefusedOnceTheBoxIsAnObstacle)
+TEST(
+  DeclaredNeighbours,
+  TheSpotSeedTwoNineFiveTwoChoseBesideTheNeverAdmittedBoxIsRefusedOnceTheBoxIsAnObstacle)
 {
   const StagingConfig config;
   const staging_test::DevLayout * layout = nullptr;
@@ -611,52 +645,74 @@ TEST(DeclaredNeighbours, TheSpotSeedTwoNineFiveTwoChoseBesideTheNeverAdmittedBox
   const auto grasp = grasp_tool0(layout->products[self].x, layout->products[self].y);
   // Without the box the spot passes every geometric check (this is what the simulator run did).
   const auto blind = evaluate_staging_spot(
-    grasp, tool0_from_center(), spot, -kPi / 3.0, 0.033, world_view, tray(), config, config.base.product_gap_m);
+    grasp, tool0_from_center(), spot, -kPi / 3.0, 0.033, world_view, tray(), config,
+    config.base.product_gap_m);
   // With the box as an obstacle it is refused: the open fingers would overlap it.
   auto aware_view = world_view;
-  for (const auto & o : staging_obstacles(untracked_declared_neighbours(declared, {}))) {aware_view.push_back(o);}
+  for (const auto & o : staging_obstacles(untracked_declared_neighbours(declared, {}))) {
+    aware_view.push_back(o);
+  }
   const auto aware = evaluate_staging_spot(
-    grasp, tool0_from_center(), spot, -kPi / 3.0, 0.033, aware_view, tray(), config, config.base.product_gap_m);
+    grasp, tool0_from_center(), spot, -kPi / 3.0, 0.033, aware_view, tray(), config,
+    config.base.product_gap_m);
   EXPECT_TRUE(blind.has_value());
   EXPECT_FALSE(aware.has_value());
 }
 
 // ---- the transfer grasp: refuse before moving when the closed hand overlaps a neighbour (the held product, replan) ---------
 
-TEST(TransferClosedHand, Seed963TheObservedRowMateBehindOverlapsTheFingerAndIsRefusedWhileTheTruePosesClear)
+TEST(
+  TransferClosedHand,
+  Seed963TheObservedRowMateBehindOverlapsTheFingerAndIsRefusedWhileTheTruePosesClear)
 {
   const Eigen::Vector2d approach(0.0, -1.0);
   // As the world state held them in the run (observation error of a few mm): 004_02 and the can behind it.
-  const std::vector<TrayFootprint> observed{TrayFootprint{"004_03", Eigen::Vector2d(-0.482, -0.833), 0.033}};
-  const auto bad = check_transfer_closed_hand(Eigen::Vector2d(-0.478, -0.757), approach, 0.033, observed);
+  const std::vector<TrayFootprint> observed{TrayFootprint{"004_03", Eigen::Vector2d(-0.482, -0.833),
+      0.033}};
+  const auto bad = check_transfer_closed_hand(
+    Eigen::Vector2d(-0.478, -0.757), approach, 0.033,
+    observed);
   EXPECT_EQ(bad.verdict, SpotVerdict::kOccupied);
   EXPECT_LT(bad.margin_m, 0.0);
   EXPECT_NEAR(bad.margin_m, -0.0009, 0.0003);
   // The true poses of the scene: 3.4 mm of clearance, the hand fits.
-  const std::vector<TrayFootprint> truth{TrayFootprint{"004_03", Eigen::Vector2d(-0.4795, -0.836), 0.033}};
-  const auto ok = check_transfer_closed_hand(Eigen::Vector2d(-0.4795, -0.758), approach, 0.033, truth);
+  const std::vector<TrayFootprint> truth{TrayFootprint{"004_03", Eigen::Vector2d(-0.4795, -0.836),
+      0.033}};
+  const auto ok = check_transfer_closed_hand(
+    Eigen::Vector2d(-0.4795, -0.758), approach, 0.033,
+    truth);
   EXPECT_EQ(ok.verdict, SpotVerdict::kFree);
   EXPECT_GT(ok.margin_m, 0.003);
 }
 
 TEST(TransferClosedHand, Seed957TheCanBehindTouchingTheModelFingerAtZeroGapIsRefused)
 {
-  const std::vector<TrayFootprint> observed{TrayFootprint{"007_02", Eigen::Vector2d(0.274, -0.761), 0.034}};
-  const auto verdict = check_transfer_closed_hand(Eigen::Vector2d(0.278, -0.681), Eigen::Vector2d(0.0, -1.0), 0.034, observed);
+  const std::vector<TrayFootprint> observed{TrayFootprint{"007_02", Eigen::Vector2d(0.274, -0.761),
+      0.034}};
+  const auto verdict = check_transfer_closed_hand(
+    Eigen::Vector2d(0.278, -0.681),
+    Eigen::Vector2d(0.0, -1.0), 0.034, observed);
   EXPECT_NEAR(verdict.margin_m, 0.0, 1e-4);
   EXPECT_EQ(verdict.verdict, SpotVerdict::kOccupied);
   EXPECT_DOUBLE_EQ(kTransferClosedHandMarginM, kClosedHandMarginM);  // one constant for staged turns and transfers
 }
 
-TEST(TransferClosedHand, Seed963SecondRerunTheGraspThatPassedAtOneMillimetreAndTouchedAtTheRetractIsRefusedByTheDocumentedMargin)
+TEST(
+  TransferClosedHand,
+  Seed963SecondRerunTheGraspThatPassedAtOneMillimetreAndTouchedAtTheRetractIsRefusedByTheDocumentedMargin)
 {
   // 002_02 held at x = 0.0688 when the grasp was generated (0.0700 in the scene at the retract), 002_03 behind it at 0.066:
   // a model gap of +1.2 mm at generation, about 0 at the scene's poses: the contact of the held record.
-  const std::vector<TrayFootprint> observed{TrayFootprint{"002_03", Eigen::Vector2d(0.066, -0.837), 0.033}};
-  const auto at_generation = check_transfer_closed_hand(Eigen::Vector2d(0.0688, -0.757), Eigen::Vector2d(0.0, -1.0), 0.033, observed);
+  const std::vector<TrayFootprint> observed{TrayFootprint{"002_03", Eigen::Vector2d(0.066, -0.837),
+      0.033}};
+  const auto at_generation = check_transfer_closed_hand(
+    Eigen::Vector2d(0.0688, -0.757),
+    Eigen::Vector2d(0.0, -1.0), 0.033, observed);
   EXPECT_NEAR(at_generation.margin_m, 0.0012, 0.0004);
   EXPECT_EQ(at_generation.verdict, SpotVerdict::kOccupied);
-  const auto at_retract = check_transfer_closed_hand(Eigen::Vector2d(0.0700, -0.757), Eigen::Vector2d(0.0, -1.0), 0.033, observed);
+  const auto at_retract = check_transfer_closed_hand(
+    Eigen::Vector2d(0.0700, -0.757),
+    Eigen::Vector2d(0.0, -1.0), 0.033, observed);
   EXPECT_NEAR(at_retract.margin_m, 0.0, 0.0004);
 }
 
@@ -677,16 +733,22 @@ TEST(TransferClosedHand, TheCostOfTheMarginOnTheDevFrontsAtNominalPosesAndUnderP
   const auto unit = [] {return 2.0 * static_cast<double>(std::rand()) / RAND_MAX - 1.0;};
   for (const auto & layout : staging_test::kDevLayouts) {
     for (int i = 0; i < layout.count; ++i) {
-      if (!is_front(layout, i) || std::string(layout.products[i].id).find("_018_") != std::string::npos) {continue;}
+      if (!is_front(
+          layout,
+          i) || std::string(layout.products[i].id).find("_018_") != std::string::npos) {continue;}
       ++fronts;
       const auto & p = layout.products[i];
-      if (check_transfer_closed_hand(Eigen::Vector2d(p.x, p.y), dirs[0], p.radius, others_of(layout, i)).verdict !=
+      if (check_transfer_closed_hand(
+          Eigen::Vector2d(p.x, p.y), dirs[0], p.radius,
+          others_of(layout, i)).verdict !=
         SpotVerdict::kFree)
       {
         ++nominal_refused;
       }
       for (int d = 0; d < 4; ++d) {
-        if (check_transfer_closed_hand(Eigen::Vector2d(p.x, p.y), dirs[d], p.radius, others_of(layout, i)).verdict !=
+        if (check_transfer_closed_hand(
+            Eigen::Vector2d(p.x, p.y), dirs[d], p.radius,
+            others_of(layout, i)).verdict !=
           SpotVerdict::kFree)
         {
           ++per_dir_refused[d];
@@ -695,9 +757,13 @@ TEST(TransferClosedHand, TheCostOfTheMarginOnTheDevFrontsAtNominalPosesAndUnderP
       int refused = 0;
       for (int t = 0; t < trials; ++t) {
         auto others = others_of(layout, i);
-        for (auto & o : others) {o.center += Eigen::Vector2d(jitter * unit(), jitter * unit());}
+        for (auto & o : others) {
+          o.center += Eigen::Vector2d(jitter * unit(), jitter * unit());
+        }
         const Eigen::Vector2d centre(p.x + jitter * unit(), p.y + jitter * unit());
-        if (check_transfer_closed_hand(centre, dirs[0], p.radius, others).verdict != SpotVerdict::kFree) {++refused;}
+        if (check_transfer_closed_hand(
+            centre, dirs[0], p.radius,
+            others).verdict != SpotVerdict::kFree) {++refused;}
       }
       jitter_total += trials;
       jitter_refused += refused;
@@ -708,8 +774,10 @@ TEST(TransferClosedHand, TheCostOfTheMarginOnTheDevFrontsAtNominalPosesAndUnderP
     "transfer closed hand, margin %.1f mm: %d fronts; nominal robot-side approach refused %d (%.1f %%); "
     "refused by direction (-y,+y,+x,-x): %d %d %d %d; under +-1.5 mm jitter: %.1f %% of trials refused, %d fronts refused in "
     "more than half of the trials\n",
-    kTransferClosedHandMarginM * 1000.0, fronts, nominal_refused, 100.0 * nominal_refused / fronts, per_dir_refused[0],
-    per_dir_refused[1], per_dir_refused[2], per_dir_refused[3], 100.0 * static_cast<double>(jitter_refused) / jitter_total,
+    kTransferClosedHandMarginM * 1000.0, fronts, nominal_refused, 100.0 * nominal_refused / fronts,
+    per_dir_refused[0],
+    per_dir_refused[1], per_dir_refused[2], per_dir_refused[3],
+    100.0 * static_cast<double>(jitter_refused) / jitter_total,
     fronts_mostly_refused);
   EXPECT_GT(fronts, 50);
   EXPECT_LE(100.0 * nominal_refused / fronts, 15.0);  // the stop condition of the order
@@ -721,7 +789,9 @@ TEST(TransferClosedHand, EveryFrontOfTheDevLayoutsAtItsNominalPoseIsGraspableFro
   int refused = 0;
   for (const auto & layout : staging_test::kDevLayouts) {
     for (int i = 0; i < layout.count; ++i) {
-      if (!is_front(layout, i) || std::string(layout.products[i].id).find("_018_") != std::string::npos) {continue;}
+      if (!is_front(
+          layout,
+          i) || std::string(layout.products[i].id).find("_018_") != std::string::npos) {continue;}
       const auto & p = layout.products[i];
       ++checked;
       const auto verdict = check_transfer_closed_hand(
@@ -787,7 +857,9 @@ TEST(ReturnToSlot, ThePlaceItStoodInIsFreeToReturnToOnlyWhileNothingElseTakesIt)
   EXPECT_NEAR((back->spot_xy - slot).norm(), 0.0, 1e-9);
   // The poses end at the slot, unturned, with the same legs as a carry.
   EXPECT_NEAR((back->poses.spot_xy - slot).norm(), 0.0, 1e-9);
-  EXPECT_NEAR((back->poses.turned.translation() - back->poses.advance.translation()).norm(), 0.0, 1e-9);
+  EXPECT_NEAR(
+    (back->poses.turned.translation() - back->poses.advance.translation()).norm(), 0.0,
+    1e-9);
   // The packed second product sits 12 mm from the slot's footprint: the ordinary 3 cm gap would refuse it, the return does not.
   EXPECT_FALSE(
     evaluate_staging_spot(
@@ -803,7 +875,8 @@ TEST(ReturnToSlot, ThePlaceItStoodInIsFreeToReturnToOnlyWhileNothingElseTakesIt)
   // Nor may the slot be outside the tray.
   EXPECT_FALSE(
     evaluate_staging_spot(
-      grasp_tool0(-0.54, -0.695), tool0_from_center(), Eigen::Vector2d(-0.9, -0.68), 0.0, 0.033, column, tray(),
+      grasp_tool0(-0.54, -0.695), tool0_from_center(), Eigen::Vector2d(-0.9, -0.68), 0.0, 0.033,
+      column, tray(),
       config, config.return_gap_m).has_value());
 }
 
@@ -821,7 +894,8 @@ TEST(ReturnToSlot, EveryProductStagedOnTheDevLayoutsCanBePutBackAndTheReplayIsRe
       const auto others = others_of(layout, i);
       for (const double sign : {1.0, -1.0}) {
         const auto out = choose_staging_spot(
-          grasp_tool0(product.x, product.y), tool0_from_center(), sign * kPi / 3.0, product.radius, others,
+          grasp_tool0(product.x, product.y), tool0_from_center(), sign * kPi / 3.0, product.radius,
+          others,
           tray(), config);
         if (!out.choice) {continue;}
         ++layout_staged;
@@ -839,17 +913,22 @@ TEST(ReturnToSlot, EveryProductStagedOnTheDevLayoutsCanBePutBackAndTheReplayIsRe
           auto base = config.base;
           base.product_gap_m = config.return_gap_m;
           const auto foot = check_target_spot(slot, product.radius, others, tray(), base);
-          const auto lane = check_feed_lanes(slot, product.radius, Eigen::Vector2d(0.0, 1.0), others, config, 0.02);
+          const auto lane = check_feed_lanes(
+            slot, product.radius, Eigen::Vector2d(0.0, 1.0),
+            others, config, 0.02);
           const auto hand = check_hand_turn(slot, Eigen::Vector2d(0.0, -1.0), 0.0, others, config);
           std::printf(
             "  not returnable: seed %d %s sign %+.0f: footprint %s (%.4f), feed lane %s, hand %s (%.4f)\n",
-            layout.seed, product.id, sign, foot.verdict == SpotVerdict::kFree ? "ok" : "REFUSED", foot.margin_m,
-            lane.verdict == SpotVerdict::kFree ? "ok" : "REFUSED", hand.verdict == SpotVerdict::kFree ? "ok" : "REFUSED",
+            layout.seed, product.id, sign, foot.verdict == SpotVerdict::kFree ? "ok" : "REFUSED",
+            foot.margin_m,
+            lane.verdict == SpotVerdict::kFree ? "ok" : "REFUSED",
+            hand.verdict == SpotVerdict::kFree ? "ok" : "REFUSED",
             hand.margin_m);
         }
       }
     }
-    std::printf("seed %d: %zu staged (front product, +-60) requests, %zu of them can be put back\n",
+    std::printf(
+      "seed %d: %zu staged (front product, +-60) requests, %zu of them can be put back\n",
       layout.seed, layout_staged, layout_returned);
     staged += layout_staged;
     returned += layout_returned;

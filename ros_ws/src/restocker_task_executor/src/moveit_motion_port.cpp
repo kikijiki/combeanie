@@ -263,7 +263,8 @@ struct ContinuationEndpointSelection
   bool any_continuation_checked = false;
   // Which required line ended each rejected endpoint: [0] the approach, [1] its vertical margin, [2] unused,
   // [3 + k] held chain line k (retract, egress, then the extra poses).
-  std::vector<std::size_t> leg_rejections(3U + 2U + goal.required_postcontinuation_extra_poses.size(), 0U);
+  std::vector<std::size_t> leg_rejections(3U + 2U +
+    goal.required_postcontinuation_extra_poses.size(), 0U);
   const std::size_t maximum_attempts = goal.continuation_ik_attempts > 0U ?
     goal.continuation_ik_attempts : kMaximumContinuationIkAttempts;
   for (std::size_t attempt = 1U;

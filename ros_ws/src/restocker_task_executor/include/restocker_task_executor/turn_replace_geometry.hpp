@@ -331,7 +331,8 @@ struct StagingNeighbour
   bool outside_stock_region{false};
 };
 
-[[nodiscard]] std::vector<TrayFootprint> staging_obstacles(const std::vector<StagingNeighbour> & entries);
+[[nodiscard]] std::vector<TrayFootprint> staging_obstacles(
+  const std::vector<StagingNeighbour> & entries);
 
 // A scenario-declared product (the planning scene carries it as `restocker/declared/<id>` until world state tracks it).
 // The search must keep clear of it exactly as MoveIt does: a box perception never admitted is invisible in the world
@@ -348,7 +349,8 @@ struct DeclaredProductFootprint
 // neighbours: obstacles, never aged out (no observation exists to age). One outside the stock region is not a tray
 // product and is left out.
 [[nodiscard]] std::vector<StagingNeighbour> untracked_declared_neighbours(
-  const std::vector<DeclaredProductFootprint> & declared, const std::set<std::string> & tracked_ids);
+  const std::vector<DeclaredProductFootprint> & declared,
+  const std::set<std::string> & tracked_ids);
 
 // The closed hand at the grasp: two fingers whose inner faces stand inner_half_m either side of the product's axis,
 // thickness_m thick, half_length_m either side of the grasp centre along the approach. A tray product nearer than
@@ -388,8 +390,10 @@ inline constexpr double kTransferClosedHandMarginM = kClosedHandMarginM;
 // over the turn, the withdrawal and the carry. Nullopt when any of them refuses or the poses cannot be built.
 [[nodiscard]] std::optional<StagingChoice> evaluate_staging_spot(
   const Eigen::Isometry3d & world_from_grasp_tool0,
-  const Eigen::Isometry3d & tool0_from_grasp_center, const Eigen::Vector2d & spot_xy, double turn_rad,
-  double radius_m, const std::vector<TrayFootprint> & others, const Eigen::AlignedBox2d & tray_bounds,
+  const Eigen::Isometry3d & tool0_from_grasp_center, const Eigen::Vector2d & spot_xy,
+  double turn_rad,
+  double radius_m, const std::vector<TrayFootprint> & others,
+  const Eigen::AlignedBox2d & tray_bounds,
   const StagingConfig & config, double product_gap_m);
 
 // A tray entry that no look has refreshed for longer than `max_age_s` is not evidence of what is

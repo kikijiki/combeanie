@@ -72,7 +72,8 @@ frame unless ground truth reports every product within 3 cm of its scenario pose
   `stock_benchmark --occlude` puts a full-height strip of a near surface or of dropped pixels over the lane depth.
   Everything is off by default, the unperturbed paths are byte-identical, and the synthetic occluder, blur and
   cast are proxies, not physical models.
-- **Rotation oracle.** The identity ladder asks for turns that no manipulation skill performs, so the
+- **Rotation oracle.** The identity ladder asks for turns, and the benchmark does not run the robot's
+  turn-and-replace action, so the
   recorder re-records each scene with the objects turned by the suggested cumulative angle and views
   drawn for look *k*.
 

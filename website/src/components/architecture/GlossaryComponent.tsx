@@ -56,8 +56,18 @@ const ENTRIES: Entry[] = [
   },
   {
     term: 'Identity ladder',
-    def: 'Escalation of /identify_object: barcode, then label text matched against registered text with a margin, then guidance for a re-look or turn, then needs-human. The embedding is a shortlist only and nothing is guessed.',
+    def: 'Escalation of /identify_object: barcode, then label text matched against registered text with a margin, then guidance for a re-look or turn (the survey can act on a turn with turn-and-replace, off by default), then needs-human. The embedding is a shortlist only and nothing is guessed.',
     see: '/docs/perception/registry-and-identity',
+  },
+  {
+    term: 'Turn and replace',
+    def: 'Optional executor action (/turn_replace_product, off by default): pick one tray product, set it down turned by at most 45 degrees (60 when staged) and release it, so a label facing away can be shown to the identity ladder. Nothing is placed in a lane.',
+    see: '/docs/architecture/task-execution',
+  },
+  {
+    term: 'Closed-hand veto',
+    def: 'Check that the closed fingers keep at least 3 mm from every other tray product. A vetoed transfer grasp is a typed recoverable skip, not a fault.',
+    see: '/docs/architecture/manipulation',
   },
   {
     term: 'Inventory (perception)',

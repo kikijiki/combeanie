@@ -23,6 +23,16 @@ look-alike, so it is a shortlist only. When the word cannot be read the answer i
 guess. See [Registry and identity](/docs/perception/registry-and-identity) and the measured
 [Results](/docs/perception/results#identity-ladder).
 
+## What if a product's label faces away from the camera?
+
+The identity ladder's "not yet" reply says which side to show. By default the survey looks again from
+another azimuth, and a product that stays unnamed is left to a human and never picked. Optionally
+(`survey_turn_replace:=true`, off by default) the arm picks the product, sets it down turned by at most
+45 degrees and the survey looks again; with `survey_staging:=true` it may carry the product to a free
+spot of the tray and turn it by up to 60 degrees there. A product with another ahead of it in its feed
+column is not picked, so a front that cannot be named blocks the ones behind it. See
+[Task execution](/docs/architecture/task-execution#turn-and-replace).
+
 ## Does a product need a barcode to be identified?
 
 No. The product registry keys every product by an internal product id; the GTIN is optional. A product

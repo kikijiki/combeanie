@@ -105,7 +105,9 @@ asks for another look when that is not enough, and never guesses.
    loaded CPU, so it runs only on a look the cheap reader could not settle, and it is off unless the
    ladder config enables it. Nothing is trained: both readers are used as published.
 3. **Not yet.** The reply carries guidance: the facing the camera saw, the side to show next, and a
-   suggested turn.
+   suggested turn. The tray survey can act on the turn with the optional turn-and-replace action
+   (see [Task execution](/docs/architecture/task-execution#turn-and-replace)); otherwise it looks
+   again from another azimuth.
 4. **Needs human.** After `max_relooks` further looks (default 3) the object is left to a human.
 
 The **embedding is a shortlist only**. It cannot tell a product from an unregistered look-alike,
@@ -179,8 +181,11 @@ The acceptance bounds are written to a file and committed before any held-out da
 - **Barcodes are read only at close range.** The generated code spans about 137 degrees of a
   cylinder's circumference. A small carton's barcode is about 58 mm wide; a decode succeeded for
   one box at 0.10 m and for none of the other two barcoded boxes between 0.10 and 0.24 m.
-- **No manipulation skill turns a product.** In simulation the recorder re-records the scene with
-  the product turned in place (a rotation oracle); on a robot the guidance has no executor.
+- **Turning is optional, bounded and needs room.** The turn-and-replace action is off by default
+  (`survey_turn_replace`, `survey_staging`). It turns a product by at most 45 degrees on the free tray ahead of
+  its column's front, or by at most 60 degrees at a free spot of the tray when staging is on, and
+  refuses a product it cannot reach without touching a neighbour. The benchmark does not run it: the
+  recorder re-records the scene with the product turned in place (a rotation oracle).
 - **Barcode-off drops the aimed views.** The headline arm of the benchmark turns the decode off
   and also leaves out the aimed barcode close-ups, which a product without a barcode never gets.
   A second off arm that keeps them, and a barcode-on arm, are reported next to it.

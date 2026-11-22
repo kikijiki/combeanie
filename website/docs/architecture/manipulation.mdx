@@ -22,6 +22,22 @@ world snapshot
 `grasp_candidates.hpp` targets `grasp_center`, converts goals to `tool0`, and produces a
 bounded yaw batch. Candidates make no reachability claim until MoveIt says so.
 
+### Closed-hand veto
+
+Before a transfer grasp is accepted, the coordinator checks that the closed fingers keep at least
+3 mm from every other free tray product (`kClosedHandMarginM`). A candidate that fails is
+dropped; if every candidate fails, grasp generation answers `ClosedHandVeto`. That is a pair-level
+typed recoverable skip, not a fault: the goal ends `STATUS_SKIPPED_RECOVERABLE` naming the product,
+the campaign marks it and goes on with the next candidate. Internal rejections (a lineage
+contradiction, a configuration error) still latch.
+
+### Turn and replace
+
+`turn_replace_node` picks one named tray product with the same grasp generator and hold, lifts it,
+carries it toward the robot, turns it about its vertical axis in straight legs, sets it down and
+releases it, so a label that faces away can be shown to the identity ladder. See
+[Task execution](./task-execution#turn-and-replace).
+
 ## Placements
 
 `placement_candidates.hpp` produces pre-insert, insert, and retreat poses for the chosen lane

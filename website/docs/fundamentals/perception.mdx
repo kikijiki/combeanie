@@ -35,7 +35,9 @@ and only the confirm duty's close-range observation lands on
 `/perception/object_observations`, the topic the world state admits. The read-only
 `survey_tray` action coordinates overview stations → selection → confirmation viewpoint →
 confirmed or typed-refuted result; it composes `/survey_viewpoint` and adds no motion
-authority of its own.
+authority of its own. With `identity_source:=learned` a close view may end "not yet"; the survey
+can then look again from another azimuth or, with `survey_turn_replace:=true` (off by default), turn
+the product on the tray and look again. A product the ladder cannot name is never picked.
 
 ```text
 wrist camera ── confirm duty (ColourDepthBackend) ─► /perception/object_observations (admitted)

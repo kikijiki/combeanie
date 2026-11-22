@@ -444,7 +444,7 @@ evidence. Parameters: `registry_path`, `whitener_path`, `config_path`, `backend`
 with `sidecar_available: false`. The reply's `channels_used` lists `text_escalated` when the heavy reader
 was part of the decision.
 
-**Measuring it.** No manipulation skill exists yet, so the simulator is the **rotation oracle**
+**Measuring it.** The benchmark does not run the robot's turn-and-replace action, so the simulator is the **rotation oracle**
 (`ladder_benchmark`): `step` takes the datasets of one round and decides in three arms: `off` (the
 headline: no barcode decode and **no aimed barcode close-up view**, which a product without a barcode
 never gets), `off_views` (round 3's off arm: no decode, every view) and `on` (decode, every view). It

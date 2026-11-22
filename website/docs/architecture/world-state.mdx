@@ -85,7 +85,7 @@ transfers finish under their original policy while new selections see the new in
 | Service                             | Purpose                                                   |
 | ----------------------------------- | --------------------------------------------------------- |
 | `/world_state/get_snapshot`         | Immutable snapshot + revision                             |
-| `/world_state/reserve_task`         | Opaque reservation capability                             |
+| `/world_state/reserve_task`         | Opaque reservation capability (`anchor_only` for a turn-and-replace: the lane anchors the reservation and holds nothing against the product) |
 | `/world_state/validate_reservation` | Revalidate reserved stage                                 |
 | `/world_state/commit_attachment`    | Semantic attach under token                               |
 | `/world_state/commit_detachment`    | Semantic place (needs post-release lane evidence)         |

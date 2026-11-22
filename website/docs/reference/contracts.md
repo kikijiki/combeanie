@@ -17,6 +17,19 @@ Quick index of the operator-visible ROS surface. Full architecture lives under
 | `/survey_tray` (`SurveyTray`) | Coordinated overview/confirmation; reports acquisition, refutations, feed blockers and motion evidence |
 | `/survey_viewpoint` (`SurveyViewpoint`) | Aim wrist optical frame via motion port |
 | `/survey_lane` (`SurveyLane`) | Aim + acquire lane observation |
+| `/turn_replace_product` (`TurnReplaceProduct`) | Optional (off by default): pick one tray product, set it down turned by at most 45 degrees (60 when `staged`), release; typed outcomes say whether it moved, was put back, was displaced or is still held |
+
+`SurveyTray` also takes the identity and turn inputs (`wanted_skus`, `max_relooks`,
+`max_turns_per_product`, `turn_budget_s`, `anchor_lane_id`) and reports `REFUTATION_IDENTITY_UNRESOLVED`
+and `REFUTATION_SKU_NOT_WANTED`, `close_views`, `turn_cycles` and `unresolved_blocked_candidates`.
+
+## Identity services
+
+| Service | Role |
+| --- | --- |
+| `/identify_object` (`IdentifyObject`) | Identity ladder over several looks of one object: `STATUS_IDENTIFIED`, `STATUS_NOT_YET` (with guidance and `suggested_turn_deg`), `STATUS_NEEDS_HUMAN`, `STATUS_UNKNOWN` |
+| `/identify_product` (`IdentifyProduct`) | One-shot naming from crops with explicit abstention |
+| `/query_inventory` (`QueryInventory`) | Per-SKU totals |
 
 ## World-state services
 
@@ -39,6 +52,7 @@ retained, and the condition is operator-visible without stopping the run.
 | --- | --- |
 | `/restock_action_coordinator/status` | Admission gate (`admission_ready`) |
 | `/planning_scene_projection/status` | Projector applied / degraded + revision |
+| `/perception/tray_product_replaced` (`TrayProductReplaced`) | Published by the tray survey when it turns a product (with `survey_turn_replace`): where the product stood and where it was set down, so the identity duty keeps naming it |
 | `/autonomous_restock_campaign/status` | Sequence, cycle, phase, mode, deficits, successful transfers, detail and the unresolved-motion marker (when enabled) |
 
 ### Restock result: motion evidence
@@ -48,6 +62,14 @@ retained, and the condition is operator-visible without stopping the run.
 `false` (unknown); see
 [Task execution](/docs/architecture/task-execution#unresolved-motion-campaign) for when the
 coordinator sets them and which statuses never carry them.
+
+### Restock result: skip and cancellation
+
+`STATUS_SKIPPED_RECOVERABLE` means nothing irreversible happened, the reservation was released and
+the arm is at a verified safe state; the campaign skips the product and continues. A closed-hand veto
+of the transfer grasp ends this way, naming the product. A grasp refusal before anything moved
+releases its reservation as a cancellation, so the world state keeps no fault and task selection is
+not blocked; see [Task execution](/docs/architecture/task-execution#refusals-before-motion).
 
 ### Survey results: busy and backend-loss outcomes
 

@@ -50,9 +50,27 @@ The `survey_tray` action (`tray_survey:=true`, which also starts `survey_viewpoi
 survey coordinator (it commands arm motion but does not commit inventory): it visits the
 overview stations through `/survey_viewpoint`, selects one candidate, solves an admissible confirmation viewpoint, and answers `OUTCOME_CONFIRMED` with the
 confirmed observation or a typed `OUTCOME_REFUTED` (`CLASS_MISMATCH`, `SKU_MISMATCH`,
-`ABSENT`). Cancellation abandons unvisited stations and retains collected candidates. A cancellation
+`ABSENT`, `IDENTITY_UNRESOLVED`, `SKU_NOT_WANTED`). Cancellation abandons unvisited stations and retains collected candidates. A cancellation
 request alone is not proof that arm motion stopped; inspect terminal motion evidence before
 issuing another behavior. Timeout and late-result reconciliation are limitations.
+
+With `identity_source:=learned` the close view asks the identity ladder to name the candidate.
+`wanted_skus` limits the survey to SKUs a lane needs: a candidate named as another SKU is refuted
+(`SKU_NOT_WANTED`; its identity stays on the world state) and one the ladder cannot name after its
+looks is refuted as `IDENTITY_UNRESOLVED`, which is not a failure: the product is left to a human
+and is never picked. A close view that ends "not yet" is followed by up to `max_relooks` looks from
+other azimuths. With `survey_turn_replace:=true` (off by default) and a suggested turn, the survey
+instead calls `/turn_replace_product`, at most `max_turns_per_product` times for one product and
+within `turn_budget_s`, and looks again at the product's new pose, which it treats as the same
+tracked object; the result reports `turn_cycles`, `turn_cycles_unchanged`, `turns_declined` and
+`selected_displacement_m`. The survey publishes `TrayProductReplaced` so the identity duty keeps
+naming the product after it has moved. With `survey_staging:=true` as well, a product whose turn
+exceeds 45 degrees, or whose in-place spot is refused, is carried to a free spot of the tray
+(clear of other products and outside every feed lane, with an aisle margin of 4 cm for the
+fingers; scenario-declared tray boxes count as obstacles), turned up to 60 degrees and set down, at
+most twice per product; a staged product that is not named afterwards is put back into its slot.
+A product with another ahead of it in its feed column is not picked, so a front that cannot be
+named blocks the products behind it; the result counts these as `unresolved_blocked_candidates`.
 
 The shipped camera backend is classical (`ColourDepthBackend`), not a neural net. Any learned
 pose or detection backend sits behind the same message contracts.

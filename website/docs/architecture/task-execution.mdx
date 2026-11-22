@@ -58,6 +58,33 @@ Planning and execution are separate *task states*, but `MotionPort` plans **and*
 segment in one submission. The `kPlan*` command submits; `kExecute*` records evidence in the
 state that accepts it.
 
+## Refusals before motion
+
+A grasp-generation refusal that happens before anything moved, was attached or was held (a
+closed-hand veto, a jaw target, stale evidence) releases its reservation as a cancellation
+(`Canceled`, then `Idle`, no fault). The delivered outcome is unchanged (a typed recoverable skip
+for a veto, a validation failure for the others), and the world state keeps no fault, so the next
+task selection is not blocked. An internal rejection (lineage, configuration) still releases as
+`FailedSafe` and latches. A free release, such as the one turn-and-replace commits
+(`RELEASE_WITHOUT_MEMBERSHIP`), may end `Succeeded`; `Canceled` is refused once a product has been
+attached.
+
+## Turn and replace
+
+The `/turn_replace_product` action (`TurnReplaceProduct`) is a separate executor from the restock
+task machine. It is optional and off by default (`turn_replace:=true` runs it alone;
+`survey_turn_replace:=true` runs it beside the coordinator for the tray survey) and shares the
+motion backend with the coordinator, so the two never run at once. One goal is: reserve the product
+against an anchor lane (nothing is placed there), grasp, lift 3 cm, carry toward the robot, turn by
+at most 45 degrees (60 when `staged`), set down, release, retreat.
+
+A request is refused before any motion for a product that selection refuses (boxes and
+non-manipulable products among them), a turn above the limit, or a target spot that is not free of
+other tray products or keeps too little to the tray edge. Failure ends in one of the typed
+outcomes: before the grasp, the product is untouched; after it, the product goes back to its
+original pose, or is released where it stands and reported displaced with its pose; only a failed
+release or an indeterminate attach ends with the product held and an operator required.
+
 ## Place-detach split
 
 Physical detach happens before retreat and survey. Semantic commit waits for post-release lane

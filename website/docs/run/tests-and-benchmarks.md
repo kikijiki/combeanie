@@ -59,6 +59,11 @@ expanding to the host CPU count. An unset core allocation defaults to one; zero 
 is capped at two. To also serialize separate Nix derivations, use
 `nix flake check --max-jobs 1 --cores 2`.
 
+The turn-and-replace machine, its geometry and the staging search have their own gtests in
+`restocker_task_executor` (`test_turn_replace_machine`, `test_turn_replace_geometry`,
+`test_staging_geometry`), and `test_tray_survey_logic` covers the survey's turn ledger. None needs a
+simulator.
+
 Launch tests, the gtests and pytests of every package with ROS tests, and `just benchmark` /
 `just demo` lease `ROS_DOMAIN_ID` + `GZ_PARTITION`.
 `test_tray_survey_node` and `test_restock_action_coordinator_node` fail at once when run outside
@@ -214,10 +219,5 @@ and distinguish dispatched transfer attempts from planned goals. Retain complete
 for passing and failing attempts; a short ctest success summary proves the terminal verdict but
 cannot establish that intermediate refusals or retries were absent.
 
-The 2026-09-29 sensor acceptance population passed 14/24 (Wilson 95% 38.8–75.5%). A 24-attempt weld
-population passed 19/24 (79.2%, Wilson 95% 59.5–90.8%). A two-sided Fisher comparison gives p=0.2124,
-so the populations are not statistically separated. All 19 passing logs in the weld population are
-ctest summaries, so overall intermediate-refusal
-incidence cannot be compared. The raw run logs are not published; this summary is not
-an independently reproducible raw dataset or a claim about the current revision. Neither
-population establishes a dense sensor-driven or physical-grip success rate.
+No success rate for the sensor-driven or physical-grip path is claimed: the raw run logs are not
+published, so such a summary would not be reproducible.

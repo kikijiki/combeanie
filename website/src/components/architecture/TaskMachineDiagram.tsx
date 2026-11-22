@@ -51,13 +51,13 @@ export default function TaskMachineDiagram(): React.ReactElement {
           </React.Fragment>
         ))}
       </div>
-      <div className={styles.pipelineTitle}>Side paths</div>
+      <div className={styles.pipelineTitle} style={{marginTop: '1.5rem'}}>Side paths</div>
       <div className={styles.pipeline}>
         {SIDE_PATHS.map((phase) => (
           <div
             key={phase.id}
             className={`${styles.layerBox} ${COLOR_CLASS[phase.color]}`}
-            style={{width: 400, cursor: 'default'}}>
+            style={{width: 400, cursor: 'default', marginBottom: 8}}>
             <span className={styles.layerLabel}>{phase.label}</span>
             <span className={styles.layerSublabel}>{phase.sublabel}</span>
           </div>

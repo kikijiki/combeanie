@@ -324,6 +324,13 @@ assigner searches near the old position) and tells the world state where the arm
 only a reservation anchor: `ReserveTask.anchor_only` holds neither the lane's SKU, depth nor evidence against the
 product, and a placement still has to pass the live lane policy.
 
+Everything above is **off by default**: the launch arguments `turn_replace`, `survey_turn_replace` and `survey_staging`
+all default to `false` (the node parameters `turn_replace_action` default to empty, `staging_enabled` to `false`, and
+the launch passes `max_turns_per_product` 3 only with `survey_turn_replace:=true`). With `survey_staging:=true` (and
+`survey_turn_replace:=true`) a product whose suggested turn exceeds 45 degrees, or whose in-place spot is refused, is
+carried to a free spot of the tray, turned up to 60 degrees there and set down, at most twice per product; a staged
+product that is not confirmed afterwards is put back into the slot it stood in.
+
 ## Running the tests
 
 From the repository root, inside the Nix shell:

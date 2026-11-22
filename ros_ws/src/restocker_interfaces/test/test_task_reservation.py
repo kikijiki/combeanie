@@ -83,6 +83,7 @@ def test_reserve_request_requires_exact_snapshot_context() -> None:
         "source_lane_revision",
         "destination_lane_id",
         "destination_lane_revision",
+        "anchor_only",
     }
     assert request.request_id == ""
     assert request.has_source_lane is False

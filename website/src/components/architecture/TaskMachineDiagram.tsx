@@ -16,6 +16,12 @@ const PHASES: Phase[] = [
   {id: 'done', label: 'Semantic commit · verify placement · inventory · complete', sublabel: 'or Recover / Fault / Operator', color: 'model'},
 ];
 
+const SIDE_PATHS: Phase[] = [
+  {id: 'veto', label: 'Closed-hand veto → typed recoverable skip', sublabel: 'STATUS_SKIPPED_RECOVERABLE · the campaign goes on with the next product', color: 'model'},
+  {id: 'cancel', label: 'Refusal before motion → release as cancellation', sublabel: 'Canceled · Idle · no fault, so selection is not blocked', color: 'model'},
+  {id: 'turn', label: 'Optional, separate action: turn and replace', sublabel: 'grasp · lift · set down turned · release · retreat (off by default)', color: 'ir'},
+];
+
 const COLOR_CLASS: Record<Phase['color'], string> = {
   model: styles.layerModel,
   ir: styles.layerIr,
@@ -43,6 +49,18 @@ export default function TaskMachineDiagram(): React.ReactElement {
               <span className={styles.layerSublabel}>{phase.sublabel}</span>
             </div>
           </React.Fragment>
+        ))}
+      </div>
+      <div className={styles.pipelineTitle}>Side paths</div>
+      <div className={styles.pipeline}>
+        {SIDE_PATHS.map((phase) => (
+          <div
+            key={phase.id}
+            className={`${styles.layerBox} ${COLOR_CLASS[phase.color]}`}
+            style={{width: 400, cursor: 'default'}}>
+            <span className={styles.layerLabel}>{phase.label}</span>
+            <span className={styles.layerSublabel}>{phase.sublabel}</span>
+          </div>
         ))}
       </div>
       <div className={styles.legend}>

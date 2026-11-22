@@ -916,11 +916,11 @@ def lane_cross_section(geom: dict, catalog: dict, out: Path) -> None:
 
 def perception_data_flow(out: Path) -> None:
     """Which perception producer publishes what, and who reads it."""
-    svg = Svg(1000, 600, "Perception data flow schematic")
+    svg = Svg(1000, 622, "Perception data flow schematic")
     svg.caption("Perception data flow")
     svg.note(
         "Solid boxes run on the default launch; dashed boxes start with a launch argument "
-        "(lane_stock, inventory).",
+        "(lane_stock, inventory, tray_survey).",
         24,
         42,
     )
@@ -949,6 +949,8 @@ def perception_data_flow(out: Path) -> None:
     svg.box(cons_x, rows["inv"] - 6, cons_w, 62, ["Inventory", "inventory_node"], fill=FILL_ARM, dash="5 4")
     svg.box(topic_x, rows["inv"], topic_w, h, ["/perception/inventory", "/query_inventory service"], fill="#ffffff", dash="5 4")
     svg.box(cons_x, rows["obs"], cons_w, h, ["Planning scene", "projector"], fill=TEAL_SOFT, stroke=TEAL)
+    svg.box(cons_x, rows["over"], cons_w, 42, ["Tray survey", "survey_tray (tray_survey)"], fill=FILL_ARM, dash="5 4")
+    svg.arrow(topic_x + topic_w, rows["over"] + 25, cons_x, rows["over"] + 25, dash="5 4")
     svg.arrow(src_x + src_w, 120, prod_x, rows["over"] + 25)
     svg.arrow(src_x + src_w, 127, prod_x, rows["conf"] + 25)
     svg.arrow(src_x + src_w, 134, prod_x, rows["lane"] + 25)
@@ -968,14 +970,24 @@ def perception_data_flow(out: Path) -> None:
         "The estimator and the inventory read the lane policy and ledger from the world state. "
         "Nothing consumes /perception/lane_stock or the inventory.",
         24,
-        585,
+        570,
+    )
+    svg.note(
+        "The tray survey reads the candidates and the confirm duty's observations. With survey_turn_replace",
+        24,
+        588,
+    )
+    svg.note(
+        "(off by default) it also turns a product and publishes /perception/tray_product_replaced.",
+        24,
+        604,
     )
     write_svg(out / "perception-data-flow.svg", svg)
 
 
 def identity_ladder(out: Path) -> None:
     """The identity escalation ladder of /identify_object."""
-    svg = Svg(1000, 520, "Identity ladder schematic")
+    svg = Svg(1000, 548, "Identity ladder schematic")
     svg.caption("Identity ladder: cheapest evidence first, never a guess")
     svg.note("Per object: the first look plus up to max_relooks more (default 3).", 24, 42)
     svg.rect(14, 62, 226, 290, fill="none", stroke=MUTED, sw=1, rx=8, dash="4 3")
@@ -1005,18 +1017,23 @@ def identity_ladder(out: Path) -> None:
     svg.arrow(230, 287, rx, 237, dash="5 4")
     ox, ow = 700, 270
     svg.box(ox, 92, ow, 70, ["IDENTIFIED", "SKU and GTIN", "rung: barcode or text"], fill=TEAL_SOFT, stroke=TEAL)
-    svg.box(ox, 272, ow, 70, ["NOT_YET", "guidance: turn by suggested_turn_deg", "or look from another side"], fill=FILL_PRODUCT, stroke=TEAL)
-    svg.box(ox, 362, ow, 70, ["NEEDS_HUMAN", "unregistered look-alikes", "end here"], fill=FILL_TRAY)
+    svg.box(ox, 272, ow, 70, ["NOT_YET", "guidance: suggested_turn_deg or a new view;", "the survey looks again, or turns (optional)"], fill=FILL_PRODUCT, stroke=TEAL)
+    svg.box(ox, 362, ow, 70, ["NEEDS_HUMAN", "unregistered look-alikes end here;", "the product is never picked"], fill=FILL_TRAY)
     svg.arrow(rx + rw, 127, ox, 127)
     svg.arrow(rx + rw, 217, ox, 150)
     svg.arrow(rx + rw, 307, ox, 307)
     svg.arrow(rx + rw, 397, ox, 397)
     svg.box(ox, 452, ow, 56, ["UNKNOWN", "valid GTIN nobody registered, or no sidecar"], fill=FILL_TRAY, dash="5 4")
     svg.note(
-        "After NOT_YET the caller turns the product (a rotation oracle in simulation) and calls "
-        "again with the same object_key.",
+        "After NOT_YET the tray survey looks again from another azimuth and calls again with the same object_key.",
         24,
-        500,
+        504,
+    )
+    svg.note(
+        "Optional, off by default: it turns the product (at most 45 degrees; 60 when staged at a free tray spot) first. "
+        "Benchmarks use a rotation oracle.",
+        24,
+        522,
     )
     write_svg(out / "identity-ladder.svg", svg)
 

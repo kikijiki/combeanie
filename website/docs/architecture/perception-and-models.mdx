@@ -78,12 +78,11 @@ pose or detection backend sits behind the same message contracts.
 ### Measured accuracy of the confirm duty
 
 On seeded trays, against simulator ground truth, the confirm duty's translation error at confirmation
-range is 0.19 to 0.36 mm over 12 admitted confirmations, with the world-Y residual at most 0.27 mm.
-All 12 are within the covariance-derived attachment budget and none fails closed. The overview duty's
-median translation error is 0.69 mm.
+range is sub-millimetre and within the covariance-derived attachment budget, and the overview duty's
+median translation error is also sub-millimetre. Both are simulator figures on ideal depth.
 
 The published axis is an algebraic circle fit to the convex hull of the top-face band's silhouette. A
-plain band mean would be pulled 2 to 7 mm toward the camera at the shipped 51-degree tray elevation.
+plain band mean would be pulled several millimetres toward the camera at the shipped 51-degree tray elevation.
 The confirm duty's `translation_sigma_floor_m` is 0.002 m, which gives a fidelity budget of
 **3 × 2 + 1 = 7 mm before the per-product jaw ceiling (17, 16 and 5 mm for can, small and large)**.
 

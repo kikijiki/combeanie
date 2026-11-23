@@ -127,8 +127,8 @@ phases. With no number the campaign continues until Ctrl-C.
 lane 3, two cans into lane 4 and three small bottles into lane 5. Back stock covers each deficit
 with room to spare. The loop ends in `PHASE_FRONT_FULL` with the reserve blocks and the surplus of
 the picked blocks still on the tray. The cold-start sweep and each transfer are slow because the
-scene is large: the headless run measured 0.8 to 1.0 of real time (see the limitations below), and the
-survey and three transfers of the recording took about seven minutes of wall-clock time; `just demo 3`
+scene is large: the headless run is somewhat slower than real time (see the limitations below), and the
+survey and three transfers of the recording take several minutes of wall-clock time; `just demo 3`
 shows the survey and the first transfers sooner.
 
 **Sensor-driven fixture.** Three lanes each want one product, one product per class in the tray
@@ -142,7 +142,7 @@ default suite never implies that coverage (see [Tests and benchmarks](tests-and-
 
 On every path the acceptance gate is the same shape: fill every measured deficit against the
 declared targets and end in `PHASE_FRONT_FULL`, not `PHASE_STOCK_EXHAUSTED` or `PHASE_BLOCKED`.
-A full dense run takes about 45 minutes; the sensor-driven fixture's three transfers take a few
+A full dense run takes tens of minutes; the sensor-driven fixture's three transfers take a few
 minutes after the cold-start sweep. Individual transfers fail closed if motion, evidence, or
 outcome verification is invalid; a blocked phase returns to surveying on the next cycle instead
 of claiming success or retrying a failed pair in a tight loop.
@@ -153,11 +153,8 @@ of claiming success or retrying a failed pair in a tight loop.
   sensor-driven identity path at tray and lane range yet.
 - Only the twelve straight-cylinder SKUs of the generated catalogue are manipulable, and the scene
   uses five of them; the contoured bottles and boxes stay out.
-- The scene is still the heaviest the simulator runs. Headless real-time factors measured on a
-  32-core development machine at a load of 3 to 6: 0.8 to 0.95 for the showcase (84 products) with
-  the campaign running and about 0.95 while the arm is idle. The attachment plugin used to look every
-  product up by scanning the world's children three times per step and kept its pad contact request
-  standing on every step, which held the same scene at 0.28; the request is now made only while a
+- The scene is still the heaviest the simulator runs: headless, the showcase (84 products) runs a little
+  below real time with the campaign running. The attachment plugin requests pad contact only while a
   product is within 0.3 m of the gripper, and that stretch of a transfer is the remaining cost. The
   Gazebo window's real-time factor on a GPU was not measured.
 - The lane dividers are nearly transparent, so they show only as faint edges. Shadow edges are a

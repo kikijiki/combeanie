@@ -52,8 +52,7 @@ frame unless ground truth reports every product within 3 cm of its scenario pose
 | Inventory | Recorded lane stock predictions replayed as inventories | Totals, completeness, staleness, discrepancy |
 
 - **Ground-truth masks** for proposals come from ray-casting the scene document through the recorded
-  camera, keeping a pixel where the recorded depth agrees with the model (-20 mm to +30 mm). The median
-  depth residual to the analytic model is 0.7 mm. A product is recallable with at least 250 visible
+  camera, keeping a pixel where the recorded depth agrees with the model (-20 mm to +30 mm). A product is recallable with at least 250 visible
   pixels, 30 % of its silhouette visible and 60 % of it inside the image.
 - **Noise.** The simulator's depth camera is ideal. The noise arms apply seeded Gaussian range noise of
   0.5 %, 1 % or 2 % of range plus 2 % pixel dropout to the recorded depth. It has no flying pixels, no

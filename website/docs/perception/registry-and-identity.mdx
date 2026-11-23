@@ -101,7 +101,7 @@ asks for another look when that is not enough, and never guesses.
    When the cheap reader leaves a look open, an optional **second reader** reads the same look
    (Florence-2 base, a 0.23 B parameter pretrained model, run on the CPU). It sees the two largest
    crops and its words replace the cheap reader's words for that look, so the same rules decide
-   (rung `text_escalated`, with its own latency). It is slow, about 25 seconds per object-look on a
+   (rung `text_escalated`, with its own latency). It is slow, tens of seconds per object-look on a
    loaded CPU, so it runs only on a look the cheap reader could not settle, and it is off unless the
    ladder config enables it. Nothing is trained: both readers are used as published.
 3. **Not yet.** The reply carries guidance: the facing the camera saw, the side to show next, and a
@@ -168,19 +168,18 @@ The acceptance bounds are written to a file and committed before any held-out da
   surface, oblique view). Look-alikes that tie are correctly not named, so they end as
   `NEEDS_HUMAN`. The label's source pixels set the limit: halving them roughly halves what is
   named, and enlarging beyond twice or unrolling a cylinder adds nothing. See
-  [Results](./results#identity-ladder) for the measured coverage.
-- **The second reader costs time.** About a quarter of a minute per escalated look on a CPU, so a
+  [Results](./results#identity-ladder) for how coverage was measured.
+- **The second reader costs time.** Tens of seconds per escalated look on a CPU, so a
   product that needs it is identified after a pause, not instantly.
 - **An unregistered look-alike can still be named.** On a registry-only replay with the true
-  product removed, text alone named an unregistered twin for 6 of 91 objects (mostly boxes of one
-  pair), against 0 of 31 for bottles. The held-out test used bottle twins only, so the rate for boxes
-  is not bounded.
-- **The facing estimate is approximate.** Against the simulator's truth, round bodies have a
-  median error of 26.8 degrees (52.5 % within 30 degrees) and boxes a median of 63.8 degrees
-  (22.5 % within 30 degrees).
+  product removed, text alone named an unregistered twin for some boxes of one look-alike
+  pair and for no bottles. The held-out test used bottle twins only, so the rate for boxes is not
+  bounded.
+- **The facing estimate is approximate.** Against the simulator's truth, the estimate is rough
+  for round bodies and poor for boxes.
 - **Barcodes are read only at close range.** The generated code spans about 137 degrees of a
-  cylinder's circumference. A small carton's barcode is about 58 mm wide; a decode succeeded for
-  one box at 0.10 m and for none of the other two barcoded boxes between 0.10 and 0.24 m.
+  cylinder's circumference. A small carton's barcode is narrow, and a decode succeeded only at the
+  closest range, for one box.
 - **Turning is optional, bounded and needs room.** The turn-and-replace action is off by default
   (`survey_turn_replace`, `survey_staging`). It turns a product by at most 45 degrees on the free tray ahead of
   its column's front, or by at most 60 degrees at a free spot of the tray when staging is on, and

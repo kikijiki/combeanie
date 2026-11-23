@@ -49,6 +49,23 @@ launch_args=(
   scenario_config:="$scenario" lane_semantics:="$lanes" world:="$world"
   bundle_scenario:=true scene_materials:="$materials"
 )
+# REC_SENSOR_DRIVEN=1 records the shipped sensor-driven configuration instead: no ground-truth
+# evidence pins, so the wrist-camera tray overview and confirmation perception run (their launch
+# defaults) and the campaign's tray survey names products from what it sees.
+capture_mode="GROUND-TRUTH"
+if [[ "${REC_SENSOR_DRIVEN:-0}" == "1" ]]; then
+  capture_mode="SENSOR-DRIVEN"
+  sensor_args=()
+  for arg in "${launch_args[@]}"; do
+    case "$arg" in
+      lane_observation_topic:=*|object_observation_topic:=*|tray_overview_perception:=*|\
+      tray_confirm_perception:=*|product_observation_max_age:=*|selection_object_max_age_ms:=*|\
+      lane_evidence_validity_ms:=*|maximum_observation_age_ms:=*|placement_require_column_growth:=*) ;;
+      *) sensor_args+=("$arg") ;;
+    esac
+  done
+  launch_args=("${sensor_args[@]}")
+fi
 if [[ "${1:-}" == "--print-launch" ]]; then
   printf '%s\n' "${launch_args[@]}" 'lane_policy_state:=<fresh-recording-directory>/lane-policy.absent'
   exit 0
@@ -80,7 +97,7 @@ source ros_ws/install/setup.bash
 set -u
 
 log "capture=$rec_dir domain=$ROS_DOMAIN_ID partition=$GZ_PARTITION"
-log "GROUND-TRUTH showcase campaign (target=$target_transfers cycles=$max_cycles timeout=${max_seconds}s)"
+log "$capture_mode showcase campaign (target=$target_transfers cycles=$max_cycles timeout=${max_seconds}s)"
 setsid stdbuf -oL -eL ros2 launch restocker_bringup baseline.launch.py \
   "${launch_args[@]}" >"$rec_dir/sim.log" 2>&1 &
 sim_pid=$!

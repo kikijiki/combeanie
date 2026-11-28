@@ -1187,6 +1187,62 @@ TEST(TraySurveyIdentity, StockBehindAnUnwantedSkuFrontIsNotFeedOrderBlockedEithe
   EXPECT_EQ(selection.feed_blocked_candidates, 0U);
 }
 
+// CMB-125. A column deeper than two: the unusable product need not be the one the geometry finds
+// first. The layout is the small-bottle column that ended the seed 952 campaign as feed-order
+// BLOCKED (y -0.68 unnamed, -0.76 and -0.84 never examined).
+TEST(TraySurveyIdentity, EveryDepthBehindAnUnnamedFrontIsUnreachableInAnyListingOrder)
+{
+  FeedOrder feed;
+  feed.shelf_from_planning = Eigen::Isometry3d::Identity();
+  const auto front = with_identity(
+    observation(0.19, -0.68, 0.7, Observation::PRODUCT_CLASS_SMALL_BOTTLE),
+    Observation::IDENTITY_UNKNOWN_PRODUCT);
+  const auto middle = observation(0.19, -0.76, 0.7, Observation::PRODUCT_CLASS_SMALL_BOTTLE);
+  const auto back = observation(0.19, -0.84, 0.7, Observation::PRODUCT_CLASS_SMALL_BOTTLE);
+  for (const auto & candidates : std::vector<std::vector<Observation>>{
+      {middle, front, back}, {front, middle, back}, {back, middle, front}})
+  {
+    const auto selection = select_feed_front_candidate(
+      candidates, Observation::PRODUCT_CLASS_SMALL_BOTTLE, false, "", {}, 0.04, feed);
+    EXPECT_FALSE(selection.selected.has_value());
+    EXPECT_EQ(selection.unresolved_blocked_candidates, 2U);
+    EXPECT_EQ(selection.feed_blocked_candidates, 0U);
+  }
+}
+
+TEST(TraySurveyIdentity, AnUnwantedSkuInTheMiddleMakesTheRearUnreachableNotTheFront)
+{
+  FeedOrder feed;
+  feed.shelf_from_planning = Eigen::Isometry3d::Identity();
+  const auto selection = select_feed_front_candidate(
+    {observation(0.0, -0.68, 0.7, Observation::PRODUCT_CLASS_CAN),
+      with_identity(
+        observation(0.0, -0.76, 0.7, Observation::PRODUCT_CLASS_CAN),
+        Observation::IDENTITY_IDENTIFIED, "GEN-004"),
+      observation(0.0, -0.84, 0.7, Observation::PRODUCT_CLASS_CAN)},
+    Observation::PRODUCT_CLASS_CAN, false, "", {}, 0.04, feed, {}, {"GEN-001"});
+  ASSERT_TRUE(selection.selected.has_value());
+  EXPECT_DOUBLE_EQ(selection.selected->pose.pose.position.y, -0.68);
+  EXPECT_EQ(selection.unresolved_blocked_candidates, 1U);
+  EXPECT_EQ(selection.feed_blocked_candidates, 0U);
+}
+
+// The control: a front excluded by a mark of this cycle is not "left unnamed", so everything
+// behind it is still a feed-order wait.
+TEST(TraySurveyIdentity, ADeepColumnBehindAMarkedFrontStaysAFeedOrderWait)
+{
+  FeedOrder feed;
+  feed.shelf_from_planning = Eigen::Isometry3d::Identity();
+  const auto front = observation(0.0, -0.68, 0.7, Observation::PRODUCT_CLASS_CAN);
+  const auto selection = select_feed_front_candidate(
+    {observation(0.0, -0.76, 0.7, Observation::PRODUCT_CLASS_CAN), front,
+      observation(0.0, -0.84, 0.7, Observation::PRODUCT_CLASS_CAN)},
+    Observation::PRODUCT_CLASS_CAN, false, "", {front.pose.pose.position}, 0.04, feed);
+  EXPECT_FALSE(selection.selected.has_value());
+  EXPECT_EQ(selection.unresolved_blocked_candidates, 0U);
+  EXPECT_EQ(selection.feed_blocked_candidates, 2U);
+}
+
 TEST(TraySurveyIdentity, AnIdentifiedSkuNobodyWantsIsRefutedNotConfirmed)
 {
   const TraySurveyLogicConfig config;

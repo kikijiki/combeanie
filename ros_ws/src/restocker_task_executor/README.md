@@ -236,6 +236,12 @@ a product standing behind another one. Ties are broken by confidence, then small
 the only candidates are blocked by feed order, the result reports `feed_blocked_candidates > 0`,
 which distinguishes it from an empty tray.
 
+A product with an unknown product, or an identified SKU that no lane needs, anywhere ahead of it in
+its column is not a feed-order wait: that column will not open. It counts in
+`unresolved_blocked_candidates`, spends no re-survey budget, and does not block the campaign: with
+nothing else to take, and no skip mark left to lift, the campaign idles at
+`PHASE_STOCK_EXHAUSTED`. `needs_human_count` in the status counts the products left to a person.
+
 When the campaign gets `NO_CANDIDATE` or a premature `NO_COMPATIBLE_PAIR` while stock may still
 exist, it does not simply stop. Each case has a bounded forced re-survey:
 

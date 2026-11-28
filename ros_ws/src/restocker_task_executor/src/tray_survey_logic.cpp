@@ -311,11 +311,11 @@ CandidateSelection select_feed_front_candidate(
     // Stock anywhere behind it in the column is stock the arm cannot reach, not a feed-order
     // wait, even when the nearest product ahead is one nobody has examined.
     const auto stays = [&wanted_skus](const TrayObservation & ahead) {
-        return ahead.identity_state == TrayObservation::IDENTITY_UNKNOWN_PRODUCT ||
-               (!wanted_skus.empty() &&
-               ahead.identity_state == TrayObservation::IDENTITY_IDENTIFIED &&
-               std::ranges::find(wanted_skus, ahead.sku) == wanted_skus.end());
-      };
+      return ahead.identity_state == TrayObservation::IDENTITY_UNKNOWN_PRODUCT ||
+             (!wanted_skus.empty() &&
+             ahead.identity_state == TrayObservation::IDENTITY_IDENTIFIED &&
+             std::ranges::find(wanted_skus, ahead.sku) == wanted_skus.end());
+    };
     if (blocker != nullptr &&
       blocker_ahead_in_feed_column(candidate, candidates, feed, stays) != nullptr)
     {

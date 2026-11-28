@@ -1200,7 +1200,7 @@ TEST(TraySurveyIdentity, EveryDepthBehindAnUnnamedFrontIsUnreachableInAnyListing
   const auto middle = observation(0.19, -0.76, 0.7, Observation::PRODUCT_CLASS_SMALL_BOTTLE);
   const auto back = observation(0.19, -0.84, 0.7, Observation::PRODUCT_CLASS_SMALL_BOTTLE);
   for (const auto & candidates : std::vector<std::vector<Observation>>{
-      {middle, front, back}, {front, middle, back}, {back, middle, front}})
+        {middle, front, back}, {front, middle, back}, {back, middle, front}})
   {
     const auto selection = select_feed_front_candidate(
       candidates, Observation::PRODUCT_CLASS_SMALL_BOTTLE, false, "", {}, 0.04, feed);

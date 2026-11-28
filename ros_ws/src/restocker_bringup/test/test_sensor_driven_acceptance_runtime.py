@@ -537,12 +537,23 @@ class TestSensorDrivenAcceptance(unittest.TestCase):
             3,
             f"acceptance fixture must start with at least three deficit units: {deficits}",
         )
+        # The status carries one entry per class the campaign knows. This fixture depletes three
+        # of them; every other class has no lane here and must owe nothing.
+        depleted = {
+            AutonomousRestockCampaignStatus.PRODUCT_CLASS_CAN,
+            AutonomousRestockCampaignStatus.PRODUCT_CLASS_SMALL_BOTTLE,
+            AutonomousRestockCampaignStatus.PRODUCT_CLASS_LARGE_BOTTLE,
+        }
+        self.assertLessEqual(depleted, set(deficits))
         for product_class, count in deficits.items():
-            self.assertGreater(
-                count,
-                0,
-                f"class {product_class} must start depleted: {deficits}",
-            )
+            if product_class in depleted:
+                self.assertGreater(
+                    count, 0, f"class {product_class} must start depleted: {deficits}"
+                )
+            else:
+                self.assertEqual(
+                    count, 0, f"class {product_class} has no lane in this fixture: {deficits}"
+                )
         # Cold-start MEASURED runs before SURVEY_TRAY, so back stock is still 0 on the sensor
         # path (only ground truth publishes tray inventory before the tray is surveyed).
         # The deficits themselves are the proof the declared table needs filling.

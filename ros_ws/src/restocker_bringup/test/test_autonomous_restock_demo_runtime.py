@@ -157,7 +157,21 @@ class TestAutonomousRestockDemoRuntime(unittest.TestCase):
         front = self._by_class(measured, measured.front_stock)
         deficits = self._by_class(measured, measured.front_deficits)
         back = self._by_class(measured, measured.back_stock)
-        for product_class in measured.product_classes:
+        # The status carries one entry per class the campaign knows. This scene stocks three of
+        # them; every other class must read zero everywhere.
+        stocked = {
+            AutonomousRestockCampaignStatus.PRODUCT_CLASS_CAN,
+            AutonomousRestockCampaignStatus.PRODUCT_CLASS_SMALL_BOTTLE,
+            AutonomousRestockCampaignStatus.PRODUCT_CLASS_LARGE_BOTTLE,
+        }
+        self.assertLessEqual(stocked, set(front))
+        for product_class in set(front) - stocked:
+            self.assertEqual(
+                (front[product_class], deficits[product_class], back[product_class]),
+                (0, 0, 0),
+                f"class {product_class} is not in this scene",
+            )
+        for product_class in stocked:
             self.assertGreater(front[product_class], 0, "every front type must start non-empty")
             self.assertGreater(
                 deficits[product_class], 0, "every front type must start below capacity"

@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <functional>
 #include <limits>
 #include <sstream>
 #include <utility>
@@ -200,10 +201,12 @@ std::optional<TrayObservation> select_candidate(
 namespace
 {
 
-// The first STATUS_OK candidate standing ahead of `candidate` in its feed column, or nullptr.
+// The first STATUS_OK candidate standing ahead of `candidate` in its feed column (of those
+// `counts` accepts, when given), or nullptr.
 [[nodiscard]] const TrayObservation * blocker_ahead_in_feed_column(
   const TrayObservation & candidate, const std::vector<TrayObservation> & candidates,
-  const FeedOrder & feed)
+  const FeedOrder & feed,
+  const std::function<bool(const TrayObservation &)> & counts = {})
 {
   const Eigen::Vector3d in_shelf = feed.shelf_from_planning * position_of(candidate);
   const double same_product_squared =
@@ -219,7 +222,7 @@ namespace
     }
     const Eigen::Vector3d other_in_shelf = feed.shelf_from_planning * position_of(other);
     if (std::abs(other_in_shelf.x() - in_shelf.x()) <= feed.column_half_width_m &&
-      other_in_shelf.y() > in_shelf.y() + kFeedAheadToleranceM)
+      other_in_shelf.y() > in_shelf.y() + kFeedAheadToleranceM && (!counts || counts(other)))
     {
       return &other;
     }
@@ -304,13 +307,18 @@ CandidateSelection select_feed_front_candidate(
       selection.feed_block_example =
         describe_at(candidate) + " stands behind " + describe_at(*blocker);
     }
+    // CMB-117, CMB-125: a product left to a human, or a SKU no lane needs, will not be taken.
+    // Stock anywhere behind it in the column is stock the arm cannot reach, not a feed-order
+    // wait, even when the nearest product ahead is one nobody has examined.
+    const auto stays = [&wanted_skus](const TrayObservation & ahead) {
+        return ahead.identity_state == TrayObservation::IDENTITY_UNKNOWN_PRODUCT ||
+               (!wanted_skus.empty() &&
+               ahead.identity_state == TrayObservation::IDENTITY_IDENTIFIED &&
+               std::ranges::find(wanted_skus, ahead.sku) == wanted_skus.end());
+      };
     if (blocker != nullptr &&
-      (blocker->identity_state == TrayObservation::IDENTITY_UNKNOWN_PRODUCT ||
-      (!wanted_skus.empty() && blocker->identity_state == TrayObservation::IDENTITY_IDENTIFIED &&
-      std::ranges::find(wanted_skus, blocker->sku) == wanted_skus.end())))
+      blocker_ahead_in_feed_column(candidate, candidates, feed, stays) != nullptr)
     {
-      // CMB-117: the product ahead was left to a human, or is a SKU no lane needs: it will not
-      // be taken, so this is stock the arm cannot reach, not a feed-order wait.
       ++selection.unresolved_blocked_candidates;
       continue;
     }

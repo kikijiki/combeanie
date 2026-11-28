@@ -52,6 +52,9 @@ launch_args=(
 # REC_SENSOR_DRIVEN=1 records the shipped sensor-driven configuration instead: no ground-truth
 # evidence pins, so the wrist-camera tray overview and confirmation perception run (their launch
 # defaults) and the campaign's tray survey names products from what it sees.
+# This does not select the learned pipeline: identity_source keeps its launch default, `class`, the
+# colour-gated duties, which published nothing on the label-textured showcase products. The learned
+# duties need identity_source:=learned and an identity sidecar; this switch passes neither.
 capture_mode="GROUND-TRUTH"
 if [[ "${REC_SENSOR_DRIVEN:-0}" == "1" ]]; then
   capture_mode="SENSOR-DRIVEN"

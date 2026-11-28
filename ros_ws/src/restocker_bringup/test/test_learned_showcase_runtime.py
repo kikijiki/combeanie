@@ -69,7 +69,7 @@ def _sku_map_file() -> str:
 
 @pytest.mark.launch_test
 def generate_test_description():
-    """The showcase on `identity_source:=learned`, identity answered by the scripted backend."""
+    """Run the showcase on `identity_source:=learned`, answered by the scripted backend."""
     baseline = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             PathJoinSubstitution(

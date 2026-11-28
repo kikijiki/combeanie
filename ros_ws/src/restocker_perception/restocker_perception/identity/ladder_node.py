@@ -61,7 +61,8 @@ class IdentifyObjectNode(Node):
         )
 
     def _warm_up(self) -> None:
-        """Run one throwaway look before the service is offered (CMB-117B).
+        """
+        Run one throwaway look before the service is offered (CMB-117B).
 
         The first real look pays the one-time costs of the OCR and embedding runtimes (the first
         pilot verdicts took 40-140 s against 2-15 s afterwards); paying them here keeps them out of

@@ -376,8 +376,9 @@ def generate_launch_description() -> LaunchDescription:
                 "product_catalog_path": product_catalog,
                 "workcell_geometry_path": workcell_geometry,
                 "gripper_geometry_path": gripper_geometry,
-                # CMB-117B: the products the scenario declares are obstacles of the staging search while world
-                # state does not track them, exactly as the projector seeds them into the planning scene.
+                # CMB-117B: the products the scenario declares are obstacles of the staging search
+                # while world state does not track them, exactly as the projector seeds them into
+                # the planning scene.
                 "scenario_path": scenario_config,
                 "selection.maximum_object_age_ms": ParameterValue(
                     selection_object_max_age_ms, value_type=int
@@ -465,8 +466,8 @@ def generate_launch_description() -> LaunchDescription:
                 # A verdict-carrying duty: the survey announces its confirm target, waits for the
                 # verdict (the ladder answers in seconds) and may look again from another azimuth.
                 "identity_from_close_view": ParameterValue(identity_named, value_type=bool),
-                # The learned duty's poses are good to millimetres: a confirmation is the product at
-                # the candidate's place, not a neighbour one pitch (0.078 m) behind it.
+                # The learned duty's poses are good to millimetres: a confirmation is the product
+                # at the candidate's place, not a neighbour one pitch (0.078 m) behind it.
                 "association_radius_m": ParameterValue(
                     PythonExpression(["0.035 if ", identity_named, " else 0.10"]),
                     value_type=float,
@@ -487,8 +488,9 @@ def generate_launch_description() -> LaunchDescription:
                 "turn_replace_action": PythonExpression(
                     ["'/turn_replace_product' if '", survey_turn_replace, "' == 'true' else ''"]
                 ),
-                # CMB-117B staging: a suggestion above 45 degrees, or a refused in-place spot, is carried
-                # out as a staged cycle (carry to a free spot, turn up to 60 degrees, set down).
+                # CMB-117B staging: a suggestion above 45 degrees, or a refused in-place spot, is
+                # carried out as a staged cycle (carry to a free spot, turn up to 60 degrees, set
+                # down).
                 "staging_enabled": ParameterValue(
                     LaunchConfiguration("survey_staging"), value_type=bool
                 ),
@@ -867,7 +869,8 @@ def generate_launch_description() -> LaunchDescription:
                 default_value="false",
                 description=(
                     "CMB-117B: the tray survey may turn a product its identity channel could not "
-                    "name yet (/turn_replace_product, at most 3 turns per product) and look again. "
+                    "name yet (/turn_replace_product, at most 3 turns per product) "
+                    "and look again. "
                     "Starts the turn-and-replace server beside the coordinator"
                 ),
             ),
@@ -875,8 +878,10 @@ def generate_launch_description() -> LaunchDescription:
                 "survey_staging",
                 default_value="false",
                 description=(
-                    "CMB-117B: with survey_turn_replace, stage a product whose suggested turn exceeds "
-                    "45 degrees (or whose in-place spot is refused): carry it to a free spot of the tray, "
+                    "CMB-117B: with survey_turn_replace, stage a product whose "
+                    "suggested turn exceeds "
+                    "45 degrees (or whose in-place spot is refused): carry it to a "
+                    "free spot of the tray, "
                     "turn it up to 60 degrees there and set it down, at most twice per product"
                 ),
             ),

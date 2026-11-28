@@ -32,7 +32,7 @@ def scripted_reply(
     pending_looks: int,
     left_to_human: bool,
 ) -> dict:
-    """The reply for the ``look``-th (0-based) look of an object."""
+    """Build the reply for the ``look``-th (0-based) look of an object."""
     base = {
         "sidecar_available": True,
         "has_sku": False,

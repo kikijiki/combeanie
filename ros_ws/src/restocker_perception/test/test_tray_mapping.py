@@ -177,8 +177,8 @@ def test_an_announced_spot_never_takes_a_candidate_outside_its_radius_or_two_ins
     # Two unexplained candidates at the spot: not a safe claim.
     assert assigner.assign([(-0.55, -0.82), (-0.58, -0.84)]) == [None, None]
     assert "sim:a" in assigner.moving()
-    # A product that never left keeps its handle by the ordinary pose gate: the announced spot adds a
-    # place to look, it does not take the old one away.
+    # A product that never left keeps its handle by the ordinary pose gate: the announced spot adds
+    # a place to look, it does not take the old one away.
     assert assigner.assign([(0.0, -0.80)])[0].source_object_id == "sim:a"
 
 
@@ -241,5 +241,6 @@ def test_a_small_future_gap_uses_the_newest_transform_and_a_large_one_does_not()
     assert mapping.within_future_gap(10.03, 10.00, 0.06)
     assert mapping.within_future_gap(10.00, 10.00, 0.06)
     assert not mapping.within_future_gap(10.20, 10.00, 0.06)
-    assert not mapping.within_future_gap(9.90, 10.00, 0.06)  # image older than the newest: normal path
+    # An image older than the newest transform takes the normal path.
+    assert not mapping.within_future_gap(9.90, 10.00, 0.06)
     assert not mapping.within_future_gap(float("nan"), 10.0, 0.06)

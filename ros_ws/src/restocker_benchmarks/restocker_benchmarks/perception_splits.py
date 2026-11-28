@@ -641,7 +641,8 @@ def extend_e2e_seeds(
     burn_held_out_through: int,
     round_name: str = "cmb117",
 ) -> dict[str, Any]:
-    """Append seeds to a version-7 or version-8 file and burn the held-out seeds already read.
+    """
+    Append seeds to a version-7 or version-8 file and burn the held-out seeds already read.
 
     The draw is :func:`extend_identity_seeds`' (the new seeds shuffled with the generation's
     stream and cut by ``seed_counts``); only the schema version differs, so the version-7

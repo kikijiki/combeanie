@@ -117,7 +117,7 @@ CONTOUR_CATALOGUE: dict[str, dict[str, Any]] = {
 
 
 def product_entry(geometry_key: str) -> dict[str, Any]:
-    """The base-geometry entry for a cylinder, a contour bottle or a box variant."""
+    """Return the base-geometry entry for a cylinder, contour bottle or box variant."""
     for catalogue in (CATALOGUE, CONTOUR_CATALOGUE, BOX_CATALOGUE):
         if geometry_key in catalogue:
             return catalogue[geometry_key]

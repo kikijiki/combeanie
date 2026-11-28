@@ -31,7 +31,7 @@ from launch_ros.substitutions import FindPackageShare
 
 
 def _repository_script(name: str) -> str:
-    """The checkout's scripts/<name>, found from this launch file (source or install tree)."""
+    """Find the checkout's scripts/<name> from this launch file (source or install tree)."""
     for parent in Path(__file__).resolve().parents:
         candidate = parent / "scripts" / name
         if candidate.is_file():
@@ -587,7 +587,8 @@ def generate_launch_description() -> LaunchDescription:
                 default_value="class",
                 description=(
                     "Who labels the tray products (CMB-ADR-0023): `class` the legacy colour-gated "
-                    "duties, one SKU per product class (fixtures with one SKU per class); `learned` "
+                    "duties, one SKU per product class (fixtures with one SKU per class); "
+                    "`learned` "
                     "depth proposals named by the identity ladder (needs the sidecar set up by "
                     "scripts/setup_identity_sidecar.bash; the composition stops without it); "
                     "`ground_truth` the same proposals with the simulator's SKU, to isolate the "

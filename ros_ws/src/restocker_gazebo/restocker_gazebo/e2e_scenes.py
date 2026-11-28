@@ -67,7 +67,7 @@ class SceneError(ValueError):
 
 
 def _spin(stream: SplitMix64, items: list[Any]) -> list[Any]:
-    """A seeded shuffle (Fisher-Yates) of a copy of ``items``."""
+    """Return a seeded Fisher-Yates shuffle of a copy of ``items``."""
     order = list(items)
     for index in range(len(order) - 1, 0, -1):
         other = stream.next_below(index + 1)
@@ -76,14 +76,15 @@ def _spin(stream: SplitMix64, items: list[Any]) -> list[Any]:
 
 
 def _between(stream: SplitMix64, low: int, high: int) -> int:
-    """A seeded integer in [low, high]."""
+    """Draw a seeded integer in [low, high]."""
     return low + stream.next_below(high - low + 1)
 
 
 def pools(
     splits: dict[str, Any], labels: dict[str, Any], seed: int, pool: str = "split"
 ) -> dict[str, list[str]]:
-    """The products a seed may draw, by role.
+    """
+    List the products a seed may draw, by role.
 
     ``manipulable``: registered upright cylinders; ``unregistered_cylinder``; ``box_registered``;
     ``box_unregistered``; ``contour``.
@@ -165,7 +166,7 @@ def _tray_columns(
     pool: dict[str, list[str]],
     rows: dict[str, dict[str, Any]],
 ) -> list[list[str]]:
-    """The SKU of each slot of each tray column (front first), columns in a seeded order."""
+    """List the SKU of each tray slot by column (front first), columns in a seeded order."""
     deficit: Counter[str] = Counter()
     for _, sku, stocked, target in shelf:
         deficit[sku] += target - stocked
@@ -223,7 +224,7 @@ def _tray_columns(
 def _non_manipulable_column(
     columns: list[list[str]], rows: dict[str, dict[str, Any]]
 ) -> int | None:
-    """The index of the column holding the products the arm cannot handle, if any."""
+    """Find the index of the column holding the products the arm cannot handle, if any."""
     for index, column in enumerate(columns):
         if column and all(rows[sku]["shape"] not in BASE_GEOMETRY for sku in column):
             return index
@@ -272,7 +273,8 @@ def generate_scene(
     *,
     with_boxes: bool = True,
 ) -> dict[str, Any]:
-    """Return ``{"scenario", "lanes", "truth"}`` for one seed.
+    """
+    Return ``{"scenario", "lanes", "truth"}`` for one seed.
 
     ``with_boxes=False`` draws the same scene and leaves the boxes out (their column stays empty):
     the world state's snapshot decoder refuses a box object, so the ground-truth evidence path,
@@ -397,7 +399,7 @@ def generate_scene(
 
 
 def sample_counts(scenes: list[dict[str, Any]]) -> dict[str, Any]:
-    """The totals the acceptance file's required_sample rows name, over generated scenes."""
+    """Total, over generated scenes, what the acceptance file's required_sample rows name."""
 
     def total(key: str) -> int:
         return sum(scene["truth"][key] for scene in scenes)

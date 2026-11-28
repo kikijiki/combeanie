@@ -79,7 +79,7 @@ def load_sku_map(path: str | Path) -> dict[str, SkuInfo]:
 
 
 def product_class_of(proposal: Proposal) -> int:
-    """The class code geometry supports: a catalogued cylinder, a box, or unknown."""
+    """Return the class code geometry supports: a catalogued cylinder, a box, or unknown."""
     if proposal.kind == "disc" and proposal.catalogue_class in _CLASS_CODES:
         return _CLASS_CODES[proposal.catalogue_class]
     if proposal.kind == "rect":
@@ -88,7 +88,7 @@ def product_class_of(proposal: Proposal) -> int:
 
 
 def pose_of(proposal: Proposal) -> tuple[float, float, float]:
-    """The object's centre: the axis position, half a nominal height under the top."""
+    """Return the object's centre: the axis position, half a nominal height under the top."""
     nominal = _NOMINAL_HEIGHT_M.get(proposal.catalogue_class or "")
     if nominal is not None:
         z = proposal.top_z_m - nominal / 2.0
@@ -140,7 +140,7 @@ def identity_from_reply(
     sku_map: dict[str, SkuInfo],
     config: ProposalConfig | None = None,
 ) -> dict[str, Any]:
-    """ObjectObservation identity fields for one ladder reply (None = no sidecar answer)."""
+    """Map one ladder reply to ObjectObservation identity fields (None = no sidecar answer)."""
     config = config or ProposalConfig()
 
     def fields(state, sku, reason, kinds=(), scores=()):
@@ -191,7 +191,7 @@ def identity_from_reply(
 
 
 def ground_truth_identity(sku: str, shape: str = "") -> dict[str, Any]:
-    """The label-source ``ground_truth`` identity: the manifest's SKU, flagged as such."""
+    """Return the ``ground_truth`` label-source identity: the manifest's SKU, flagged as such."""
     return {
         "has_sku": True,
         "sku": sku,
@@ -203,7 +203,7 @@ def ground_truth_identity(sku: str, shape: str = "") -> dict[str, Any]:
 
 
 def pose_only_identity(reason: str = "not looked at") -> dict[str, Any]:
-    """An observation of position and shape that makes no identity claim."""
+    """Return the fields of a position-and-shape observation with no identity claim."""
     return {
         "has_sku": False,
         "sku": "",
@@ -223,7 +223,8 @@ def crop_geometry(
     image_shape: tuple[int, int],
     margin: float = 1.2,
 ) -> tuple[tuple[int, int, int, int], float] | None:
-    """A square crop around an object and its body half-width in crop pixels.
+    """
+    Return a square crop around an object and its body half-width in crop pixels.
 
     The recorded views the ladder was measured on are squares of ``margin`` times the object's
     larger extent, and report the radius in those pixels; this restates that for a live frame.
@@ -241,14 +242,14 @@ def crop_geometry(
 
 
 def azimuth_deg(camera_xy: tuple[float, float], object_xy: tuple[float, float]) -> float:
-    """The camera's direction seen from the object, degrees in [0, 360), world frame."""
+    """Return the camera's bearing from the object, degrees in [0, 360), world frame."""
     return (
         math.degrees(math.atan2(camera_xy[1] - object_xy[1], camera_xy[0] - object_xy[0])) % 360.0
     )
 
 
 def guidance_summary(reply: dict[str, Any] | None) -> str:
-    """One log field for the ladder's guidance on a close view (what it saw and what it advised)."""
+    """Format the ladder's close-view guidance (what it saw and advised) as a log field."""
     if reply is None:
         return "no reply"
     facing = f"{reply['estimated_facing_deg']:.0f}" if reply.get("has_facing") else "-"
@@ -257,16 +258,18 @@ def guidance_summary(reply: dict[str, Any] | None) -> str:
         f"kind={reply.get('guidance_kind') or '-'} facing={facing} "
         f"face={reply.get('visible_face') or '-'} turn={turn} "
         f"low_conf={'yes' if reply.get('facing_low_confidence') else 'no'} "
-        f"look={reply['look_index'] if 'look_index' in reply else '-'}"
+        f"look={reply.get('look_index', '-')}"
     )
 
 
 def within_future_gap(image_stamp_s: float, latest_transform_s: float, max_gap_s: float) -> bool:
-    """Whether an image stamped after the newest transform may use that transform (CMB-117B).
+    """
+    Whether an image stamped after the newest transform may use that transform (CMB-117B).
 
     The camera transform is published at the joint-state rate, so a still arm's newest transform is
     often 20-30 ms older than the image; a lookup at the image stamp then refuses it as an
-    extrapolation. Within `max_gap_s` the arm cannot have moved enough to matter for a settled view.
+    extrapolation. Within `max_gap_s` the arm cannot have moved enough to matter for a settled
+    view.
     """
     gap = image_stamp_s - latest_transform_s
     return math.isfinite(gap) and -1e-9 <= gap <= max_gap_s

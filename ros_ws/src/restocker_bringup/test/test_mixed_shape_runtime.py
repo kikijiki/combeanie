@@ -2,7 +2,8 @@
 #
 # SPDX-License-Identifier: MIT
 
-"""Headless smoke for the CMB-123 scenes: a contour bottle transferred to its lane, boxes left alone.
+"""
+Headless smoke for the CMB-123 scenes: contour bottle transferred to its lane, boxes left alone.
 
 RESTOCKER_MIXED_SCENE selects ``contour`` (showcase_contour_*) or ``boxes`` (showcase_boxes_*).
 Both run on the ground-truth evidence path with one campaign cycle.

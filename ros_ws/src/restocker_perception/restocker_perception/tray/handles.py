@@ -4,18 +4,17 @@
 
 """Instance handles for tray proposals, from the scenario manifest by pose (CMB-ADR-0022)."""
 # A handle (``source_object_id``) names one physical object across looks so the world state can
-# track it and the identity ladder can accumulate looks under one key. It is not an identity:
-# it says nothing about which product the object is, and it reads the manifest's declared
-# stocking positions, so it exists only in a simulated cell (a camera cannot see a Gazebo model
-# name). This is the C++ ``ObservationIdentityAssigner``'s pose rule without its class rule: a
-# proposal's class is geometry, not a name, so the gate is the position alone. A proposal takes
-# the instance whose reference position is nearest within ``association_radius_m`` and clear of
-# the runner-up by ``ambiguity_margin_m``; two proposals claiming one instance are both refused.
-# The reference follows the object once bound.
-#
-# A product set down elsewhere on purpose (CMB-117B, the turn-and-replace cycle) is announced: until
-# it is found again, the one unclaimed proposal within the announced radius of where it stood, which
-# no other instance's reference accounts for, is that product.
+# track it and the identity ladder can accumulate looks under one key. It is not an identity: it
+# says nothing about which product the object is, and it reads the manifest's declared stocking
+# positions, so it exists only in a simulated cell (a camera cannot see a Gazebo model name). This
+# is the C++ ``ObservationIdentityAssigner``'s pose rule without its class rule: a proposal's class
+# is geometry, not a name, so the gate is the position alone. A proposal takes the instance whose
+# reference position is nearest within ``association_radius_m`` and clear of the runner-up by
+# ``ambiguity_margin_m``; two proposals claiming one instance are both refused. The reference
+# follows the object once bound.  A product set down elsewhere on purpose (CMB-117B, the
+# turn-and-replace cycle) is announced: until it is found again, the one unclaimed proposal within
+# the announced radius of where it stood, which no other instance's reference accounts for, is that
+# product.
 
 from __future__ import annotations
 
@@ -41,7 +40,7 @@ class ManifestObject:
 
 
 def load_manifest(path: str | Path) -> list[ManifestObject]:
-    """The tray objects of a scenario YAML (spawn_pose is world [x y z roll pitch yaw])."""
+    """Load the tray objects of a scenario YAML (spawn_pose is world [x y z roll pitch yaw])."""
     document = yaml.safe_load(Path(path).read_text())
     objects = []
     for product in document.get("products", []):
@@ -96,7 +95,8 @@ class HandleAssigner:
     def expect_at(
         self, source_object_id: str, centre: tuple[float, float], radius_m: float
     ) -> bool:
-        """Let the instance be found again within ``radius_m`` of ``centre``, wherever it stood.
+        """
+        Let the instance be found again within ``radius_m`` of ``centre``, wherever it stood.
 
         A product carried to a staging spot far from its column cannot be found by a radius around
         where it stood (that radius would contain its neighbours): the arm's own plan says where it
@@ -108,7 +108,7 @@ class HandleAssigner:
         return True
 
     def settle_move(self, source_object_id: str, centre: tuple[float, float] | None) -> None:
-        """The product was set down at ``centre`` (None: it did not move): end the search."""
+        """End the search: the product is at ``centre`` (None: it did not move)."""
         self._moving.pop(source_object_id, None)
         self._moving_at.pop(source_object_id, None)
         if centre is None:
@@ -153,7 +153,7 @@ class HandleAssigner:
                 self._moving_at.pop(source_id, None)
 
     def assign(self, centres: list[tuple[float, float]]) -> list[ManifestObject | None]:
-        """The instance each centre takes, decided against the references at the start."""
+        """Decide which instance each centre takes, against the references at the start."""
         proposed: list[int | None] = []
         for cx, cy in centres:
             distances = sorted(
@@ -186,5 +186,5 @@ class HandleAssigner:
 
 
 def describe(manifest: list[ManifestObject]) -> dict[str, Any]:
-    """A small summary for logs."""
+    """Summarize the manifest for logs."""
     return {"objects": len(manifest), "skus": sorted({o.sku for o in manifest})}

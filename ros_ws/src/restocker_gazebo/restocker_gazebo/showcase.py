@@ -108,7 +108,6 @@ FRONT_ROW_Y_M = -0.68
 FAR_ROW_LIMIT_Y_M = -1.0
 
 
-
 class Layout(NamedTuple):
     """One scene: the shelf columns and the back-room blocks."""
 
@@ -217,7 +216,7 @@ def tray_columns_x(block_radii_m: list[float]) -> list[float]:
 
 
 def _base(row: dict[str, Any]) -> str:
-    """The base geometry a label row's product is laid out on."""
+    """Name the base geometry a label row's product is laid out on."""
     if row["shape"] == "box":
         return f"box.{row['box_variant']}"
     return BASE_GEOMETRY[row["shape"]]
@@ -254,9 +253,7 @@ def _product(
     return product
 
 
-def _labels_by_sku(
-    labels: dict[str, Any], layout: Layout = SHOWCASE
-) -> dict[str, dict[str, Any]]:
+def _labels_by_sku(labels: dict[str, Any], layout: Layout = SHOWCASE) -> dict[str, dict[str, Any]]:
     rows = {row["sku"]: row for row in labels["products"]}
     for sku in {sku for _, sku, _ in layout.shelf} | {sku for sku, _ in layout.back_room}:
         if sku not in rows:

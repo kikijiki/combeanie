@@ -83,7 +83,8 @@ class _Stats:
     confirm_published: int = 0
     identify_calls: int = 0
     identify_latency_s: list[float] = field(default_factory=list)
-    # Where frames go (CMB-117B): the first overview windows of a run were empty and nothing said why.
+    # Where frames go (CMB-117B): the first overview windows of a run were empty and nothing said
+    # why.
     tf_failures: int = 0
     tf_future_fallbacks: int = 0
     unassigned_proposals: int = 0
@@ -197,7 +198,7 @@ class LearnedTrayPerception(Node):
         )
 
     def _on_replaced(self, message: TrayProductReplaced) -> None:
-        """A product was turned and set down elsewhere: keep naming it at its new pose."""
+        """Keep naming a turned product at the new pose where it was set down."""
         name = message.source_object_id
         if message.is_final:
             moved = (
@@ -211,7 +212,8 @@ class LearnedTrayPerception(Node):
             )
         else:
             if message.placed_tolerance_m > 0.0:
-                # Staged: the arm's plan says where it is set down, however far from where it stood.
+                # Staged: the arm's plan says where it is set down, however far from where it
+                # stood.
                 self._assigner.expect_at(
                     name,
                     (message.placed.x, message.placed.y),
@@ -227,7 +229,8 @@ class LearnedTrayPerception(Node):
         )
 
     def _announce_placed(self, name: str, message: TrayProductReplaced) -> None:
-        """Tell the world state where the arm has just set the product down.
+        """
+        Tell the world state where the arm has just set the product down.
 
         The arm's own placement is known as well as the commanded pose: the world state must hold
         the product there before the arm backs away, or its stale pose in the planning scene
@@ -400,7 +403,8 @@ class LearnedTrayPerception(Node):
             self._publish(self._confirm_pub, depth_message, entry, overview=False)
 
     def _ingestible(self, entry) -> bool:
-        """Whether the world state can hold this object: the planning scene needs its geometry.
+        """
+        Whether the world state can hold this object: the planning scene needs its geometry.
 
         A catalogued cylinder has a class fallback, so it is held pose-only. A box is never
         published: the world state's snapshot decoder (ros_conversions.cpp) accepts classes up to

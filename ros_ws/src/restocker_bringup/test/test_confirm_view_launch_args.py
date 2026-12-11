@@ -57,7 +57,7 @@ def _declarations(description):
 
 
 def _parameters(description, executable):
-    """name -> evaluated value, for every parameter entry of one node."""
+    """Return name -> evaluated value for every parameter entry of one node."""
     node = _node(description, executable)
     context = LaunchContext()
     for declaration in _declarations(description).values():

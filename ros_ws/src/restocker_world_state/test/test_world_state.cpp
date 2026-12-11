@@ -198,6 +198,19 @@ TEST(WorldStateRobotTelemetry, AdmitsAGripperJointRestingAtItsBoundWithinTheTole
   EXPECT_EQ(refused.error().code, WorldStateErrorCode::InvalidArgument);
 }
 
+// A publishing node whose /clock is a few milliseconds ahead of this process is normal in a
+// distributed ROS graph, and maximum_future_skew (100 ms in the shipped config) already bounds
+// it. The old extra zero-tolerance check dropped such samples: 33-124 rejection lines per learned
+// run in the round-2 logs, each drop aging the robot block toward the 500 ms selection limit.
+TEST(WorldStateRobotTelemetry, AdmitsATelemetryStampInsideThePermittedFutureSkew)
+{
+  WorldStateStore store(short_freshness_config());
+  auto sample = robot_telemetry(10'050'000'000);
+  const auto admitted = store.observe_robot_telemetry(sample, ros_time(10'000'000'000));
+  ASSERT_TRUE(admitted) << admitted.error().detail;
+  EXPECT_EQ(store.snapshot().robot.telemetry_time.nanoseconds(), 10'050'000'000);
+}
+
 TEST(WorldStateRobotTelemetry, ValidatesFreshnessLimitsAndLeavesRejectedStateUntouched)
 {
   WorldStateStore store(short_freshness_config());
@@ -240,10 +253,10 @@ TEST(WorldStateRobotTelemetry, ValidatesFreshnessLimitsAndLeavesRejectedStateUnt
   ASSERT_FALSE(stale);
   EXPECT_EQ(stale.error().code, WorldStateErrorCode::StaleObservation);
 
-  const auto future =
-    store.observe_robot_telemetry(robot_telemetry(10'000'000'001), ros_time(10'000'000'000));
-  ASSERT_FALSE(future);
-  EXPECT_EQ(future.error().code, WorldStateErrorCode::FutureObservation);
+  const auto beyond_future_skew =
+    store.observe_robot_telemetry(robot_telemetry(10'100'000'001), ros_time(10'000'000'000));
+  ASSERT_FALSE(beyond_future_skew);
+  EXPECT_EQ(beyond_future_skew.error().code, WorldStateErrorCode::FutureObservation);
 
   auto outside_limits = robot_telemetry(9'100'000'000);
   outside_limits.joint_positions[4] = 3.13;

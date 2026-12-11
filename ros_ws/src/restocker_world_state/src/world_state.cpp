@@ -1128,11 +1128,11 @@ public:
     if (auto error = validate_observation_time(observation.observation_time, received_at, config)) {
       return Result<MutationReceipt>::failure(std::move(*error));
     }
-    if (observation.observation_time.nanoseconds() > received_at.nanoseconds()) {
-      return failure<MutationReceipt>(
-        WorldStateErrorCode::FutureObservation,
-        "robot telemetry cannot postdate its authoritative receipt time");
-    }
+    // No extra zero-tolerance future check: a node whose /clock is a few milliseconds ahead of
+    // this process stamps a legitimately current sample slightly in the future, and the
+    // configured maximum_future_skew is the bound for exactly that (it already ran above). The
+    // old check dropped 33-124 samples per learned run (CMB-117 low-confirm, round-2 logs),
+    // each drop aging the robot block toward the 500 ms selection limit.
     if (!std::isfinite(observation.rail_position) ||
       observation.rail_position < config.rail_lower_limit ||
       observation.rail_position > config.rail_upper_limit)

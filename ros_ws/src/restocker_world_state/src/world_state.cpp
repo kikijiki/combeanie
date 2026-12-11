@@ -463,6 +463,13 @@ public:
         throw std::invalid_argument("robot gripper joint limits must be finite and ordered");
       }
     }
+    if (!std::isfinite(config.gripper_joint_limit_tolerance) ||
+      config.gripper_joint_limit_tolerance < 0.0 ||
+      config.gripper_joint_limit_tolerance > kMaximumGripperJointLimitTolerance)
+    {
+      throw std::invalid_argument(
+              "robot gripper joint limit tolerance must be finite and within [0, 0.005] m");
+    }
   }
 
   AuthorityClockSample capture_authority_clock(
@@ -1157,8 +1164,11 @@ public:
     }
     for (std::size_t index = 0; index < kGripperJointCount; ++index) {
       const double position = observation.gripper_joint_positions[index];
-      if (!std::isfinite(position) || position < config.gripper_joint_lower_limits[index] ||
-        position > config.gripper_joint_upper_limits[index])
+      if (!std::isfinite(position) ||
+        position < config.gripper_joint_lower_limits[index] -
+        config.gripper_joint_limit_tolerance ||
+        position > config.gripper_joint_upper_limits[index] +
+        config.gripper_joint_limit_tolerance)
       {
         std::ostringstream detail;
         detail << "robot gripper joint " << index + 1 <<

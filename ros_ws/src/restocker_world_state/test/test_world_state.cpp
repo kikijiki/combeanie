@@ -119,6 +119,22 @@ TEST(WorldStateConfiguration, RejectsInvalidStartupConfiguration)
   config = short_freshness_config();
   config.gripper_joint_lower_limits[1] = config.gripper_joint_upper_limits[1] + 0.01;
   EXPECT_THROW(WorldStateStore store(config), std::invalid_argument);
+
+  config = short_freshness_config();
+  config.gripper_joint_limit_tolerance = -0.001;
+  EXPECT_THROW(WorldStateStore store(config), std::invalid_argument);
+
+  config = short_freshness_config();
+  config.gripper_joint_limit_tolerance = std::numeric_limits<double>::quiet_NaN();
+  EXPECT_THROW(WorldStateStore store(config), std::invalid_argument);
+
+  config = short_freshness_config();
+  config.gripper_joint_limit_tolerance = 0.0051;
+  EXPECT_THROW(WorldStateStore store(config), std::invalid_argument);
+
+  config = short_freshness_config();
+  config.gripper_joint_limit_tolerance = kMaximumGripperJointLimitTolerance;
+  EXPECT_NO_THROW(WorldStateStore store(config));
 }
 
 // Milestone 10 §6 (Card 060): Card 010's SC-004 slot 13 parked shoulder_pan at its
@@ -152,6 +168,34 @@ TEST(WorldStateRobotTelemetry, AdmitsAJointRestingAtItsBoundWithinTheCorrectionT
   EXPECT_EQ(refused.error().code, WorldStateErrorCode::InvalidArgument);
   EXPECT_EQ(store.snapshot().robot.telemetry_time.nanoseconds(), stamp - 2)
     << "a refused sample leaves the last admitted one in place";
+}
+
+// CMB-117 low-confirm batch, gt_labels seed 953: a finger parked at its fully-open stop read a
+// float excess past 0.035 m; the gripper loop had no tolerance, every telemetry sample was
+// dropped for the rest of the run, and task selection then failed "robot telemetry is stale".
+// Admission now absorbs the arm's 1 mm correction scale on the gripper too.
+TEST(WorldStateRobotTelemetry, AdmitsAGripperJointRestingAtItsBoundWithinTheTolerance)
+{
+  WorldStateStore store(short_freshness_config());
+  const double bound = WorldStateConfig{}.gripper_joint_upper_limits[1];
+  std::int64_t stamp = 9'000'000'000;
+
+  auto at_bound = robot_telemetry(stamp++);
+  at_bound.gripper_joint_positions[1] = bound + 4.0e-12;
+  const auto admitted = store.observe_robot_telemetry(at_bound, ros_time(10'000'000'000));
+  ASSERT_TRUE(admitted) << admitted.error().detail;
+  EXPECT_EQ(store.snapshot().robot.gripper_joint_positions[1], bound + 4.0e-12)
+    << "the measured value is stored, not clamped";
+
+  auto lower = robot_telemetry(stamp++);
+  lower.gripper_joint_positions[0] = -0.0009;
+  EXPECT_TRUE(store.observe_robot_telemetry(lower, ros_time(10'000'000'000)));
+
+  auto beyond = robot_telemetry(stamp++);
+  beyond.gripper_joint_positions[1] = bound + 0.0011;
+  const auto refused = store.observe_robot_telemetry(beyond, ros_time(10'000'000'000));
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error().code, WorldStateErrorCode::InvalidArgument);
 }
 
 TEST(WorldStateRobotTelemetry, ValidatesFreshnessLimitsAndLeavesRejectedStateUntouched)
@@ -208,7 +252,7 @@ TEST(WorldStateRobotTelemetry, ValidatesFreshnessLimitsAndLeavesRejectedStateUnt
   EXPECT_EQ(invalid.error().code, WorldStateErrorCode::InvalidArgument);
 
   auto invalid_gripper = robot_telemetry(9'100'000'001);
-  invalid_gripper.gripper_joint_positions[1] = 0.036;
+  invalid_gripper.gripper_joint_positions[1] = 0.0361;
   const auto rejected_gripper =
     store.observe_robot_telemetry(invalid_gripper, ros_time(10'000'000'000));
   ASSERT_FALSE(rejected_gripper);

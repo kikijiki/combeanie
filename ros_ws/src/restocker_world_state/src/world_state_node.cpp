@@ -89,6 +89,8 @@ public:
       config.joint_upper_limits.begin());
     config.joint_limit_tolerance =
       declare_parameter<double>("robot_joint_limit_tolerance", config.joint_limit_tolerance);
+    config.gripper_joint_limit_tolerance = declare_parameter<double>(
+      "robot_gripper_joint_limit_tolerance", config.gripper_joint_limit_tolerance);
     config.rail_lower_limit =
       declare_parameter<double>("robot_rail_lower_limit", config.rail_lower_limit);
     config.rail_upper_limit =

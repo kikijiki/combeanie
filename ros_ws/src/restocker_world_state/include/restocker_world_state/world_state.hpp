@@ -499,6 +499,9 @@ struct WorldStateSnapshot
 
 // Upper bound on WorldStateConfig::joint_limit_tolerance (rad, Card 060 review N2).
 inline constexpr double kMaximumJointLimitTolerance = 0.01;
+// Upper bound on WorldStateConfig::gripper_joint_limit_tolerance (m): it absorbs a float excess
+// at a parked finger, never a widened finger range.
+inline constexpr double kMaximumGripperJointLimitTolerance = 0.005;
 
 struct WorldStateConfig
 {
@@ -549,6 +552,14 @@ struct WorldStateConfig
   double rail_upper_limit{1.7};
   std::array<double, kGripperJointCount> gripper_joint_lower_limits{0.0, 0.0};
   std::array<double, kGripperJointCount> gripper_joint_upper_limits{0.035, 0.035};
+  // How far past the gripper bounds a measured finger position is still admitted (m). The same
+  // "a joint parked at its bound reads a float excess" failure as the arm joints (see above):
+  // a finger at the fully-open stop froze robot telemetry admission for a whole run (CMB-117
+  // low-confirm batch, gt_labels seed 953: every sample rejected, then task selection read the
+  // frozen robot block as "robot telemetry is stale" and the campaign ended BLOCKED). The
+  // observed excess was not printed; the bound is the arm's correction scale, 1 mm, and the
+  // measured value is stored unchanged. A genuine finger beyond it is still refused.
+  double gripper_joint_limit_tolerance{0.001};
   // Depth a lane must have free at its rear for one more of each catalogued product, and the
   // depth each adds to the column. Loaded from the product catalog and the shelf survey by
   // `load_product_lane_profiles`. A world state configured without them admits no placement at

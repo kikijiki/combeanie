@@ -484,6 +484,13 @@ def generate_launch_description() -> LaunchDescription:
                 "confirm_standoff_m": ParameterValue(
                     LaunchConfiguration("tray_confirm_standoff_m"), value_type=float
                 ),
+                # CMB-117 low-confirm experiment: the elevation of the confirm view.
+                "confirm_approach_setback_m": ParameterValue(
+                    LaunchConfiguration("tray_confirm_approach_setback_m"), value_type=float
+                ),
+                "confirm_approach_height_m": ParameterValue(
+                    LaunchConfiguration("tray_confirm_approach_height_m"), value_type=float
+                ),
                 # CMB-117B: a "not yet" close view may turn the product (action below) and re-look.
                 "turn_replace_action": PythonExpression(
                     ["'/turn_replace_product' if '", survey_turn_replace, "' == 'true' else ''"]
@@ -983,6 +990,25 @@ def generate_launch_description() -> LaunchDescription:
                 description=(
                     "Distance of the close (confirm) view from the candidate, in metres, inside "
                     "the survey's 0.25-0.35 m band. Closer reads label text better"
+                ),
+            ),
+            DeclareLaunchArgument(
+                "tray_confirm_approach_setback_m",
+                default_value="0.45",
+                description=(
+                    "CMB-117 low-confirm experiment: the confirm view's approach direction in "
+                    "the shelf frame, setback component (metres). With "
+                    "tray_confirm_approach_height_m this fixes the elevation; the shipped pair "
+                    "is 51 deg above the tray. The survey's own 34 deg floor still applies"
+                ),
+            ),
+            DeclareLaunchArgument(
+                "tray_confirm_approach_height_m",
+                default_value="0.555",
+                description=(
+                    "CMB-117 low-confirm experiment: the confirm view's approach direction in "
+                    "the shelf frame, height component (metres). 0.327 with a 0.45 m setback is "
+                    "36 deg above the tray; the shipped 0.555 is 51 deg"
                 ),
             ),
             DeclareLaunchArgument(

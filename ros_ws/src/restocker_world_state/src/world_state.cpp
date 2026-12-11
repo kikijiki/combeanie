@@ -423,6 +423,13 @@ public:
     if (config.maximum_future_skew.count() < 0) {
       throw std::invalid_argument("maximum_future_skew cannot be negative");
     }
+    if (config.robot_telemetry_future_skew.count() < 0 ||
+      config.robot_telemetry_future_skew > config.maximum_future_skew)
+    {
+      throw std::invalid_argument(
+              "robot_telemetry_future_skew must be non-negative and no wider than "
+              "maximum_future_skew");
+    }
     if (config.event_capacity == 0) {
       throw std::invalid_argument("event_capacity must be positive");
     }
@@ -1131,8 +1138,17 @@ public:
     // No extra zero-tolerance future check: a node whose /clock is a few milliseconds ahead of
     // this process stamps a legitimately current sample slightly in the future, and the
     // configured maximum_future_skew is the bound for exactly that (it already ran above). The
-    // old check dropped 33-124 samples per learned run (CMB-117 low-confirm, round-2 logs),
-    // each drop aging the robot block toward the 500 ms selection limit.
+    // old check dropped 33-124 throttled rejection lines per learned run (CMB-117 low-confirm,
+    // round-2 logs), each drop aging the robot block toward the 500 ms selection limit. The
+    // admission still stops at the consumers' own 50 ms bound, so a sample they would refuse does
+    // not replace the last usable one.
+    if (observation.observation_time.nanoseconds() - received_at.nanoseconds() >
+      config.robot_telemetry_future_skew.count())
+    {
+      return failure<MutationReceipt>(
+        WorldStateErrorCode::FutureObservation,
+        "robot telemetry exceeds the consumers' permitted future skew");
+    }
     if (!std::isfinite(observation.rail_position) ||
       observation.rail_position < config.rail_lower_limit ||
       observation.rail_position > config.rail_upper_limit)

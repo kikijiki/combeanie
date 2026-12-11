@@ -515,6 +515,11 @@ struct WorldStateConfig
   // event invalidates it sooner. Nominal 60 s: a moving eye cannot keep every lane inside 500 ms.
   std::chrono::nanoseconds lane_evidence_validity{std::chrono::seconds(60)};
   std::chrono::nanoseconds maximum_future_skew{std::chrono::milliseconds(100)};
+  // The consumers of the robot block (task selection, grasp candidates, recovery) reject telemetry
+  // stamped more than 50 ms in the future. Admission therefore admits no more than that: a sample
+  // they cannot use must not replace the last usable one. The consumer bound is authoritative; if
+  // it ever changes, this must follow it.
+  std::chrono::nanoseconds robot_telemetry_future_skew{std::chrono::milliseconds(50)};
   // How far a fresh observation may place the reserved product from its held pose while a task
   // reservation is at stage Reserved before the pose is replaced (ADR-0016, Milestone 10 §5).
   //

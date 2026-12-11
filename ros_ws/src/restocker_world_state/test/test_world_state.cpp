@@ -135,6 +135,18 @@ TEST(WorldStateConfiguration, RejectsInvalidStartupConfiguration)
   config = short_freshness_config();
   config.gripper_joint_limit_tolerance = kMaximumGripperJointLimitTolerance;
   EXPECT_NO_THROW(WorldStateStore store(config));
+
+  config = short_freshness_config();
+  config.robot_telemetry_future_skew = -1ms;
+  EXPECT_THROW(WorldStateStore store(config), std::invalid_argument);
+
+  config = short_freshness_config();
+  config.robot_telemetry_future_skew = config.maximum_future_skew + 1ms;
+  EXPECT_THROW(WorldStateStore store(config), std::invalid_argument);
+
+  config = short_freshness_config();
+  config.robot_telemetry_future_skew = config.maximum_future_skew;
+  EXPECT_NO_THROW(WorldStateStore store(config));
 }
 
 // Milestone 10 §6 (Card 060): Card 010's SC-004 slot 13 parked shoulder_pan at its
@@ -209,6 +221,11 @@ TEST(WorldStateRobotTelemetry, AdmitsATelemetryStampInsideThePermittedFutureSkew
   const auto admitted = store.observe_robot_telemetry(sample, ros_time(10'000'000'000));
   ASSERT_TRUE(admitted) << admitted.error().detail;
   EXPECT_EQ(store.snapshot().robot.telemetry_time.nanoseconds(), 10'050'000'000);
+
+  auto beyond = robot_telemetry(10'050'000'001);
+  const auto refused = store.observe_robot_telemetry(beyond, ros_time(10'000'000'000));
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error().code, WorldStateErrorCode::FutureObservation);
 }
 
 TEST(WorldStateRobotTelemetry, ValidatesFreshnessLimitsAndLeavesRejectedStateUntouched)

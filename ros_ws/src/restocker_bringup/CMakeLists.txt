@@ -47,6 +47,18 @@ if(BUILD_TESTING)
     TIMEOUT 60
   )
 
+  # CMB-117 low-confirm: the tray confirm view's approach direction is a launch argument pair
+  # (defaults unchanged) forwarded to tray_survey_node. Static launch-structure checks; no lease.
+  ament_add_pytest_test(test_confirm_view_launch_args
+    test/test_confirm_view_launch_args.py
+    ENV
+      RESTOCKER_BRINGUP_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+      RESTOCKER_GAZEBO_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/../restocker_gazebo
+      RESTOCKER_MOVEIT_CONFIG_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/../restocker_moveit_config
+      RESTOCKER_REPO_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/../../..
+    TIMEOUT 60
+  )
+
   # Card 094: the dense gate's wiring contract (CMB-SPEC-14 section 2) — recipe, label
   # exclusions in both default host suites and the Nix check, registration without DISABLED,
   # and the dense test's own identity bound. Static file assertions only: no simulator, no

@@ -171,6 +171,23 @@ TEST(InspectStationLedger, TerminalActionsMapToTheActionResultSet)
     inspect::FinalOutcome::kAborted);
 }
 
+TEST(InspectStationLedger, ARefreshVerdictAfter45sButBefore120sIsAccepted)
+{
+  constexpr std::int64_t kSince = 100;
+  // The live B10 verdict landed at ~58 s under load; the 120 s deadline accepts it.
+  EXPECT_TRUE(inspect::refresh_verdict_accepted(
+    200, kSince, 58.0, 120.0, {"station_look"}));
+  // The old 45 s deadline would have suppressed the same verdict.
+  EXPECT_FALSE(inspect::refresh_verdict_accepted(
+    200, kSince, 58.0, 45.0, {"station_look"}));
+  // A verdict after the new deadline is not accepted (the campaign blocks and logs it as late).
+  EXPECT_FALSE(inspect::refresh_verdict_accepted(
+    200, kSince, 121.0, 120.0, {"station_look"}));
+  // The pose hint is never a verdict, whatever the timing.
+  EXPECT_FALSE(inspect::refresh_verdict_accepted(
+    200, kSince, 50.0, 120.0, {"station_placed_hint"}));
+}
+
 TEST(InspectStationLedger, ARefreshReleasesOnlyOnANewerStationLookVerdict)
 {
   constexpr std::int64_t kSince = 100;

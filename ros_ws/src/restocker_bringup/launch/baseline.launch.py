@@ -424,6 +424,7 @@ def generate_launch_description() -> LaunchDescription:
                 "station_confirm_target_topic": "/perception/station_confirm_target",
                 "world_state_service_name": "/world_state/get_snapshot",
                 "refresh_look_topic": "/inspect_station/refresh_look",
+                "look_timeout_ms": 120000,
                 # The pad top and the catalogue fallback; a known product class resolves its
                 # height from product_collision_catalog.yaml.
                 "station_pad_center_xyz_m": [-1.10, -0.80, 0.75],
@@ -631,7 +632,7 @@ def generate_launch_description() -> LaunchDescription:
                 "inspect_station_action_name": "/inspect_on_station",
                 "station_refresh_topic": "/inspect_station/refresh_look",
                 "station_observation_topic": "/perception/object_observations",
-                "station_refresh_timeout_sec": 45.0,
+                "station_refresh_timeout_sec": 120.0,
                 "max_station_inspections": 2,
             }
         ],

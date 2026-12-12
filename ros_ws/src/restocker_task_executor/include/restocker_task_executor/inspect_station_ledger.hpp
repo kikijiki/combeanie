@@ -166,6 +166,18 @@ inline constexpr char kStationLookKind[] = "station_look";
   return stamp_ns > since_ns && is_station_verdict(identity_evidence_kinds);
 }
 
+// CMB-126 B10: the refresh wait must cover a station confirm move + a loaded look. The verdict is
+// accepted only while the wait's deadline has not passed; a verdict that arrives after it is
+// reported as late (the campaign blocks rather than sending a stale pin). The default deadline is
+// 120 s, not the old 45 s.
+[[nodiscard]] inline bool refresh_verdict_accepted(
+  const std::int64_t stamp_ns, const std::int64_t since_ns, const double elapsed_s,
+  const double timeout_s, const std::vector<std::string> & identity_evidence_kinds) noexcept
+{
+  return elapsed_s <= timeout_s &&
+         refresh_verdict_released(stamp_ns, since_ns, identity_evidence_kinds);
+}
+
 // CMB-126 B9: a station turn may be retried only when it proved the product unchanged
 // (OUTCOME_REFUSED_UNCHANGED / OUTCOME_FAILED_UNCHANGED), nothing is held, no reservation is
 // stranded, and the bounded retry budget is not spent. A held or displaced product is never

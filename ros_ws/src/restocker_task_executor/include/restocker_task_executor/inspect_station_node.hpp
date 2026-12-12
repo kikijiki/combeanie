@@ -213,7 +213,7 @@ private:
   double turn_stance_elevation_deg_{36.0};
   double confirm_position_tolerance_m_{0.0};
   double confirm_orientation_tolerance_rad_{0.0};
-  std::chrono::milliseconds look_timeout_{30000};
+  std::chrono::milliseconds look_timeout_{120000};
   std::chrono::milliseconds turn_server_wait_{2000};
   std::chrono::milliseconds viewpoint_server_wait_{2000};
   std::chrono::milliseconds observation_poll_{100};

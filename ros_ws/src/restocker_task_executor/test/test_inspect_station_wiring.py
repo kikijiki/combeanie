@@ -205,7 +205,7 @@ def test_campaign_station_match_refreshes_before_the_transfer() -> None:
 
 def test_campaign_refresh_waits_for_the_station_look_verdict() -> None:
     source = CAMPAIGN.read_text(encoding="utf-8")
-    assert "refresh_verdict_released" in source
+    assert "refresh_verdict_accepted" in source
     assert "station_verdicts_" in source
     assert "identity_evidence_kinds" in source
     assert "fresh station_look verdict" in source
@@ -213,9 +213,13 @@ def test_campaign_refresh_waits_for_the_station_look_verdict() -> None:
     # placed pose hint would satisfy that and is exactly the B7 failure.
     start = source.index("bool refresh_station_source")
     window = source[start : source.index("measurement_snapshot()", start)]
-    assert "refresh_verdict_released" in window
+    assert "refresh_verdict_accepted" in window
     assert "tray_stock_observation_ns" not in window
     assert "station_look" in window
+    # B10: the deadline covers a loaded look, and a late verdict is reported, not silently stale.
+    assert "station_refresh_timeout_sec\", 120.0" in source
+    assert "arrived after the" in window
+    assert "no fresh station_look verdict within" in window
 
 
 def test_node_has_the_pre_transfer_refresh_look() -> None:
@@ -278,8 +282,10 @@ def test_launch_passes_the_catalogue_pose_and_gate() -> None:
     assert '"pad_z_tolerance_m": 0.02' in source
     assert '"pad_settle_s": 3.0' in source
     assert '"refresh_look_topic": "/inspect_station/refresh_look"' in source
+    assert '"look_timeout_ms": 120000' in source
     assert '"station_refresh_topic": "/inspect_station/refresh_look"' in source
     assert '"station_observation_topic": "/perception/object_observations"' in source
+    assert '"station_refresh_timeout_sec": 120.0' in source
     assert '"confirm_look_budget": 8.0' not in source
 
 

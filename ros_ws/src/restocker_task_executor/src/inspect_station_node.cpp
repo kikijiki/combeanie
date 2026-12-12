@@ -102,7 +102,7 @@ InspectStationNode::InspectStationNode(const rclcpp::NodeOptions & options)
       std::make_unique<ProductCollisionCatalog>(std::move(catalog.value()));
   }
   confirm_claim_radius_m_ = declare("confirm_claim_radius_m", 0.05);
-  look_timeout_ = std::chrono::milliseconds(declare("look_timeout_ms", 30000));
+  look_timeout_ = std::chrono::milliseconds(declare("look_timeout_ms", 120000));
   turn_server_wait_ = std::chrono::milliseconds(declare("turn_server_wait_ms", 2000));
   observation_poll_ = std::chrono::milliseconds(declare("observation_poll_ms", 100));
   max_turn_retries_ = static_cast<std::uint32_t>(declare(

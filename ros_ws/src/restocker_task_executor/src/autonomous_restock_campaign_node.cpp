@@ -208,7 +208,7 @@ public:
       throw std::invalid_argument("max_station_inspections must not be negative");
     }
     station_refresh_timeout_ =
-      seconds_parameter("station_refresh_timeout_sec", 45.0, false);
+      seconds_parameter("station_refresh_timeout_sec", 120.0, false);
     // One station cycle is up to eight bounded turns, each a full pick/turn/set-down; the
     // campaign's ordinary action timeout is sized for one goal, not a whole sweep.
     inspect_station_timeout_ =
@@ -1996,15 +1996,20 @@ private:
       node_->get_logger(),
       "station match: requesting a fresh station re-look of '%s' before the pinned transfer",
       source_object_id.c_str());
-    const auto deadline = std::chrono::steady_clock::now() + station_refresh_timeout_;
+    const auto started = std::chrono::steady_clock::now();
+    const auto deadline = started + station_refresh_timeout_;
+    const double timeout_s =
+      static_cast<double>(station_refresh_timeout_.count()) / 1000.0;
     while (keep_running() && std::chrono::steady_clock::now() < deadline) {
       bool released = false;
+      const double elapsed_s = std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - started).count();
       {
         std::scoped_lock lock(station_verdict_mutex_);
         const auto verdict = station_verdicts_.find(source_object_id);
         if (verdict != station_verdicts_.end()) {
-          released = inspect_station::refresh_verdict_released(
-            verdict->second.stamp_ns, requested_ns,
+          released = inspect_station::refresh_verdict_accepted(
+            verdict->second.stamp_ns, requested_ns, elapsed_s, timeout_s,
             verdict->second.identity_evidence_kinds);
         }
       }
@@ -2026,8 +2031,26 @@ private:
       }
       std::this_thread::sleep_for(std::chrono::milliseconds(500));
     }
-    detail = "the station re-look did not publish a fresh station_look verdict before the "
-      "transfer";
+    // A verdict that landed just as the deadline passed is not silently discarded: report it as
+    // late and say why the transfer is suppressed. The stale-source hard block still stands.
+    bool late_verdict = false;
+    {
+      std::scoped_lock lock(station_verdict_mutex_);
+      const auto verdict = station_verdicts_.find(source_object_id);
+      if (verdict != station_verdicts_.end()) {
+        late_verdict = inspect_station::refresh_verdict_released(
+          verdict->second.stamp_ns, requested_ns, verdict->second.identity_evidence_kinds);
+      }
+    }
+    if (late_verdict) {
+      detail = "the station re-look verdict arrived after the " + std::to_string(timeout_s) +
+        " s refresh deadline; the pinned transfer is suppressed rather than sent against a "
+        "stale source";
+      RCLCPP_WARN(node_->get_logger(), "%s", detail.c_str());
+    } else {
+      detail = "no fresh station_look verdict within " + std::to_string(timeout_s) +
+        " s; the pinned transfer is suppressed rather than sent against a stale source";
+    }
     return false;
   }
 

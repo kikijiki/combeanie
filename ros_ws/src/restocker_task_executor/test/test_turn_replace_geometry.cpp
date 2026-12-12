@@ -389,6 +389,31 @@ TEST(TurnReplaceGeometry, AStationSpotKeepsTenMillimetresFromThePadEdgeAndThePad
     check_station_spot(centre, 0.033, touching, pad, config).verdict, SpotVerdict::kOccupied);
 }
 
+TEST(TurnReplaceGeometry, ALaneMemberWithAStalePadPoseIsNotAPadOccupant)
+{
+  // CMB-126 B8: the placement into lane_01 commits before the next lane look refreshes the pose;
+  // the world state still carries the old pad pose. The lane membership makes it not an occupant.
+  const Eigen::AlignedBox2d pad(
+    Eigen::Vector2d(-kPadHalf, -0.80 - kPadHalf), Eigen::Vector2d(kPadHalf, -0.80 + kPadHalf));
+  TurnReplaceGeometryConfig config;
+  config.surface = TurnReplaceSurface::kInspectionStation;
+  const Eigen::Vector2d centre(0.0, -0.80);
+  const std::vector<TrayFootprint> stale_pad{
+    {"sim:stock_gen_004_01", centre, 0.033}};
+  // Without the lane filter the stale pose is an occupant, exactly the B8 refusal.
+  EXPECT_EQ(
+    check_station_spot(centre, 0.033, stale_pad, pad, config).verdict, SpotVerdict::kOccupied);
+  const auto filtered = without_lane_members(stale_pad, {"sim:stock_gen_004_01"});
+  EXPECT_TRUE(filtered.empty());
+  EXPECT_EQ(
+    check_station_spot(centre, 0.033, filtered, pad, config).verdict, SpotVerdict::kFree);
+  // A product at the pad with no lane membership is still an occupant.
+  const std::vector<TrayFootprint> on_pad{{"sim:stock_gen_006_01", centre, 0.033}};
+  EXPECT_EQ(
+    check_station_spot(centre, 0.033, on_pad, pad, config).verdict, SpotVerdict::kOccupied);
+  EXPECT_EQ(without_lane_members(on_pad, {"sim:stock_gen_004_01"}).size(), 1U);
+}
+
 TEST(TurnReplaceGeometry, ADiscardDropKeepsTheWallClearanceStopsAboveTheRimAndRetreatsVertically)
 {
   const Eigen::AlignedBox2d cavity(

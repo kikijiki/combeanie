@@ -757,7 +757,8 @@ private:
     {
       others.push_back(extra);
     }
-    return others;
+    // A product the world state carries in a lane is not a tray occupant, whatever its old pose.
+    return without_lane_members(others, lane_member_source_ids(snapshot));
   }
 
   // CMB-126: every tracked product except the one in hand, wherever it stands. The station pad must
@@ -785,7 +786,8 @@ private:
       others.push_back(
         TrayFootprint{product.source_object_id, product.position.head<2>(), product.radius_m});
     }
-    return others;
+    // A product the world state carries in a lane cannot occupy the pad, whatever its old pose.
+    return without_lane_members(others, lane_member_source_ids(snapshot));
   }
 
   // Makes one ranked staging spot the cycle's: the common legs of the cycle read cycle.poses, the staged legs
@@ -843,7 +845,9 @@ private:
     for (auto & extra : untracked_declared_neighbours(declared_footprints(snapshot, shelf_from_world), tracked_source_ids(snapshot))) {
       entries.push_back(std::move(extra));
     }
-    return staging_obstacles(entries);
+    // A lane member is not a tray neighbour for the staging search or the closed hand, whatever
+    // its old pose.
+    return without_lane_members(staging_obstacles(entries), lane_member_source_ids(snapshot));
   }
 
   // The scenario-declared products as footprints (stock-region flag from the shelf frame), and the source ids the snapshot
@@ -884,6 +888,25 @@ private:
     for (const auto & [id, object] : snapshot.objects) {
       (void)id;
       ids.insert(object.source_object_id);
+    }
+    return ids;
+  }
+
+  // CMB-126: the source ids the world state carries in a lane's contents. A placement commits the
+  // lane membership before the next lane look refreshes the pose, so a placed product can still
+  // carry its old pad/tray pose; the lane membership is authoritative for occupancy.
+  [[nodiscard]] static std::set<std::string> lane_member_source_ids(
+    const WorldStateSnapshot & snapshot)
+  {
+    std::set<std::string> ids;
+    for (const auto & [lane_id, lane] : snapshot.lanes) {
+      (void)lane_id;
+      for (const auto & object_id : lane.contents) {
+        const auto found = snapshot.objects.find(object_id);
+        if (found != snapshot.objects.end()) {
+          ids.insert(found->second.source_object_id);
+        }
+      }
     }
     return ids;
   }

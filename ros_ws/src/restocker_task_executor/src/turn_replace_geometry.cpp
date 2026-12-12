@@ -340,6 +340,19 @@ namespace
 
 }  // namespace
 
+std::vector<TrayFootprint> without_lane_members(
+  const std::vector<TrayFootprint> & footprints, const std::set<std::string> & lane_member_ids)
+{
+  std::vector<TrayFootprint> kept;
+  kept.reserve(footprints.size());
+  for (const auto & footprint : footprints) {
+    if (lane_member_ids.count(footprint.id) == 0U) {
+      kept.push_back(footprint);
+    }
+  }
+  return kept;
+}
+
 SpotCheck check_station_spot(
   const Eigen::Vector2d & target_xy, double radius_m, const std::vector<TrayFootprint> & others,
   const Eigen::AlignedBox2d & pad_bounds, const TurnReplaceGeometryConfig & config)

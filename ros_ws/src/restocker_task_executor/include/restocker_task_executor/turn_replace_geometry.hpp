@@ -197,6 +197,13 @@ struct SpotCheck
   const TurnReplacePoses & poses, double radius_m, const std::vector<TrayFootprint> & others,
   const Eigen::AlignedBox2d & tray_bounds, const TurnReplaceGeometryConfig & config);
 
+// CMB-126: a product the world state carries in a lane is not a tray or pad occupant, whatever its
+// last observed pose. A placement commits the lane membership before the next lane look refreshes
+// the pose, so the object can still carry its old pad/tray pose for a while; the lane membership is
+// authoritative. Removes every footprint whose source id is in `lane_member_ids`.
+[[nodiscard]] std::vector<TrayFootprint> without_lane_members(
+  const std::vector<TrayFootprint> & footprints, const std::set<std::string> & lane_member_ids);
+
 // CMB-126: the inspection station. The footprint must stand inside the pad face with
 // surface_edge_margin_m (10 mm) to its edge, and the pad must be empty: no tracked product other
 // than the one in hand may stand on or overlap it (`others` must already exclude the held

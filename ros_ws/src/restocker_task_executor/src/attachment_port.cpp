@@ -74,6 +74,9 @@ bool valid_attachment_goal(const AttachmentGoal & goal) noexcept
   if (!finite_rigid_pose(goal.grasp_center_to_child)) {
     return false;
   }
+  if (goal.placed_pose_in_world && !finite_rigid_pose(*goal.placed_pose_in_world)) {
+    return false;
+  }
   if (goal.direction == AttachmentDirection::kDetach) {
     // The boundary's request conversion rejects a detach whose expected pose is not the default.
     // Catching it here keeps the rejection out of the transaction, where it would surface as an

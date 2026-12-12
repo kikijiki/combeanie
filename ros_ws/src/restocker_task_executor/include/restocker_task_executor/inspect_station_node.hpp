@@ -131,6 +131,13 @@ private:
   [[nodiscard]] LookResult station_look(
     const std::string & source_object_id, double x, double y, double origin_x, double origin_y,
     double product_half_height_m);
+  // The first half of a look: command the confirm view, wait for its arrival, let the camera
+  // settle, announce the station target, and pass the pad gate. Returns false without publishing
+  // a target when the view did not arrive; `pad_gate_failed` distinguishes a gate failure from a
+  // motion/cancel failure.
+  [[nodiscard]] bool prepare_station_look(
+    const std::string & source_object_id, double x, double y, double origin_x, double origin_y,
+    double product_half_height_m, LookResult & result, std::int64_t & announced_ns);
   [[nodiscard]] LookResult look(
     const std::string & source_object_id, std::int64_t since_ns,
     std::chrono::milliseconds timeout);
@@ -215,11 +222,13 @@ private:
   double confirm_position_tolerance_m_{0.0};
   double confirm_orientation_tolerance_rad_{0.0};
   std::chrono::milliseconds look_timeout_{120000};
+  std::chrono::milliseconds view_settle_{400};
   std::chrono::milliseconds turn_server_wait_{2000};
   std::chrono::milliseconds viewpoint_server_wait_{2000};
   std::chrono::milliseconds observation_poll_{100};
   std::uint32_t max_turn_retries_{1U};
   std::uint32_t max_place_retries_{1U};
+  std::uint32_t max_view_retries_{1U};
   // The post-place world-state gate (the pilot's PAD_POSE_TOLERANCE_M / 3 s settle).
   double pad_pose_tolerance_m_{0.08};
   double pad_z_tolerance_m_{0.02};

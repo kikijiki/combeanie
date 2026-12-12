@@ -426,6 +426,8 @@ def generate_launch_description() -> LaunchDescription:
                 "world_state_service_name": "/world_state/get_snapshot",
                 "refresh_look_topic": "/inspect_station/refresh_look",
                 "look_timeout_ms": 120000,
+                "view_settle_ms": 400,
+                "max_view_retries": 1,
                 # The pad top and the catalogue fallback; a known product class resolves its
                 # height from product_collision_catalog.yaml.
                 "station_pad_center_xyz_m": [-1.10, -0.80, 0.75],

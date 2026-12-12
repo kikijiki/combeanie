@@ -741,6 +741,12 @@ struct ReservedDetachmentRequest
   // already occupies the destination lane volume during the pre-insert. Ignored by a release
   // that claims no membership.
   rclcpp::Time released_at{std::int64_t{0}, RCL_ROS_TIME};
+  // Where the product stands once the placement let go, in the planning frame — the placement
+  // generator's destination pose (`PlacementCandidate::world_from_product`) or the settled lane
+  // pose, whichever the caller knows. A placement without it leaves the object at the pose of its
+  // last observation, which for a product carried from the tray or the station pad means a lane
+  // product reading at the pad. Ignored by a free release and by a discard, which place nothing.
+  std::optional<Eigen::Isometry3d> placed_pose_in_world{std::nullopt};
 };
 
 struct ReleaseReservationRequest

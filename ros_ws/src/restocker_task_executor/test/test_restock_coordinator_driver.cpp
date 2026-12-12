@@ -990,6 +990,10 @@ protected:
       0.035);
     satisfy_motion();                // insert
     satisfy_gripper();               // open to release
+    ASSERT_TRUE(attachment_.outstanding());
+    ASSERT_TRUE(attachment_.submission().goal.placed_pose_in_world.has_value());
+    EXPECT_TRUE(attachment_.submission().goal.placed_pose_in_world->translation().isApprox(
+      Eigen::Vector3d(0.0, 0.6, 0.8)));
     satisfy_attachment();            // physical detach (lease retained)
     ASSERT_TRUE(motion_.outstanding());
     EXPECT_EQ(motion_.submission().goal.label, "retreat");
@@ -1003,6 +1007,10 @@ protected:
     reach_retreat_with_motion();
     satisfy_motion();                      // retreat to the destination-lane viewpoint
     satisfy_snapshot(false, false, true);  // survey destination after release
+    ASSERT_TRUE(attachment_.outstanding());
+    ASSERT_TRUE(attachment_.submission().goal.placed_pose_in_world.has_value());
+    EXPECT_TRUE(attachment_.submission().goal.placed_pose_in_world->translation().isApprox(
+      Eigen::Vector3d(0.0, 0.6, 0.8)));
     satisfy_attachment();                  // semantic commit
     satisfy_snapshot(false, true);         // verify placement
     satisfy_snapshot(false, true);         // update inventory

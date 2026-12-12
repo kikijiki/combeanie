@@ -1123,6 +1123,127 @@ TEST(WorldStateReservations, WristShapedEvidenceProvesThePlacementAndReleasesThe
   EXPECT_FALSE(store.snapshot().active_reservation);
 }
 
+// CMB-126 attempt 14: the station named GEN-004, the pinned transfer placed it in lane_01, but the
+// object kept its pad pose (z = 0.811) because the detach never said where the product now stands.
+// A placement that carries its destination pose writes it, so a lane product no longer reads at
+// the pad and the projector sees the lane pose.
+TEST(WorldStateReservations, PlacementWritesTheDestinationPoseIntoThePlacedObject)
+{
+  WorldStateStore store(config());
+  const FixtureState state = populate(store);
+  const auto reserved = store.reserve_task(state.request, ros_time(9'600'000'000));
+  ASSERT_TRUE(reserved) << reserved.error().detail;
+  ASSERT_TRUE(
+    store.commit_reserved_attachment(
+      ReservedAttachmentRequest{reserved.value().token, "place-pose-attach"},
+      ros_time(9'800'000'000)));
+  const auto observed = store.snapshot().objects.at(state.object_id).pose_in_world;
+  ASSERT_TRUE(observed.translation().isZero()) << "the fixture's last observation is the origin";
+
+  auto snapshot = store.snapshot();
+  ASSERT_TRUE(
+    store.update_lane(
+      LaneObservation{
+          LaneId{"lane_01"}, {}, 0.85 - kCanPitchM, false, ros_time(9'850'000'000)},
+      ros_time(10'000'000'000), snapshot.lanes.at(LaneId{"lane_01"}).revision));
+
+  Eigen::Isometry3d placed = Eigen::Isometry3d::Identity();
+  placed.translation() = Eigen::Vector3d(0.2, -0.80, 0.061);
+  const auto detached = store.commit_reserved_detachment(
+    ReservedDetachmentRequest{
+        reserved.value().token, "place-pose-detach",
+        DetachmentDisposition::PlaceInReservedDestination, ros_time(9'840'000'000), placed},
+    ros_time(9'900'000'000));
+  ASSERT_TRUE(detached) << detached.error().detail;
+
+  snapshot = store.snapshot();
+  const auto & object = snapshot.objects.at(state.object_id);
+  EXPECT_TRUE(object.pose_in_world.isApprox(placed, 1.0e-12));
+  EXPECT_NE(object.pose_in_world.translation().z(), observed.translation().z());
+  EXPECT_EQ(object.tracking_state, TrackingState::Tracked);
+  EXPECT_EQ(object.grasp_state, GraspState::Free);
+  EXPECT_EQ(
+    snapshot.lanes.at(LaneId{"lane_01"}).contents,
+    std::vector<ObjectId>{state.object_id});
+
+  // Consumers see the store only through the decoded snapshot; the lane pose must survive it.
+  const auto decoded = snapshot_from_message(
+    snapshot_to_message(
+      snapshot, SnapshotMessageOptions{"world", ros_time(9'950'000'000), false, false}),
+    "world");
+  ASSERT_TRUE(decoded) << decoded.error().detail;
+  EXPECT_TRUE(
+    decoded.value().objects.at(state.object_id).pose_in_world.isApprox(placed, 1.0e-12));
+  EXPECT_EQ(
+    decoded.value().lanes.at(LaneId{"lane_01"}).contents,
+    std::vector<ObjectId>{state.object_id});
+}
+
+// The free release and the discard place nothing, so a pose sent with them is ignored and the
+// object keeps the pose of its last observation.
+TEST(WorldStateReservations, FreeReleaseAndDiscardIgnoreAPlacedPose)
+{
+  for (const auto disposition : {DetachmentDisposition::ReleaseWithoutMembership,
+      DetachmentDisposition::Discard})
+  {
+    WorldStateStore store(config());
+    const FixtureState state = populate(store);
+    const auto reserved = store.reserve_task(state.request, ros_time(9'600'000'000));
+    ASSERT_TRUE(reserved) << reserved.error().detail;
+    ASSERT_TRUE(
+      store.commit_reserved_attachment(
+        ReservedAttachmentRequest{reserved.value().token, "ignored-pose-attach"},
+        ros_time(9'800'000'000)));
+    Eigen::Isometry3d ignored = Eigen::Isometry3d::Identity();
+    ignored.translation() = Eigen::Vector3d(0.2, -0.80, 0.061);
+    const auto detached = store.commit_reserved_detachment(
+      ReservedDetachmentRequest{
+          reserved.value().token, "ignored-pose-detach", disposition,
+          ros_time(9'800'000'000), ignored},
+      ros_time(9'900'000'000));
+    ASSERT_TRUE(detached) << detached.error().detail;
+    const auto snapshot = store.snapshot();
+    const auto & object = snapshot.objects.at(state.object_id);
+    EXPECT_TRUE(object.pose_in_world.translation().isZero())
+      << "a " << static_cast<int>(disposition) << " must not move the object";
+    EXPECT_TRUE(snapshot.lanes.at(LaneId{"lane_01"}).contents.empty());
+    EXPECT_FALSE(detached.value().reservation.placed_in_destination);
+  }
+}
+
+// A pose that is not a finite rigid transform is refused before anything mutates.
+TEST(WorldStateReservations, RefusesAMalformedPlacedPoseWithoutMutating)
+{
+  WorldStateStore store(config());
+  const FixtureState state = populate(store);
+  const auto reserved = store.reserve_task(state.request, ros_time(9'600'000'000));
+  ASSERT_TRUE(reserved) << reserved.error().detail;
+  ASSERT_TRUE(
+    store.commit_reserved_attachment(
+      ReservedAttachmentRequest{reserved.value().token, "bad-pose-attach"},
+      ros_time(9'800'000'000)));
+
+  Eigen::Isometry3d non_finite = Eigen::Isometry3d::Identity();
+  non_finite.translation().x() = std::numeric_limits<double>::quiet_NaN();
+  Eigen::Isometry3d non_rigid = Eigen::Isometry3d::Identity();
+  non_rigid.linear() = Eigen::Matrix3d::Identity() * 2.0;
+  const std::array<Eigen::Isometry3d, 2> malformed{non_finite, non_rigid};
+  for (const auto & pose : malformed) {
+    const auto refused = store.commit_reserved_detachment(
+      ReservedDetachmentRequest{
+          reserved.value().token, "bad-pose-detach",
+          DetachmentDisposition::PlaceInReservedDestination, ros_time(9'840'000'000), pose},
+      ros_time(9'900'000'000));
+    ASSERT_FALSE(refused);
+    EXPECT_EQ(refused.error().code, WorldStateErrorCode::InvalidArgument);
+    const auto snapshot = store.snapshot();
+    EXPECT_EQ(snapshot.objects.at(state.object_id).grasp_state, GraspState::Attached);
+    EXPECT_TRUE(snapshot.lanes.at(LaneId{"lane_01"}).contents.empty());
+    ASSERT_TRUE(snapshot.active_reservation);
+    EXPECT_EQ(snapshot.active_reservation->stage, ReservationStage::Attached);
+  }
+}
+
 // Did not land: post-release, fresh, unobstructed identity-free evidence whose depth never moved
 // against the grant-time baseline proves nothing, and the refusal names the growth it wanted.
 TEST(WorldStateReservations, RefusesWristShapedEvidenceThatShowsNoGrowth)

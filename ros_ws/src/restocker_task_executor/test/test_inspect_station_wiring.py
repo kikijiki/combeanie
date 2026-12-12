@@ -120,16 +120,27 @@ def test_node_uses_the_ledger_outcome_mapping() -> None:
 def test_node_commands_a_confirm_viewpoint_before_every_look() -> None:
     source = NODE.read_text(encoding="utf-8")
     # The real motion leg: build the pilot's direct pad pose and send it as one /survey_viewpoint
-    # camera pose, then announce the look and gate on the world state.
+    # camera pose, then wait for its arrival and a settle before announcing the look.
     assert "inspect_station::direct_pad_confirm_pose" in source
     assert "camera_optical_pose" in source
     assert "survey_viewpoint_action_name" in source
-    pose = source.index("direct_pad_confirm_pose(")
-    leg = source.index("run_viewpoint_leg(", pose)
-    publish = source.index("publish_station_target(", leg)
-    gate = source.index("confirm_pad_world_state(", publish)
-    look = source.index("return look(", gate)
-    assert pose < leg < publish < gate < look
+    prepare = source.index("bool InspectStationNode::prepare_station_look")
+    prepare_end = source.index(
+        "InspectStationNode::LookResult InspectStationNode::station_look", prepare
+    )
+    window = source[prepare:prepare_end]
+    view = window.index("move_to_confirm_view(")
+    settle = window.index("view_settle_")
+    publish = window.index("publish_station_target(")
+    gate = window.index("confirm_pad_world_state(", publish)
+    assert view < settle < publish < gate
+    # The view failure returns before the settle/publish (no stale-stance target).
+    assert window.index("if (!move_to_confirm_view(") < publish
+    # station_look is prepare (view arrival + settle + target + gate) and only then the read.
+    station = source[prepare_end:]
+    assert station.index("prepare_station_look(") < station.index("return look(")
+    assert '"view_settle_ms"' in source
+    assert '"max_view_retries"' in source
 
 
 def test_node_confirm_geometry_is_the_030_m_36_degree_pose() -> None:
@@ -198,15 +209,14 @@ def test_node_retries_a_not_retracked_place_once() -> None:
     assert "pad_gate_failed" in source
     assert "OUTCOME_REPLACED_NOT_RETRACKED" in source
     assert "retrying the place once" in source
-    assert "announce_and_gate" in source
     # B15: the gate/re-announce retry is decided before the first look, independent of whether
-    # station_look later fails at the confirm leg or times out with no observation.
-    block_start = source.index("// B12/B15:")
-    first_look = source.index("LookResult look_result = station_look(")
+    # station_look later fails at the confirm leg or times out with no observation. Preparation
+    # itself waits for view arrival and settle before announcing.
+    block_start = source.index("// B12/B15/B16:")
+    first_look = source.index("look_result = station_look(")
     block = source[block_start:first_look]
     assert "place_retry_allowed" in block
-    assert "publish_station_target(" in block
-    assert "confirm_pad_world_state(" in block
+    assert "prepare_station_look(" in block
 
 
 def test_node_finalizes_the_station_target() -> None:
@@ -322,6 +332,8 @@ def test_launch_passes_the_catalogue_pose_and_gate() -> None:
     assert '"pad_settle_s": 3.0' in source
     assert '"refresh_look_topic": "/inspect_station/refresh_look"' in source
     assert '"look_timeout_ms": 120000' in source
+    assert '"view_settle_ms": 400' in source
+    assert '"max_view_retries": 1' in source
     assert '"station_refresh_topic": "/inspect_station/refresh_look"' in source
     assert '"station_observation_topic": "/perception/object_observations"' in source
     assert '"station_refresh_timeout_sec": 120.0' in source

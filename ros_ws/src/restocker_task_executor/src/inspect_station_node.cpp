@@ -103,15 +103,19 @@ InspectStationNode::InspectStationNode(const rclcpp::NodeOptions & options)
   }
   confirm_claim_radius_m_ = declare("confirm_claim_radius_m", 0.05);
   look_timeout_ = std::chrono::milliseconds(declare("look_timeout_ms", 120000));
+  view_settle_ = std::chrono::milliseconds(declare("view_settle_ms", 400));
   turn_server_wait_ = std::chrono::milliseconds(declare("turn_server_wait_ms", 2000));
   observation_poll_ = std::chrono::milliseconds(declare("observation_poll_ms", 100));
   max_turn_retries_ = static_cast<std::uint32_t>(declare(
       "max_turn_retries", static_cast<std::int64_t>(1)));
   max_place_retries_ = static_cast<std::uint32_t>(declare(
       "max_place_retries", static_cast<std::int64_t>(1)));
+  max_view_retries_ = static_cast<std::uint32_t>(declare(
+      "max_view_retries", static_cast<std::int64_t>(1)));
   if (!(fallback_product_half_height_m_ >= 0.0) || !(confirm_claim_radius_m_ > 0.0) ||
-    look_timeout_.count() <= 0 || turn_server_wait_.count() < 0 ||
-    observation_poll_.count() <= 0 || max_turn_retries_ > 1U || max_place_retries_ > 1U)
+    look_timeout_.count() <= 0 || view_settle_.count() < 0 ||
+    turn_server_wait_.count() < 0 || observation_poll_.count() <= 0 ||
+    max_turn_retries_ > 1U || max_place_retries_ > 1U || max_view_retries_ > 1U)
   {
     throw std::invalid_argument("inspect station look parameters are invalid");
   }
@@ -426,25 +430,20 @@ void InspectStationNode::execute(
 
   double first_look_x = placed.has_set_down ? placed.set_down_x : pad_x_m_;
   double first_look_y = placed.has_set_down ? placed.set_down_y : pad_y_m_;
-  const double pad_z = pad_surface_z_m_ + half_height;
 
-  // B12/B15: a place that reported REPLACED_NOT_RETRACKED may still be sitting on the pad with
-  // the world state elsewhere. Re-announce the placed pose (the perception hint) and wait for the
-  // pad gate *before* moving the camera or taking a look. If the gate still fails, retry the
-  // place once. This decision is independent of the look: the earlier flow only reached it after
-  // station_look, so a failed confirm leg or a look timeout could abort without retrying.
-  const auto announce_and_gate = [&](const TurnCycle & cycle, std::string & detail) {
-      const double x = cycle.has_set_down ? cycle.set_down_x : pad_x_m_;
-      const double y = cycle.has_set_down ? cycle.set_down_y : pad_y_m_;
-      publish_station_target(
-        goal.source_object_id, x, y, origin_x, origin_y, half_height);
-      return confirm_pad_world_state(goal.source_object_id, x, y, pad_z, detail);
-    };
+  // B12/B15/B16: a place that reported REPLACED_NOT_RETRACKED may still be sitting on the pad
+  // with the world state elsewhere. Prepare a station look (confirm view arrival, settle, then
+  // target announce) and gate the pad *before* any look. The target is never published from the
+  // carry/retreat stance. If the gate still fails, retry the place once; a view/settle failure
+  // aborts instead of retrying the place. This decision is independent of the later look.
+  LookResult look_result;
+  std::int64_t announced_ns = 0;
   if (placed.outcome == TurnReplace::Result::OUTCOME_REPLACED_NOT_RETRACKED) {
-    std::string place_gate_detail;
-    bool place_on_pad = announce_and_gate(placed, place_gate_detail);
+    bool prepared = prepare_station_look(
+      goal.source_object_id, first_look_x, first_look_y, origin_x, origin_y, half_height,
+      look_result, announced_ns);
     std::uint32_t place_retries = 0U;
-    while (!place_on_pad &&
+    while (!prepared && look_result.pad_gate_failed &&
       inspect_station::place_retry_allowed(
         true, true, placed.object_held, placed.reservation_active, place_retries,
         max_place_retries_))
@@ -476,18 +475,19 @@ void InspectStationNode::execute(
       }
       first_look_x = placed.has_set_down ? placed.set_down_x : pad_x_m_;
       first_look_y = placed.has_set_down ? placed.set_down_y : pad_y_m_;
-      place_on_pad = announce_and_gate(placed, place_gate_detail);
+      prepared = prepare_station_look(
+        goal.source_object_id, first_look_x, first_look_y, origin_x, origin_y, half_height,
+        look_result, announced_ns);
     }
-    if (!place_on_pad) {
-      stop_aborted(
-        "the place left the product off the pad after " +
-        std::to_string(place_retries) + " place retry(ies): " + place_gate_detail);
+    if (!prepared) {
+      stop_aborted(look_result.detail);
       return;
     }
+    look_result = look(goal.source_object_id, announced_ns, look_timeout_);
+  } else {
+    look_result = station_look(
+      goal.source_object_id, first_look_x, first_look_y, origin_x, origin_y, half_height);
   }
-
-  LookResult look_result = station_look(
-    goal.source_object_id, first_look_x, first_look_y, origin_x, origin_y, half_height);
   if (look_result.aborted) {
     stop_aborted(look_result.detail);
     return;
@@ -1047,14 +1047,29 @@ bool InspectStationNode::move_to_confirm_view(
     "q (%.6f, %.6f, %.6f, %.6f), %.2f m at %.1f deg",
     label.c_str(), source_object_id.c_str(), product_height, x, y, target_z, pose.eye_x,
     pose.eye_y, pose.eye_z, pose.qx, pose.qy, pose.qz, pose.qw, standoff_m, elevation_deg);
-  return run_viewpoint_leg(pose, label, detail);
+  const std::uint32_t attempts = max_view_retries_ + 1U;
+  for (std::uint32_t attempt = 0U; attempt < attempts; ++attempt) {
+    if (run_viewpoint_leg(pose, label, detail)) {
+      return true;
+    }
+    if (attempt + 1U < attempts && !stop_requested()) {
+      RCLCPP_WARN(
+        node_->get_logger(),
+        "%s for '%s' did not arrive (%s); retrying the view once (%u/%u)",
+        label.c_str(), source_object_id.c_str(), detail.c_str(), attempt + 1U,
+        max_view_retries_);
+      continue;
+    }
+    break;
+  }
+  return false;
 }
 
-InspectStationNode::LookResult InspectStationNode::station_look(
+bool InspectStationNode::prepare_station_look(
   const std::string & source_object_id, const double x, const double y, const double origin_x,
-  const double origin_y, const double product_half_height_m)
+  const double origin_y, const double product_half_height_m, LookResult & result,
+  std::int64_t & announced_ns)
 {
-  LookResult result;
   std::string detail;
   const double look_standoff = inspect_station::pad_confirm_standoff_m(
     2.0 * product_half_height_m, confirm_standoff_m_, confirm_tall_standoff_m_,
@@ -1065,13 +1080,24 @@ InspectStationNode::LookResult InspectStationNode::station_look(
   {
     result.aborted = true;
     result.detail = detail;
-    return result;
+    return false;
+  }
+  // The view result is the action's arrival, but the camera/frame pipeline can still be settling.
+  // Wait here, before any look target is announced, so perception never serves the look from the
+  // carry/retreat stance (attempt 14's step-1 framing refusal).
+  if (view_settle_.count() > 0) {
+    const auto settle_deadline = node_->now() + rclcpp::Duration::from_nanoseconds(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(view_settle_).count());
+    if (!sleep_until(settle_deadline)) {
+      result.aborted = true;
+      result.detail = "the inspection was canceled while the confirm view settled";
+      return false;
+    }
   }
   const double target_z = pad_surface_z_m_ + product_half_height_m;
-  // Only now, with the camera at the confirm viewpoint, announce the station look. A look from
-  // the carry/release stance is not framed (LOOK-DIAGNOSIS.md). The announcement also moves the
-  // learned duty's placed-pose hint to the pad, which the world-state gate below waits on.
-  const std::int64_t announced_ns = node_->now().nanoseconds();
+  // Only now, with the camera arrived and settled, announce the station look. The announcement
+  // also moves the learned duty's placed-pose hint to the pad, which the gate below waits on.
+  announced_ns = node_->now().nanoseconds();
   publish_station_target(
     source_object_id, x, y, origin_x, origin_y, product_half_height_m);
   if (!confirm_pad_world_state(source_object_id, x, y, target_z, detail)) {
@@ -1079,6 +1105,20 @@ InspectStationNode::LookResult InspectStationNode::station_look(
     result.pad_gate_failed = true;
     result.detail = detail;
     cancel_station_target(source_object_id);
+    return false;
+  }
+  return true;
+}
+
+InspectStationNode::LookResult InspectStationNode::station_look(
+  const std::string & source_object_id, const double x, const double y, const double origin_x,
+  const double origin_y, const double product_half_height_m)
+{
+  LookResult result;
+  std::int64_t announced_ns = 0;
+  if (!prepare_station_look(
+      source_object_id, x, y, origin_x, origin_y, product_half_height_m, result, announced_ns))
+  {
     return result;
   }
   // The look window starts at the announcement, not after the gate: the duty may serve and

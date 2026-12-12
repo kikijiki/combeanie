@@ -14,6 +14,13 @@ uint8 disposition
 # lane volume before letting go, so earlier evidence proves presence, not placement.
 # Required for PLACE_IN_RESERVED_DESTINATION and ignored otherwise.
 builtin_interfaces/Time released_at
+# The product's world pose once the placement let go: the destination pose the placement generated
+# for it, or the settled lane pose when the caller knows that better. Required for
+# PLACE_IN_RESERVED_DESTINATION so a lane product stops reading at its last tray/pad observation —
+# without it the object keeps that observation's pose — and ignored by a free release and by a
+# discard, which place nothing.
+bool has_placed_pose
+geometry_msgs/Pose placed_pose
 ---
 restocker_interfaces/WorldStateOperationStatus status
 uint64 world_revision

@@ -107,6 +107,20 @@ TEST(AttachmentGoal, RejectsANonOrthonormalExpectedGrasp)
   EXPECT_FALSE(valid_attachment_goal(goal));
 }
 
+TEST(AttachmentGoal, RejectsANonFinitePlacedPose)
+{
+  auto goal = usable_detach_goal();
+  Eigen::Isometry3d placed = Eigen::Isometry3d::Identity();
+  placed.translation().x() = std::numeric_limits<double>::infinity();
+  goal.placed_pose_in_world = placed;
+  EXPECT_FALSE(valid_attachment_goal(goal));
+
+  placed.translation().x() = 0.4;
+  placed.linear() *= 2.0;
+  goal.placed_pose_in_world = placed;
+  EXPECT_FALSE(valid_attachment_goal(goal));
+}
+
 TEST(AttachmentGoal, RejectsADetachThatCarriesAnExpectedGrasp)
 {
   // The boundary's request conversion refuses any detach whose expected pose is not the default.

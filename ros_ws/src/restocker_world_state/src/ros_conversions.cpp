@@ -977,8 +977,19 @@ Result<ReservedDetachmentRequest> detachment_request_from_message(
     return invalid_request<ReservedDetachmentRequest>(
       "detachment release time is not a valid timestamp");
   }
+  // The placement's own record of where the product now stands. Absent means the object keeps the
+  // pose of its last observation; present must be a finite rigid transform, never a silent drop.
+  std::optional<Eigen::Isometry3d> placed_pose;
+  if (message.has_placed_pose) {
+    placed_pose = pose_from_message(message.placed_pose);
+    if (!placed_pose) {
+      return invalid_request<ReservedDetachmentRequest>(
+        "detachment placed pose is not a finite rigid transform");
+    }
+  }
   return Result<ReservedDetachmentRequest>::success(
-    ReservedDetachmentRequest{message.token, message.operation_id, disposition, *released_at});
+    ReservedDetachmentRequest{message.token, message.operation_id, disposition, *released_at,
+      placed_pose});
 }
 
 Result<ReleaseReservationRequest> release_request_from_message(

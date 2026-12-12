@@ -405,6 +405,45 @@ TEST(RosAttachmentDetach, FullDetachKeepsDispositionStampAndReleaseRevision)
   }
 }
 
+TEST(RosAttachmentDetach, OnlyAPlaceDetachCommitsThePlacedPose)
+{
+  for (const auto disposition : {DetachDisposition::kPlaceInReservedDestination,
+      DetachDisposition::kReleaseWithoutMembership, DetachDisposition::kDiscard})
+  {
+    Harness io;
+    io.detach_codes = {Status::OK};
+    RosAttachmentPort port(io.config, io.operations());
+    auto goal = detach_goal(disposition);
+    Eigen::Isometry3d placed = Eigen::Isometry3d::Identity();
+    placed.translation() = Eigen::Vector3d(0.4, -0.3, 0.9);
+    goal.placed_pose_in_world = placed;
+    const auto result = io.run(port, goal);
+    port.shutdown();
+    EXPECT_EQ(result.outcome, AttachmentOutcome::kSucceeded);
+    ASSERT_EQ(io.detach_requests.size(), 1U);
+    const auto & semantic = *io.detach_requests.front();
+    if (disposition == DetachDisposition::kPlaceInReservedDestination) {
+      EXPECT_TRUE(semantic.has_placed_pose);
+      EXPECT_DOUBLE_EQ(semantic.placed_pose.position.x, 0.4);
+      EXPECT_DOUBLE_EQ(semantic.placed_pose.position.y, -0.3);
+      EXPECT_DOUBLE_EQ(semantic.placed_pose.position.z, 0.9);
+    } else {
+      // A free release and a discard carry no placement pose, even if the goal has one.
+      EXPECT_FALSE(semantic.has_placed_pose);
+    }
+  }
+
+  // A place-detach without a pose leaves the srv flag false.
+  Harness io;
+  io.detach_codes = {Status::OK};
+  RosAttachmentPort port(io.config, io.operations());
+  const auto result = io.run(port, detach_goal(DetachDisposition::kPlaceInReservedDestination));
+  port.shutdown();
+  EXPECT_EQ(result.outcome, AttachmentOutcome::kSucceeded);
+  ASSERT_EQ(io.detach_requests.size(), 1U);
+  EXPECT_FALSE(io.detach_requests.front()->has_placed_pose);
+}
+
 TEST(RosAttachmentDetach, SplitPlacementReusesPhysicalLeaseAndStampWhileEvidenceSettles)
 {
   Harness io;

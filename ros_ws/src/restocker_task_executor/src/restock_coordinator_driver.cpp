@@ -4286,18 +4286,27 @@ void RestockCoordinatorDriver::request_attachment(
           static_cast<Eigen::Index>(row), static_cast<Eigen::Index>(column));
       }
     }
-  } else if (semantic_only) {
-    const auto & released_at = context_->physical_detach_released_at();
-    const auto & lease = context_->physical_detach_lease_token();
-    if (!released_at || !lease) {
-      fail_operation(
-        RestockTaskEvent::kTerminalFailure,
-        "semantic detach requires a retained physical detach proof",
-        steady_now_());
-      return;
+  } else {
+    // B8: a placement commits the product's candidate pose, so world state can retire the old
+    // pad/tray pose. A free release or discard keeps no placed pose.
+    if (goal.detach_disposition == DetachDisposition::kPlaceInReservedDestination) {
+      if (const auto & placement = context_->placement_candidate()) {
+        goal.placed_pose_in_world = placement->world_from_product;
+      }
     }
-    goal.released_at = *released_at;
-    goal.planning_scene_lease_token = *lease;
+    if (semantic_only) {
+      const auto & released_at = context_->physical_detach_released_at();
+      const auto & lease = context_->physical_detach_lease_token();
+      if (!released_at || !lease) {
+        fail_operation(
+          RestockTaskEvent::kTerminalFailure,
+          "semantic detach requires a retained physical detach proof",
+          steady_now_());
+        return;
+      }
+      goal.released_at = *released_at;
+      goal.planning_scene_lease_token = *lease;
+    }
   }
 
   const auto inbox = inbox_;

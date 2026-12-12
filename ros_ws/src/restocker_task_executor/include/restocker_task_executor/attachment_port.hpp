@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 
 #include "restocker_task_executor/restock_coordinator_primitives.hpp"
@@ -86,6 +87,11 @@ struct AttachmentGoal
   std::array<double, 36> expected_pose_covariance{};
   // Ignored for attach.
   DetachDisposition detach_disposition{DetachDisposition::kPlaceInReservedDestination};
+  // CMB-126 B8: where a placement put the product, in the planning frame. A placement commits its
+  // lane membership before the next lane look refreshes the pose, so the last observed pose can
+  // still be the old pad/tray one; sending the candidate pose lets world state retire it. Present
+  // only for a place-detach; a free release or discard leaves it unset.
+  std::optional<Eigen::Isometry3d> placed_pose_in_world;
   // Simulation time at which the boundary verified the physical release. Required for a
   // semantic-only detach (the physical half already captured it); ignored otherwise.
   AttachmentStamp released_at;

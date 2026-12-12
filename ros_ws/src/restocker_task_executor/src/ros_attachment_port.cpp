@@ -636,6 +636,15 @@ std::optional<AttachmentOutcome> RosAttachmentPort::commit_semantic_state(
         CommitDetachment::Request::DISCARD :
         CommitDetachment::Request::RELEASE_WITHOUT_MEMBERSHIP);
       request->released_at = transaction.released_at;
+      // B8: a placement carries the candidate product pose, so world state can retire the old
+      // pad/tray pose instead of leaving it behind. A free release or discard has no placement
+      // and leaves has_placed_pose false.
+      if (goal.detach_disposition == DetachDisposition::kPlaceInReservedDestination &&
+        goal.placed_pose_in_world)
+      {
+        request->has_placed_pose = true;
+        request->placed_pose = tf2::toMsg(*goal.placed_pose_in_world);
+      }
       if (auto response = operations_.detach(request)) {
         replied = true;
         code = response->status.code;

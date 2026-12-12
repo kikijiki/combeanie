@@ -459,6 +459,34 @@ TEST(RosReservationConversion, ValidatesAllClosedEnums)
   const auto converted_discard = detachment_request_from_message(detachment);
   ASSERT_TRUE(converted_discard);
   EXPECT_EQ(converted_discard.value().disposition, DetachmentDisposition::Discard);
+
+  // The placement pose is optional: absent leaves the object at its last observation, present must
+  // cross the boundary unchanged, and a pose that is not a finite rigid transform is refused
+  // rather than silently dropped.
+  detachment.disposition = detachment.PLACE_IN_RESERVED_DESTINATION;
+  const auto without_pose = detachment_request_from_message(detachment);
+  ASSERT_TRUE(without_pose);
+  EXPECT_FALSE(without_pose.value().placed_pose_in_world.has_value());
+  detachment.has_placed_pose = true;
+  detachment.placed_pose.position.x = 0.2;
+  detachment.placed_pose.position.y = -0.8;
+  detachment.placed_pose.position.z = 0.061;
+  detachment.placed_pose.orientation.w = 1.0;
+  const auto with_pose = detachment_request_from_message(detachment);
+  ASSERT_TRUE(with_pose);
+  ASSERT_TRUE(with_pose.value().placed_pose_in_world.has_value());
+  EXPECT_TRUE(
+    with_pose.value().placed_pose_in_world->translation().isApprox(
+      Eigen::Vector3d(0.2, -0.8, 0.061), 1.0e-12));
+  EXPECT_TRUE(with_pose.value().placed_pose_in_world->linear().isIdentity(1.0e-12));
+  detachment.placed_pose.orientation.w = 0.0;
+  EXPECT_FALSE(detachment_request_from_message(detachment));
+  detachment.placed_pose.orientation.w = 1.0;
+  detachment.placed_pose.position.x = std::numeric_limits<double>::quiet_NaN();
+  EXPECT_FALSE(detachment_request_from_message(detachment));
+  detachment.placed_pose.position.x = 0.2;
+  detachment.has_placed_pose = false;
+
   detachment.disposition = 200;
   EXPECT_FALSE(detachment_request_from_message(detachment));
 

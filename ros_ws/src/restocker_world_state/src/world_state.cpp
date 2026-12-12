@@ -305,6 +305,19 @@ void append_revision(std::ostringstream & stream, const std::optional<Revision> 
   append_text(stream, request.token);
   stream << static_cast<unsigned int>(request.disposition) << ';'
          << request.released_at.nanoseconds();
+  // Only a placement consumes the pose, so only a placement's payload includes it: a free release
+  // and a discard keep exactly the fingerprint they have always had.
+  if (request.disposition == DetachmentDisposition::PlaceInReservedDestination) {
+    stream << ';' << (request.placed_pose_in_world.has_value() ? 1 : 0);
+    if (request.placed_pose_in_world) {
+      stream << ';' << std::setprecision(17);
+      for (Eigen::Index row = 0; row < 4; ++row) {
+        for (Eigen::Index column = 0; column < 4; ++column) {
+          stream << request.placed_pose_in_world->matrix()(row, column) << ',';
+        }
+      }
+    }
+  }
   return stream.str();
 }
 
@@ -1959,6 +1972,13 @@ public:
     {
       return Result<ReservationReceipt>::failure(std::move(*error));
     }
+    if (request.placed_pose_in_world) {
+      if (auto error = validate_pose(*request.placed_pose_in_world)) {
+        return failure<ReservationReceipt>(
+          WorldStateErrorCode::InvalidArgument,
+          "placed pose is invalid: " + error->detail);
+      }
+    }
     TrackedObject & object = objects.at(active_reservation->object_id);
     ShelfLane & destination = lanes.at(active_reservation->destination_lane);
     if (request.disposition == DetachmentDisposition::PlaceInReservedDestination) {
@@ -1999,6 +2019,14 @@ public:
     robot.grasp_center_from_held_object = Eigen::Isometry3d::Identity();
     robot.revision = new_revision;
     if (place) {
+      if (request.placed_pose_in_world) {
+        // The placement's own record of where the product now stands. Without it the object keeps
+        // the pose of its last observation, which for a product carried out of the tray or off the
+        // station pad leaves a lane product reading at the pad (CMB-126 attempt 14: GEN-004 in
+        // lane_01 still at the pad's z = 0.811). The covariance stays the last measurement's: this
+        // pose is commanded, not measured.
+        object.pose_in_world = *request.placed_pose_in_world;
+      }
       destination.contents.push_back(object.id);
       destination.revision = new_revision;
     }

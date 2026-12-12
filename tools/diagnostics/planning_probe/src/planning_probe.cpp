@@ -775,8 +775,10 @@ struct Arguments
   std::string station_task{"place"};
   std::string station_target{"pad"};
   // `station` mode only: override the carry height (grasp-centre z). Zero keeps the geometric
-  // minimum; a taller value tests carrying above the tray's tall products.
+  // minimum; a taller value tests carrying above the tray's tall products. `station_turn_deg`
+  // adds the turn legs to a turn chain (the production station turn proves them at the pre-grasp).
   double station_lift_z{0.0};
+  double station_turn_deg{-45.0};
 };
 
 std::string argument_value(int argc, char ** argv, int & index)
@@ -859,6 +861,8 @@ Arguments parse_arguments(int argc, char ** argv)
       arguments.station_target = argument_value(argc, argv, index);
     } else if (option == "--station-lift-z") {
       arguments.station_lift_z = std::stod(argument_value(argc, argv, index));
+    } else if (option == "--station-turn-deg") {
+      arguments.station_turn_deg = std::stod(argument_value(argc, argv, index));
     } else if (option == "--cartesian-step") {
       arguments.cartesian_step = std::stod(argument_value(argc, argv, index));
     } else {
@@ -1570,7 +1574,7 @@ int main(int argc, char ** argv)
   if (arguments.mode == "station") {
     std::cout << "task,carry,rail_seed,rail_limit,seeds,ik_solutions,starts,retained,"
       "approach_rejected,lift_rejected,retract_rejected,slide_rejected,advance_rejected,"
-      "forward_rejected,descend_rejected,first_blocker\n";
+      "forward_rejected,turn_rejected,descend_rejected,first_blocker\n";
     const bool turn = arguments.station_task == "turn";
     const ProductShape & shape = find_class_fallback(
       catalog, arguments.product_class.empty() ? "can" : arguments.product_class);
@@ -1619,6 +1623,34 @@ int main(int argc, char ** argv)
     Eigen::Vector3d release = advanced;
     release.z() = target_base_z + 0.002;
     const Eigen::Isometry3d descended = tool0_at(release);
+    const double turn_rad = arguments.station_turn_deg * M_PI / 180.0;
+    const std::size_t turn_legs = static_cast<std::size_t>(std::ceil(
+        std::abs(arguments.station_turn_deg) / 15.0 - 1.0e-9));
+    std::vector<Eigen::Isometry3d> turn_poses;
+    Eigen::Isometry3d turned_descended = descended;
+    if (turn) {
+      const Eigen::Matrix3d base_linear = grasp_pose(lifted, -M_PI / 2.0).linear();
+      const auto tool0_with = [&](const Eigen::Vector3d & centre, const Eigen::Matrix3d & linear) {
+          Eigen::Isometry3d centre_pose = Eigen::Isometry3d::Identity();
+          centre_pose.translation() = centre;
+          centre_pose.linear() = linear;
+          Eigen::Isometry3d centre_from_tool0 = Eigen::Isometry3d::Identity();
+          centre_from_tool0.translation() =
+            Eigen::Vector3d(0.0, 0.0, -gripper.tool0_from_grasp_center_m);
+          return Eigen::Isometry3d(centre_pose * centre_from_tool0);
+        };
+      for (std::size_t leg = 0U; leg < turn_legs; ++leg) {
+        const Eigen::Matrix3d linear = Eigen::AngleAxisd(
+          turn_rad * static_cast<double>(leg + 1U) / static_cast<double>(turn_legs),
+          Eigen::Vector3d::UnitZ()).toRotationMatrix() * base_linear;
+        turn_poses.push_back(tool0_with(lifted, linear));
+      }
+      if (!turn_poses.empty()) {
+        turned_descended = tool0_with(
+          Eigen::Vector3d(target.x(), target.y(), target_base_z + 0.002),
+          turn_poses.back().linear());
+      }
+    }
     const double open_jaw = approach_jaw_position_m(gripper, shape.radius_m);
     const double hold_jaw = 0.5 * (
       2.0 * shape.radius_m + 2.0 * gripper.hold_clearance_per_side_m -
@@ -1676,11 +1708,27 @@ int main(int argc, char ** argv)
         int slide_rejected{0};
         int advance_rejected{0};
         int forward_rejected{0};
+        int turn_rejected{0};
         int descend_rejected{0};
         std::string first_blocker;
       };
       Counts current;
       Counts retract;
+      const auto run_turn = [&](moveit::core::RobotState & at, Counts & counts) {
+          for (const auto & pose : turn_poses) {
+            moveit::core::RobotState next(at);
+            const StartOutcome turned = probe.run_linear(at, pose, hold_jaw, &next);
+            if (!turned.completed) {
+              ++counts.turn_rejected;
+              if (counts.first_blocker.empty()) {
+                counts.first_blocker = turned.blocker;
+              }
+              return false;
+            }
+            at = next;
+          }
+          return true;
+        };
       for (const auto & start : starts) {
         moveit::core::RobotState at_grasp(start);
         if (!probe.run_linear(start, grasp_tool0, open_jaw, &at_grasp).completed) {
@@ -1705,9 +1753,10 @@ int main(int argc, char ** argv)
             if (current.first_blocker.empty()) {
               current.first_blocker = carried.blocker;
             }
-          } else {
+          } else if (run_turn(at_forward, current)) {
+            const Eigen::Isometry3d & down = turn ? turned_descended : descended;
             moveit::core::RobotState at_descended(at_forward);
-            if (probe.run_linear(at_forward, descended, hold_jaw, &at_descended).completed) {
+            if (probe.run_linear(at_forward, down, hold_jaw, &at_descended).completed) {
               ++current.retained;
             } else {
               ++current.descend_rejected;
@@ -1742,9 +1791,10 @@ int main(int argc, char ** argv)
                 if (retract.first_blocker.empty()) {
                   retract.first_blocker = advanced_out.blocker;
                 }
-              } else {
+              } else if (run_turn(at_forward, retract)) {
+                const Eigen::Isometry3d & down = turn ? turned_descended : descended;
                 moveit::core::RobotState at_descended(at_forward);
-                if (probe.run_linear(at_forward, descended, hold_jaw, &at_descended).completed) {
+                if (probe.run_linear(at_forward, down, hold_jaw, &at_descended).completed) {
                   ++retract.retained;
                 } else {
                   ++retract.descend_rejected;
@@ -1762,7 +1812,8 @@ int main(int argc, char ** argv)
                     << counts.approach_rejected << ',' << counts.lift_rejected << ','
                     << counts.retract_rejected << ',' << counts.slide_rejected << ','
                     << counts.advance_rejected << ',' << counts.forward_rejected << ','
-                    << counts.descend_rejected << ',' << counts.first_blocker << '\n';
+                    << counts.turn_rejected << ',' << counts.descend_rejected << ','
+                    << counts.first_blocker << '\n';
         };
       print_row("current", current);
       print_row("retract", retract);

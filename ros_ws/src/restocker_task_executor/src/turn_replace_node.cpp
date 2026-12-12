@@ -1312,6 +1312,28 @@ private:
       goal.required_postcontinuation_extra_poses = {
         cycle.poses->carry_slide, cycle.poses->forward, cycle.poses->descended};
     }
+    if (cycle.surface == TurnReplaceSurface::kInspectionStation &&
+      !cycle.geometry.carry_via_retract)
+    {
+      // A station turn in place: the same branch must also carry every 15 degree leg and the
+      // set-down. Without this proof the branch chosen for the approach/lift can self-collide
+      // mid-turn (B13: forearm_link against gripper at 93% of the third leg).
+      const std::size_t legs = static_cast<std::size_t>(std::ceil(
+          std::abs(static_cast<double>(cycle.goal.turn_deg)) / kTurnLegDeg - 1.0e-9));
+      for (std::size_t leg = 0U; leg < legs; ++leg) {
+        const auto pose = build_turn_replace_poses(
+          cycle.grasp->poses.world_from_grasp_tool0, gripper_geometry_.tool0_from_grasp_center,
+          cycle.turn_rad * static_cast<double>(leg + 1U) / static_cast<double>(legs),
+          cycle.geometry);
+        if (!pose) {
+          return fail("turn leg could not be derived for the continuation proof");
+        }
+        goal.required_postcontinuation_extra_poses.push_back(pose->turned);
+      }
+      if (legs > 0U) {
+        goal.required_postcontinuation_extra_poses.push_back(cycle.poses->descended);
+      }
+    }
     if (cycle.staged && cycle.staging) {
       // CMB-117B: the same IK branch must also carry the slide, the advance, every turn leg, the set-down
       // and the retreat (the gate showed the failures there), or the cycle is declined before anything moves.

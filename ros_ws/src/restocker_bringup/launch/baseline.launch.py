@@ -429,14 +429,15 @@ def generate_launch_description() -> LaunchDescription:
                 "station_pad_center_xyz_m": [-1.10, -0.80, 0.75],
                 "product_catalog_path": product_catalog,
                 "station_product_half_height_m": 0.145,
-                # The pilot's direct pad confirm pose: 0.30 m standoff for products up to 0.15 m,
-                # 0.38 m for taller ones (a 0.29 m bottle's 1.2x crop would leave only ~11 px at
-                # 0.35 m; 0.38 m leaves >=30 px), at 36 degrees on the robot side, boresight at
-                # the product centre.
+                # The pilot's direct pad confirm pose: the look uses 0.30 m for products up to
+                # 0.21 m (a 0.200 m bottle frames at ~561 px, margin ~79 px), 0.38 m for taller
+                # ones. The turn stance is separate and always 0.30 m / 36 deg (grasp reach).
                 "confirm_standoff_m": 0.30,
                 "confirm_tall_standoff_m": 0.38,
-                "confirm_tall_height_m": 0.15,
+                "confirm_tall_height_m": 0.21,
                 "confirm_elevation_deg": 36.0,
+                "turn_stance_standoff_m": 0.30,
+                "turn_stance_elevation_deg": 36.0,
                 # The post-place gate: tracked, free, within 8 cm of the pad, settled for 3 s.
                 "pad_pose_tolerance_m": 0.08,
                 "pad_z_tolerance_m": 0.02,

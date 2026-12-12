@@ -78,6 +78,9 @@ constexpr double kTurnLegDeg = 15.0;
 // than this bound; a larger move is refused rather than chased.
 constexpr double kApproachPoseRefreshNoiseM = 0.002;
 constexpr double kApproachPoseRefreshToleranceM = 0.05;
+// CMB-126: a station place carries a tray product across the tray row to the pad; its base must
+// clear the tallest catalogue product on the way, plus this much.
+constexpr double kStationPlaceCarryClearanceM = 0.02;
 
 [[nodiscard]] Action::Result::_outcome_type outcome_of(TurnReplaceResult result)
 {
@@ -622,7 +625,14 @@ private:
         return staged_held_leg(cycle, cycle.poses->lift, "turn lift");
       case TurnReplaceState::kForward:
         if (cycle.staged) {return do_staged_carry(cycle, t);}
-        if (cycle.surface == TurnReplaceSurface::kDiscard) {return do_discard_carry(cycle);}
+        if (cycle.geometry.carry_via_retract) {return do_surface_carry(cycle);}
+        if ((cycle.poses->forward.matrix() - cycle.poses->lift.matrix()).cwiseAbs().maxCoeff() <
+          1e-12)
+        {
+          // A station turn in place: the target is the product's own xy, so the forward carries it
+          // nowhere. Skip a zero-length motion; the lift already unloaded it.
+          return ok("forward target is the lift pose");
+        }
         return motion_step(cycle, cycle.poses->forward, "turn forward", true, false);
       case TurnReplaceState::kRecheckSpot:
         return cycle.staged ? do_staged_recheck(cycle) : do_recheck(cycle);
@@ -1021,10 +1031,43 @@ private:
       const double axial_offset =
         best->poses.world_from_grasp_center.translation().z() -
         object.pose_in_world.translation().z();
+      // A source already inside the pad is a turn: it turns in place where it stands, so the
+      // product never has to be shifted onto the pad centre (a few-millimetre lateral correction
+      // still sweeps the closed fingers through it during the pre-grasp proof). A source outside
+      // the pad is a place: it is carried to the surveyed pad centre.
+      const Eigen::Vector2d source_xy = object.pose_in_world.translation().head<2>();
+      const bool source_on_pad = cycle.surface == TurnReplaceSurface::kInspectionStation &&
+        cycle.surface_bounds.contains(source_xy);
       TurnReplaceGeometryConfig surface_geometry = geometry_;
       surface_geometry.surface = cycle.surface;
-      surface_geometry.set_down_target_xy = Eigen::Vector2d(target_world.x(), target_world.y());
+      // The discard and a station place use the retract -> slide -> advance carry; a turn in
+      // place does not need it. The place's long lateral carry and a turn's correction would
+      // otherwise sweep the closed fingers through the product still in the pre-grasp scene.
+      surface_geometry.carry_via_retract =
+        cycle.surface == TurnReplaceSurface::kDiscard || !source_on_pad;
+      surface_geometry.set_down_target_xy =
+        source_on_pad ? source_xy : Eigen::Vector2d(target_world.x(), target_world.y());
       surface_geometry.set_down_base_z_m = support_z + half_height + axial_offset;
+      if (cycle.surface == TurnReplaceSurface::kInspectionStation && !source_on_pad) {
+        // The carry from the tray to the pad crosses the tray row, where the 0.29 m bottle stands
+        // taller than the pad-referenced carry. Raise it above every catalogue product.
+        const double tray_surface_z = object.pose_in_world.translation().z() - half_height;
+        double tallest_catalogue_m = 0.0;
+        for (const auto & [key, entry] : catalog_->entries()) {
+          (void)key;
+          const auto & primitive = entry.primitive;
+          const auto & dimensions = primitive.dimensions;
+          double height_m = 0.0;
+          if (primitive.type == shape_msgs::msg::SolidPrimitive::BOX && dimensions.size() >= 3U) {
+            height_m = dimensions[2];
+          } else if (dimensions.size() >= 2U) {
+            height_m = dimensions[1];
+          }
+          tallest_catalogue_m = std::max(tallest_catalogue_m, height_m);
+        }
+        surface_geometry.minimum_carry_z_m = tray_surface_z + tallest_catalogue_m +
+          half_height + axial_offset + kStationPlaceCarryClearanceM;
+      }
       const auto poses = build_turn_replace_poses(
         best->poses.world_from_grasp_tool0, gripper_geometry_.tool0_from_grasp_center,
         cycle.turn_rad, surface_geometry);
@@ -1238,9 +1281,10 @@ private:
     goal.required_postcontinuation_linear_egress_pose = cycle.poses->forward;
     goal.required_postcontinuation_gripper_joint_position_m =
       cycle.grasp->planning_hold_joint_position_m;
-    if (cycle.surface == TurnReplaceSurface::kDiscard) {
+    if (cycle.geometry.carry_via_retract) {
       // Prove the retract before the lateral move; the straight lateral line would sweep the
       // closed fingers through the product, which is still a scene object during this proof.
+      // The station place and the station turn use the same order as the discard.
       goal.required_postcontinuation_linear_egress_pose = cycle.poses->carry_retract;
       goal.required_postcontinuation_extra_poses = {
         cycle.poses->carry_slide, cycle.poses->forward, cycle.poses->descended};
@@ -1293,22 +1337,24 @@ private:
     return staged_held_leg(cycle, *legs[t.leg], names[t.leg]);
   }
 
-  // CMB-126: the discard carry is retract -> slide -> advance, not one lateral line. The retract
-  // clears the closed fingers from the product before the sideways move; the last leg lands the
-  // product over the box interior centre.
-  [[nodiscard]] StepVerdict do_discard_carry(Cycle & cycle)
+  // CMB-126: a fixed-surface carry is retract -> slide -> advance, not one lateral line. The
+  // retract clears the closed fingers from the product before the sideways move; the last leg
+  // lands the product over the station pad centre or the box interior centre. The tray keeps its
+  // single forward carry.
+  [[nodiscard]] StepVerdict do_surface_carry(Cycle & cycle)
   {
-    const std::array<std::pair<const char *, const Eigen::Isometry3d *>, 3> legs{{
-      {"discard carry retract", &cycle.poses->carry_retract},
-      {"discard carry slide", &cycle.poses->carry_slide},
-      {"discard carry advance", &cycle.poses->forward}}};
+    const std::string prefix = std::string(to_string(cycle.surface)) + " carry ";
+    const std::array<std::pair<std::string, const Eigen::Isometry3d *>, 3> legs{{
+      {prefix + "retract", &cycle.poses->carry_retract},
+      {prefix + "slide", &cycle.poses->carry_slide},
+      {prefix + "advance", &cycle.poses->forward}}};
     for (const auto & [label, pose] : legs) {
       const auto verdict = motion_step(cycle, *pose, label, true, false);
       if (verdict.event != TurnReplaceEvent::kSucceeded) {
         return verdict;
       }
     }
-    return ok("discard carry complete");
+    return ok(prefix + "complete");
   }
 
   [[nodiscard]] StepVerdict do_staged_turn(Cycle & cycle, const TurnReplaceTransition & t)
@@ -1433,9 +1479,18 @@ private:
           << kApproachPoseRefreshToleranceM << " m";
       return fail(out.str());
     }
+    TurnReplaceGeometryConfig refreshed_geometry = cycle.geometry;
+    if (cycle.surface == TurnReplaceSurface::kInspectionStation &&
+      !refreshed_geometry.carry_via_retract)
+    {
+      // A station turn is in place: if the product moved, its target moves with it, or the
+      // refresh would reintroduce the lateral correction the turn avoids.
+      refreshed_geometry.set_down_target_xy =
+        Eigen::Vector2d(current.translation().x(), current.translation().y());
+    }
     const auto poses = refresh_turn_replace_poses(
       cycle.grasp->poses.world_from_grasp_tool0, gripper_geometry_.tool0_from_grasp_center,
-      delta, cycle.turn_rad, cycle.geometry);
+      delta, cycle.turn_rad, refreshed_geometry);
     if (!poses) {
       return fail("approach pose refresh: the refreshed legs could not be derived");
     }
@@ -1444,6 +1499,7 @@ private:
       cycle.grasp->poses.world_from_grasp_tool0 * gripper_geometry_.tool0_from_grasp_center;
     cycle.grasp->poses.world_from_pregrasp_tool0.translation() += delta;
     cycle.grasp->poses.world_from_pregrasp_center.translation() += delta;
+    cycle.geometry = refreshed_geometry;
     cycle.poses = *poses;
     cycle.object_pose_at_grasp = current;
     cycle.original_pose = pose_msg(current);

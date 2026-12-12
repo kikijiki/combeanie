@@ -146,8 +146,10 @@ InspectStationNode::InspectStationNode(const rclcpp::NodeOptions & options)
   // box: the target carries the product's own catalogue height.
   confirm_standoff_m_ = declare("confirm_standoff_m", 0.30);
   confirm_tall_standoff_m_ = declare("confirm_tall_standoff_m", 0.38);
-  confirm_tall_height_m_ = declare("confirm_tall_height_m", 0.15);
+  confirm_tall_height_m_ = declare("confirm_tall_height_m", 0.21);
   confirm_elevation_deg_ = declare("confirm_elevation_deg", 36.0);
+  turn_stance_standoff_m_ = declare("turn_stance_standoff_m", 0.30);
+  turn_stance_elevation_deg_ = declare("turn_stance_elevation_deg", 36.0);
   confirm_position_tolerance_m_ = declare("confirm_position_tolerance_m", 0.0);
   confirm_orientation_tolerance_rad_ = declare("confirm_orientation_tolerance_rad", 0.0);
   viewpoint_server_wait_ = std::chrono::milliseconds(declare("viewpoint_server_wait_ms", 2000));
@@ -164,8 +166,9 @@ InspectStationNode::InspectStationNode(const rclcpp::NodeOptions & options)
     static_cast<std::int64_t>(declare("snapshot_timeout_s", 2.0) * 1000.0));
   if (!(confirm_standoff_m_ > 0.0) || !(confirm_tall_standoff_m_ >= confirm_standoff_m_) ||
     !(confirm_tall_height_m_ > 0.0) ||
-    !(confirm_elevation_deg_ > 0.0) ||
-    !(confirm_elevation_deg_ < 90.0) || !(confirm_position_tolerance_m_ >= 0.0) ||
+    !(confirm_elevation_deg_ > 0.0) || !(confirm_elevation_deg_ < 90.0) ||
+    !(turn_stance_standoff_m_ > 0.0) || !(turn_stance_elevation_deg_ > 0.0) ||
+    !(turn_stance_elevation_deg_ < 90.0) || !(confirm_position_tolerance_m_ >= 0.0) ||
     !(confirm_orientation_tolerance_rad_ >= 0.0) || viewpoint_server_wait_.count() < 0 ||
     !(pad_pose_tolerance_m_ > 0.0) || !(pad_z_tolerance_m_ > 0.0) ||
     !(pad_settle_move_m_ >= 0.0) ||
@@ -474,6 +477,17 @@ void InspectStationNode::execute(
     RCLCPP_INFO(
       node_->get_logger(), "station step %u: turning the product by %.1f deg",
       ledger.steps() + 1U, *turn);
+    // Decouple the turn stance from the look stance: the look may have used a farther framing
+    // standoff, but the grasp needs the pilot's reachable 0.30 m / 36-degree stance. Command it
+    // before every turn and every retry.
+    std::string stance_detail;
+    if (!move_to_confirm_view(
+        goal.source_object_id, pad_x_m_, pad_y_m_, half_height, turn_stance_standoff_m_,
+        turn_stance_elevation_deg_, "station turn stance", stance_detail))
+    {
+      stop_aborted("the station turn stance could not be commanded: " + stance_detail);
+      return;
+    }
     TurnCycle cycle = run_turn_cycle(
       goal.source_object_id, goal.anchor_lane_id, *turn,
       TurnReplace::Goal::SURFACE_INSPECTION_STATION);
@@ -502,8 +516,8 @@ void InspectStationNode::execute(
         *turn, static_cast<unsigned>(cycle.outcome), turn_retries, max_turn_retries_);
       std::string retreat_detail;
       if (!move_to_confirm_view(
-          goal.source_object_id, pad_x_m_, pad_y_m_, half_height, "station turn retry",
-          retreat_detail))
+          goal.source_object_id, pad_x_m_, pad_y_m_, half_height, turn_stance_standoff_m_,
+          turn_stance_elevation_deg_, "station turn retry", retreat_detail))
       {
         stop_aborted(
           "a station turn left the product unchanged, and the retry retreat failed: " +
@@ -956,22 +970,20 @@ bool InspectStationNode::confirm_pad_world_state(
 
 bool InspectStationNode::move_to_confirm_view(
   const std::string & source_object_id, const double x, const double y,
-  const double product_half_height_m, const std::string & label, std::string & detail)
+  const double product_half_height_m, const double standoff_m, const double elevation_deg,
+  const std::string & label, std::string & detail)
 {
   constexpr double kPi = 3.14159265358979323846;
   const double product_height = 2.0 * product_half_height_m;
-  const double standoff = inspect_station::pad_confirm_standoff_m(
-    product_height, confirm_standoff_m_, confirm_tall_standoff_m_, confirm_tall_height_m_);
   const double target_z = pad_surface_z_m_ + product_half_height_m;
   const inspect_station::PadConfirmPose pose = inspect_station::direct_pad_confirm_pose(
-    x, y, target_z, standoff, confirm_elevation_deg_ * kPi / 180.0);
+    x, y, target_z, standoff_m, elevation_deg * kPi / 180.0);
   RCLCPP_INFO(
     node_->get_logger(),
     "%s for '%s' (height %.3f m): target (%.3f, %.3f, %.3f), eye (%.3f, %.3f, %.3f), "
     "q (%.6f, %.6f, %.6f, %.6f), %.2f m at %.1f deg",
     label.c_str(), source_object_id.c_str(), product_height, x, y, target_z, pose.eye_x,
-    pose.eye_y, pose.eye_z, pose.qx, pose.qy, pose.qz, pose.qw, standoff,
-    confirm_elevation_deg_);
+    pose.eye_y, pose.eye_z, pose.qx, pose.qy, pose.qz, pose.qw, standoff_m, elevation_deg);
   return run_viewpoint_leg(pose, label, detail);
 }
 
@@ -981,8 +993,12 @@ InspectStationNode::LookResult InspectStationNode::station_look(
 {
   LookResult result;
   std::string detail;
+  const double look_standoff = inspect_station::pad_confirm_standoff_m(
+    2.0 * product_half_height_m, confirm_standoff_m_, confirm_tall_standoff_m_,
+    confirm_tall_height_m_);
   if (!move_to_confirm_view(
-      source_object_id, x, y, product_half_height_m, "station confirm", detail))
+      source_object_id, x, y, product_half_height_m, look_standoff, confirm_elevation_deg_,
+      "station confirm", detail))
   {
     result.aborted = true;
     result.detail = detail;

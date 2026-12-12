@@ -116,6 +116,12 @@ std::optional<TurnReplacePoses> build_turn_replace_poses(
       lifted_center.translation().z() = carry_z;
     }
   }
+  if (config.minimum_carry_z_m) {
+    // A station place crosses tall tray products (the 0.29 m bottle); raise the carry over them.
+    if (lifted_center.translation().z() < *config.minimum_carry_z_m) {
+      lifted_center.translation().z() = *config.minimum_carry_z_m;
+    }
+  }
   poses.lift = at(lifted_center);
   // A fixed surface's centre is carried to directly; the tray keeps the forward carry.
   Eigen::Isometry3d forward_center = lifted_center;
@@ -124,7 +130,7 @@ std::optional<TurnReplacePoses> build_turn_replace_poses(
   } else {
     forward_center = shifted(lifted_center, config.forward_m * toward_robot);
   }
-  if (config.surface == TurnReplaceSurface::kDiscard) {
+  if (config.surface == TurnReplaceSurface::kDiscard || config.carry_via_retract) {
     // A lateral line straight from the grasp sweeps the closed fingers through the product, which
     // the pre-grasp continuation still holds in the planning scene. Retract along the approach
     // first, then slide, then advance onto the target (the staged carry's order).

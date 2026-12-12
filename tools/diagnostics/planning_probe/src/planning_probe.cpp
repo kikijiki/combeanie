@@ -769,6 +769,14 @@ struct Arguments
   std::string target;
   std::string product_at;
   double cartesian_step{0.0005};
+  // `station` mode: `place` takes the product from the tray and sets it on the pad; `turn`
+  // starts with the product already on the pad. `station_target` is `pad` (the production target
+  // for both) or `source` (turn in place).
+  std::string station_task{"place"};
+  std::string station_target{"pad"};
+  // `station` mode only: override the carry height (grasp-centre z). Zero keeps the geometric
+  // minimum; a taller value tests carrying above the tray's tall products.
+  double station_lift_z{0.0};
 };
 
 std::string argument_value(int argc, char ** argv, int & index)
@@ -845,6 +853,12 @@ Arguments parse_arguments(int argc, char ** argv)
       arguments.target = argument_value(argc, argv, index);
     } else if (option == "--product-at") {
       arguments.product_at = argument_value(argc, argv, index);
+    } else if (option == "--station-task") {
+      arguments.station_task = argument_value(argc, argv, index);
+    } else if (option == "--station-target") {
+      arguments.station_target = argument_value(argc, argv, index);
+    } else if (option == "--station-lift-z") {
+      arguments.station_lift_z = std::stod(argument_value(argc, argv, index));
     } else if (option == "--cartesian-step") {
       arguments.cartesian_step = std::stod(argument_value(argc, argv, index));
     } else {
@@ -854,7 +868,7 @@ Arguments parse_arguments(int argc, char ** argv)
   if (arguments.mode.empty()) {
     fail(
       "--mode is required (geometry, reach, corridor, approach, placements, layout, envelope, "
-      "fixture, discard)");
+      "fixture, discard, station)");
   }
   return arguments;
 }
@@ -1540,6 +1554,219 @@ int main(int argc, char ** argv)
                 << lift_rejected << ',' << retract_rejected << ',' << slide_rejected << ','
                 << advance_rejected << ',' << descend_rejected << ',' << first_blocker << '\n' <<
         std::flush;
+    }
+    probe.remove_object("restocker/object/1");
+    rclcpp::shutdown();
+    return 0;
+  }
+
+  // ---- station ----------------------------------------------------------------------------
+  //
+  // CMB-126: the tray -> pad place and the pad turn. The product is the source (tray floor for a
+  // place, pad top for a turn); the target is the pad centre (`--station-target pad`, the
+  // production target) or the source xy (`source`, turn in place). For every retained pre-grasp
+  // start the mode proves both the old single forward carry and the retract -> slide -> advance
+  // carry, so the campaign's two failures can be compared on one scene.
+  if (arguments.mode == "station") {
+    std::cout << "task,carry,rail_seed,rail_limit,seeds,ik_solutions,starts,retained,"
+      "approach_rejected,lift_rejected,retract_rejected,slide_rejected,advance_rejected,"
+      "forward_rejected,descend_rejected,first_blocker\n";
+    const bool turn = arguments.station_task == "turn";
+    const ProductShape & shape = find_class_fallback(
+      catalog, arguments.product_class.empty() ? "can" : arguments.product_class);
+    const double station_x = -1.10;
+    const double station_y = -0.80;
+    const double pad_top_z = 0.75;
+    const double tray_top_z = 0.57;
+    const double lift_m = 0.03;
+    const double half = 0.5 * shape.height_m;
+    const double axial = grasp_axial_offset_m(grasp, shape.height_m);
+    const Eigen::Vector3d approach(0.0, -1.0, 0.0);
+    const auto tool0_at = [&](const Eigen::Vector3d & centre) {
+        const Eigen::Isometry3d centre_pose = grasp_pose(centre, -M_PI / 2.0);
+        Eigen::Isometry3d centre_from_tool0 = Eigen::Isometry3d::Identity();
+        centre_from_tool0.translation() =
+          Eigen::Vector3d(0.0, 0.0, -gripper.tool0_from_grasp_center_m);
+        return Eigen::Isometry3d(centre_pose * centre_from_tool0);
+      };
+    const double source_x = arguments.from;
+    const double source_y = arguments.to;
+    const double source_top = turn ? pad_top_z : tray_top_z;
+    const Eigen::Vector3d source_centre(source_x, source_y, source_top + half);
+    const Eigen::Vector3d grasp_centre = source_centre + Eigen::Vector3d(0.0, 0.0, axial);
+    const Eigen::Isometry3d grasp_tool0 = tool0_at(grasp_centre);
+    const Eigen::Isometry3d pregrasp_tool0 = tool0_at(
+      grasp_centre - grasp.pregrasp_distance_m * approach);
+    const Eigen::Vector2d target = arguments.station_target == "source" ?
+      Eigen::Vector2d(source_x, source_y) : Eigen::Vector2d(station_x, station_y);
+    const double target_base_z = pad_top_z + half + axial;
+    Eigen::Vector3d lifted = grasp_centre;
+    lifted.z() = arguments.station_lift_z > 0.0 ? arguments.station_lift_z :
+      std::max(grasp_centre.z(), target_base_z) + lift_m;
+    const Eigen::Isometry3d lift = tool0_at(lifted);
+    const Eigen::Isometry3d forward = tool0_at(
+      Eigen::Vector3d(target.x(), target.y(), lifted.z()));
+    const double retract_m = 0.12;
+    Eigen::Vector3d retracted = lifted;
+    retracted.y() += retract_m;
+    const Eigen::Isometry3d carry_retract = tool0_at(retracted);
+    Eigen::Vector3d slid = retracted;
+    slid.x() = target.x();
+    const Eigen::Isometry3d carry_slide = tool0_at(slid);
+    Eigen::Vector3d advanced = slid;
+    advanced.y() = target.y();
+    const Eigen::Isometry3d carry_forward = tool0_at(advanced);
+    Eigen::Vector3d release = advanced;
+    release.z() = target_base_z + 0.002;
+    const Eigen::Isometry3d descended = tool0_at(release);
+    const double open_jaw = approach_jaw_position_m(gripper, shape.radius_m);
+    const double hold_jaw = 0.5 * (
+      2.0 * shape.radius_m + 2.0 * gripper.hold_clearance_per_side_m -
+      gripper.inner_gap_at_zero_m());
+    probe.add_product("restocker/object/1", source_centre, shape);
+    // Optional tray neighbours in the source column (the campaign's 002_04 stands behind three
+    // row mates): `geometry_key:x:y,...` at the tray floor, as `layout` uses.
+    if (!arguments.products.empty()) {
+      std::map<std::string, const ProductShape *> by_key;
+      for (const auto & candidate : catalog) {
+        by_key[candidate.geometry_key] = &candidate;
+      }
+      std::stringstream entries(arguments.products);
+      std::string entry;
+      int index = 0;
+      while (std::getline(entries, entry, ',')) {
+        if (entry.empty()) {
+          continue;
+        }
+        std::stringstream fields(entry);
+        std::string key;
+        std::string x;
+        std::string y;
+        std::getline(fields, key, ':');
+        std::getline(fields, x, ':');
+        std::getline(fields, y, ':');
+        const auto found = by_key.find(key);
+        if (found == by_key.end()) {
+          fail("--products names an uncatalogued geometry_key: " + key);
+        }
+        probe.add_product(
+          "restocker/neighbour/" + std::to_string(++index),
+          Eigen::Vector3d(std::stod(x), std::stod(y), tray_top_z + 0.5 * found->second->height_m),
+          *found->second);
+      }
+    }
+
+    std::vector<std::optional<double>> rail_seeds;
+    rail_seeds.push_back(std::nullopt);
+    for (const double seed : arguments.rail_x) {
+      rail_seeds.push_back(seed);
+    }
+    for (const auto & rail_seed : rail_seeds) {
+      int ik_solutions = 0;
+      std::map<std::string, int> blockers;
+      const auto starts = probe.collision_free_starts(
+        pregrasp_tool0, open_jaw, arguments.seeds, arguments.rng_seed, &ik_solutions, &blockers,
+        rail_seed, arguments.rail_limit);
+      struct Counts
+      {
+        int retained{0};
+        int approach_rejected{0};
+        int lift_rejected{0};
+        int retract_rejected{0};
+        int slide_rejected{0};
+        int advance_rejected{0};
+        int forward_rejected{0};
+        int descend_rejected{0};
+        std::string first_blocker;
+      };
+      Counts current;
+      Counts retract;
+      for (const auto & start : starts) {
+        moveit::core::RobotState at_grasp(start);
+        if (!probe.run_linear(start, grasp_tool0, open_jaw, &at_grasp).completed) {
+          ++current.approach_rejected;
+          ++retract.approach_rejected;
+          continue;
+        }
+        probe.apply_jaws(at_grasp, hold_jaw);
+        at_grasp.update();
+        moveit::core::RobotState at_lift(at_grasp);
+        if (!probe.run_linear(at_grasp, lift, hold_jaw, &at_lift).completed) {
+          ++current.lift_rejected;
+          ++retract.lift_rejected;
+          continue;
+        }
+        // The old carry: one line from the lift to the target at the same height.
+        {
+          moveit::core::RobotState at_forward(at_lift);
+          const StartOutcome carried = probe.run_linear(at_lift, forward, hold_jaw, &at_forward);
+          if (!carried.completed) {
+            ++current.forward_rejected;
+            if (current.first_blocker.empty()) {
+              current.first_blocker = carried.blocker;
+            }
+          } else {
+            moveit::core::RobotState at_descended(at_forward);
+            if (probe.run_linear(at_forward, descended, hold_jaw, &at_descended).completed) {
+              ++current.retained;
+            } else {
+              ++current.descend_rejected;
+            }
+          }
+        }
+        // The fixed-surface carry: retract clear of the source, slide, advance, descend.
+        {
+          moveit::core::RobotState at_retract(at_lift);
+          const StartOutcome carried =
+            probe.run_linear(at_lift, carry_retract, hold_jaw, &at_retract);
+          if (!carried.completed) {
+            ++retract.retract_rejected;
+            if (retract.first_blocker.empty()) {
+              retract.first_blocker = carried.blocker;
+            }
+          } else {
+            moveit::core::RobotState at_slide(at_retract);
+            const StartOutcome slid_out =
+              probe.run_linear(at_retract, carry_slide, hold_jaw, &at_slide);
+            if (!slid_out.completed) {
+              ++retract.slide_rejected;
+              if (retract.first_blocker.empty()) {
+                retract.first_blocker = slid_out.blocker;
+              }
+            } else {
+              moveit::core::RobotState at_forward(at_slide);
+              const StartOutcome advanced_out =
+                probe.run_linear(at_slide, carry_forward, hold_jaw, &at_forward);
+              if (!advanced_out.completed) {
+                ++retract.advance_rejected;
+                if (retract.first_blocker.empty()) {
+                  retract.first_blocker = advanced_out.blocker;
+                }
+              } else {
+                moveit::core::RobotState at_descended(at_forward);
+                if (probe.run_linear(at_forward, descended, hold_jaw, &at_descended).completed) {
+                  ++retract.retained;
+                } else {
+                  ++retract.descend_rejected;
+                }
+              }
+            }
+          }
+        }
+      }
+      const auto print_row = [&](const char * carry, const Counts & counts) {
+          std::cout << (turn ? "turn" : "place") << ',' << carry << ','
+                    << (rail_seed ? std::to_string(*rail_seed) : "none") << ','
+                    << arguments.rail_limit << ',' << arguments.seeds << ',' << ik_solutions << ','
+                    << starts.size() << ',' << counts.retained << ','
+                    << counts.approach_rejected << ',' << counts.lift_rejected << ','
+                    << counts.retract_rejected << ',' << counts.slide_rejected << ','
+                    << counts.advance_rejected << ',' << counts.forward_rejected << ','
+                    << counts.descend_rejected << ',' << counts.first_blocker << '\n';
+        };
+      print_row("current", current);
+      print_row("retract", retract);
+      std::cout << std::flush;
     }
     probe.remove_object("restocker/object/1");
     rclcpp::shutdown();

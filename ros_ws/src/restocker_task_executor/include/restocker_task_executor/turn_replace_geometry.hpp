@@ -84,6 +84,14 @@ struct TurnReplaceGeometryConfig
   // the product, which the pre-grasp continuation still holds in the planning scene; the retract
   // clears the fingers first (0.12 m leaves 17 mm past a 0.033 m product and a 0.07 m finger).
   double discard_carry_retract_m{0.12};
+  // CMB-126: use the same retract -> slide -> advance carry for a station cycle (a place from the
+  // tray and a turn on the pad). A station place's long lateral carry and a turn's few-millimetre
+  // correction both sweep the closed fingers through the still-scene product otherwise.
+  bool carry_via_retract{false};
+  // A station place crosses the tray row to the pad, where a 0.29 m bottle stands taller than the
+  // pad-referenced carry. The lift is raised to at least this grasp-centre z (planning frame), so
+  // the held product's base clears every catalogue product on the way.
+  std::optional<double> minimum_carry_z_m;
 };
 
 // A refusal detail, or nullopt when the request is within bounds. Refused: a non-finite or too

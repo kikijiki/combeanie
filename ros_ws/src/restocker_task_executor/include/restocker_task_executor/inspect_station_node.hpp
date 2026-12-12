@@ -138,7 +138,7 @@ private:
     std::string & detail);
   [[nodiscard]] bool move_to_confirm_view(
     const std::string & source_object_id, double x, double y, double product_half_height_m,
-    const std::string & label, std::string & detail);
+    double standoff_m, double elevation_deg, const std::string & label, std::string & detail);
   // The post-place gate: the world state must hold this product tracked, free, within
   // `pad_pose_tolerance_m_` of the pad in x/y, and settled for `pad_settle_` before a look.
   [[nodiscard]] bool confirm_pad_world_state(
@@ -205,8 +205,12 @@ private:
   // side, boresight at the product centre (no tray framing solver).
   double confirm_standoff_m_{0.30};
   double confirm_tall_standoff_m_{0.38};
-  double confirm_tall_height_m_{0.15};
+  double confirm_tall_height_m_{0.21};
   double confirm_elevation_deg_{36.0};
+  // The turn stance is separate from the look stance: the look uses the framing standoff, but
+  // every turn (and every retry) commands this grasp-reachable 0.30 m / 36-degree stance.
+  double turn_stance_standoff_m_{0.30};
+  double turn_stance_elevation_deg_{36.0};
   double confirm_position_tolerance_m_{0.0};
   double confirm_orientation_tolerance_rad_{0.0};
   std::chrono::milliseconds look_timeout_{30000};

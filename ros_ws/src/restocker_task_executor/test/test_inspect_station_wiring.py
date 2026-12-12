@@ -133,10 +133,23 @@ def test_node_confirm_geometry_is_the_030_m_36_degree_pose() -> None:
 
     assert default("confirm_standoff_m") == 0.30
     assert default("confirm_tall_standoff_m") == 0.38
-    assert default("confirm_tall_height_m") == 0.15
+    assert default("confirm_tall_height_m") == 0.21
     assert default("confirm_elevation_deg") == 36.0
     # The standoff is chosen per product from the catalogue height.
     assert "inspect_station::pad_confirm_standoff_m" in source
+
+
+def test_node_decouples_the_look_and_turn_stances() -> None:
+    source = NODE.read_text(encoding="utf-8")
+    assert '"turn_stance_standoff_m", 0.30' in source
+    assert '"turn_stance_elevation_deg", 36.0' in source
+    # Before every turn and every retry, the turn stance is commanded with its own standoff.
+    assert "station turn stance" in source
+    assert "station turn retry" in source
+    assert source.count("turn_stance_standoff_m_") >= 2
+    # The look still uses the framing standoff.
+    assert "look_standoff" in source
+    assert "pad_confirm_standoff_m(" in source
 
 
 def test_node_hard_stops_on_a_stranded_reservation() -> None:
@@ -256,8 +269,10 @@ def test_launch_passes_the_catalogue_pose_and_gate() -> None:
     assert '"product_catalog_path": product_catalog' in source
     assert '"confirm_standoff_m": 0.30' in source
     assert '"confirm_tall_standoff_m": 0.38' in source
-    assert '"confirm_tall_height_m": 0.15' in source
+    assert '"confirm_tall_height_m": 0.21' in source
     assert '"confirm_elevation_deg": 36.0' in source
+    assert '"turn_stance_standoff_m": 0.30' in source
+    assert '"turn_stance_elevation_deg": 36.0' in source
     assert '"world_state_service_name": "/world_state/get_snapshot"' in source
     assert '"pad_pose_tolerance_m": 0.08' in source
     assert '"pad_z_tolerance_m": 0.02' in source
@@ -308,6 +323,7 @@ if __name__ == "__main__":
     test_node_uses_the_ledger_outcome_mapping()
     test_node_commands_a_confirm_viewpoint_before_every_look()
     test_node_confirm_geometry_is_the_030_m_36_degree_pose()
+    test_node_decouples_the_look_and_turn_stances()
     test_node_hard_stops_on_a_stranded_reservation()
     test_node_retries_a_unchanged_turn_once()
     test_node_finalizes_the_station_target()

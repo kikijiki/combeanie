@@ -469,6 +469,46 @@ TEST(TurnReplaceGeometry, ADiscardCarryRetractsAlongTheApproachBeforeItSlidesToT
     centre_of(poses->descended).z(), box_base_z + config.discard_drop_clearance_m, 1e-12);
 }
 
+TEST(TurnReplaceGeometry, AStationPlaceRaisesTheCarryAboveTheTallestTrayProduct)
+{
+  // 002_04 is carried from its tray pose to the pad across the tray row, where the 0.29 m bottle
+  // stands. The pad-referenced lift (0.891) left the held can's base at 0.78, below that bottle's
+  // 0.86 top; the minimum carry z raises the whole carry first.
+  const Eigen::Vector2d pad(-1.10, -0.80);
+  auto config = station_config(pad, 0.861);
+  config.carry_via_retract = true;
+  config.minimum_carry_z_m = 0.991;
+  const auto grasp = grasp_tool0_straight_out(Eigen::Vector3d(0.33518, -0.91378, 0.681));
+  const auto poses = build_turn_replace_poses(grasp, tool0_from_center(), 0.0, config);
+  ASSERT_TRUE(poses.has_value());
+  const auto centre_of = [&](const Eigen::Isometry3d & tool0) {
+      return (tool0 * tool0_from_center()).translation();
+    };
+  EXPECT_NEAR(centre_of(poses->lift).z(), 0.991, 1e-12);
+  EXPECT_NEAR(centre_of(poses->carry_retract).z(), 0.991, 1e-12);
+  EXPECT_NEAR(centre_of(poses->carry_slide).z(), 0.991, 1e-12);
+  EXPECT_NEAR(centre_of(poses->forward).z(), 0.991, 1e-12);
+  // The pad target and support are unchanged; only the carry height rose.
+  EXPECT_LT((poses->target_xy - pad).norm(), 1e-12);
+  EXPECT_NEAR(
+    centre_of(poses->descended).z(), 0.861 + config.set_down_clearance_m, 1e-12);
+}
+
+TEST(TurnReplaceGeometry, AStationTurnInPlaceTargetsWhereTheProductStands)
+{
+  // 006_01 on the pad at (-1.097735, -0.798444): the turn targets that xy, so the forward is the
+  // lift pose and no lateral correction sweeps the closed fingers through the product.
+  const Eigen::Vector2d product(-1.097735, -0.798444);
+  auto config = station_config(product, 0.85 + 0.02);
+  config.carry_via_retract = false;
+  const auto grasp = grasp_tool0_straight_out(Eigen::Vector3d(product.x(), product.y(), 0.87));
+  const auto poses = build_turn_replace_poses(grasp, tool0_from_center(), 0.0, config);
+  ASSERT_TRUE(poses.has_value());
+  EXPECT_LT((poses->target_xy - product).norm(), 1e-12);
+  EXPECT_LT(
+    (poses->forward.matrix() - poses->lift.matrix()).cwiseAbs().maxCoeff(), 1e-12);
+}
+
 TEST(TurnReplaceGeometry, ARemeasuredStationProductRefreshesTheApproachToItsCurrentPose)
 {
   // The campaign's first station turn: the pre-grasp proof ran at the first station pose

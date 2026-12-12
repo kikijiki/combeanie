@@ -257,21 +257,23 @@ TEST(InspectStationLedger, TheConfirmStandoffGrowsForTallProducts)
 {
   constexpr double kShort = 0.30;
   constexpr double kTall = 0.38;
-  constexpr double kTallHeight = 0.15;
+  constexpr double kTallHeight = 0.21;
   EXPECT_DOUBLE_EQ(
     inspect::pad_confirm_standoff_m(0.122, kShort, kTall, kTallHeight), kShort);
   EXPECT_DOUBLE_EQ(
+    inspect::pad_confirm_standoff_m(0.200, kShort, kTall, kTallHeight), kShort);
+  EXPECT_DOUBLE_EQ(
     inspect::pad_confirm_standoff_m(0.290, kShort, kTall, kTallHeight), kTall);
   EXPECT_DOUBLE_EQ(
-    inspect::pad_confirm_standoff_m(0.150, kShort, kTall, kTallHeight), kShort);
+    inspect::pad_confirm_standoff_m(0.210, kShort, kTall, kTallHeight), kShort);
   EXPECT_DOUBLE_EQ(
-    inspect::pad_confirm_standoff_m(0.151, kShort, kTall, kTallHeight), kTall);
+    inspect::pad_confirm_standoff_m(0.211, kShort, kTall, kTallHeight), kTall);
 
   // The perception crop guard's 30 px margin at 720 px (the crop is 1.2x the larger extent):
-  // the can at 0.30 m and the large bottle at its chosen 0.38 m both fit.
+  // the can at 0.30 m, the 0.200 m bottle at 0.30 m, and the large bottle at 0.38 m all fit.
   const double fx = (1280.0 / 2.0) / std::tan(1.48 / 2.0);
   for (const auto & [height, standoff] :
-    {std::pair<double, double>{0.122, kShort}, {0.290, kTall}})
+    {std::pair<double, double>{0.122, kShort}, {0.200, kShort}, {0.290, kTall}})
   {
     const double side_px = 1.2 * height / standoff * fx;
     EXPECT_GT((720.0 - side_px) / 2.0, 30.0) << "height " << height << " standoff " << standoff;

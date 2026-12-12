@@ -39,6 +39,15 @@ NODE = (
     / "src"
     / "inspect_station_node.cpp"
 )
+LEDGER = (
+    REPOSITORY_ROOT
+    / "ros_ws"
+    / "src"
+    / "restocker_task_executor"
+    / "include"
+    / "restocker_task_executor"
+    / "inspect_station_ledger.hpp"
+)
 COORDINATOR = (
     REPOSITORY_ROOT
     / "ros_ws"
@@ -159,6 +168,16 @@ def test_node_hard_stops_on_a_stranded_reservation() -> None:
     assert "left an active reservation (stranded)" in source
 
 
+def test_node_ledger_uses_a_single_sweep_direction() -> None:
+    source = NODE.read_text(encoding="utf-8")
+    assert '"sweep_default_direction"' in source
+    assert "ledger.default_direction" in source
+    ledger = LEDGER.read_text(encoding="utf-8")
+    assert "net_turn_deg_" in ledger
+    assert "sweep_direction" in ledger
+    assert "direction_" in ledger
+
+
 def test_node_retries_a_unchanged_turn_once() -> None:
     source = NODE.read_text(encoding="utf-8")
     assert "turn_retry_allowed" in source
@@ -168,6 +187,20 @@ def test_node_retries_a_unchanged_turn_once() -> None:
     assert "did not move the product" in source
     assert "OUTCOME_FAILED_UNCHANGED" in source
     assert "OUTCOME_REFUSED_UNCHANGED" in source
+    # B11: the ledger step is the full bound in the suggestion's direction; no guidance floor.
+    assert "minimum_turn_guidance_deg" not in source
+
+
+def test_node_retries_a_not_retracked_place_once() -> None:
+    source = NODE.read_text(encoding="utf-8")
+    assert "place_retry_allowed" in source
+    assert '"max_place_retries"' in source
+    assert "pad_gate_failed" in source
+    assert "OUTCOME_REPLACED_NOT_RETRACKED" in source
+    assert "retrying the place once" in source
+    # The retry is gated by the not-retracked outcome and the failed pad gate; the look is never
+    # taken without a passing gate.
+    assert "confirm_pad_world_state" in source
 
 
 def test_node_finalizes_the_station_target() -> None:
@@ -287,6 +320,8 @@ def test_launch_passes_the_catalogue_pose_and_gate() -> None:
     assert '"station_observation_topic": "/perception/object_observations"' in source
     assert '"station_refresh_timeout_sec": 120.0' in source
     assert '"confirm_look_budget": 8.0' not in source
+    assert '"max_place_retries": 1' in source
+    assert '"sweep_default_direction": 1' in source
 
 
 def test_cmake_registers_the_node_and_the_ledger_test() -> None:
@@ -330,8 +365,10 @@ if __name__ == "__main__":
     test_node_commands_a_confirm_viewpoint_before_every_look()
     test_node_confirm_geometry_is_the_030_m_36_degree_pose()
     test_node_decouples_the_look_and_turn_stances()
+    test_node_ledger_uses_a_single_sweep_direction()
     test_node_hard_stops_on_a_stranded_reservation()
     test_node_retries_a_unchanged_turn_once()
+    test_node_retries_a_not_retracked_place_once()
     test_node_finalizes_the_station_target()
     test_campaign_station_match_refreshes_before_the_transfer()
     test_campaign_refresh_waits_for_the_station_look_verdict()

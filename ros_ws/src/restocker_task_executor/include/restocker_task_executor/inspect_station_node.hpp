@@ -122,6 +122,7 @@ private:
     std::string detail;
     bool matched{false};
     bool aborted{false};
+    bool pad_gate_failed{false};
   };
   // The station look: build the pilot's direct pad confirm pose for the product centre, move there
   // with one /survey_viewpoint leg, announce the station target, gate on the world state holding
@@ -218,6 +219,7 @@ private:
   std::chrono::milliseconds viewpoint_server_wait_{2000};
   std::chrono::milliseconds observation_poll_{100};
   std::uint32_t max_turn_retries_{1U};
+  std::uint32_t max_place_retries_{1U};
   // The post-place world-state gate (the pilot's PAD_POSE_TOLERANCE_M / 3 s settle).
   double pad_pose_tolerance_m_{0.08};
   double pad_z_tolerance_m_{0.02};

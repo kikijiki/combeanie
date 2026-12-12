@@ -25,9 +25,6 @@ namespace inspect_station
 inline constexpr std::uint32_t kMaximumSteps = 8U;
 inline constexpr double kMaximumAccumulatedTurnDeg = 360.0;
 inline constexpr double kMaximumTurnPerStepDeg = 45.0;
-// A guidance below this is not a usable direction (the tray's own turn ledger uses the same
-// floor); the sweep takes the default full step instead of a near-zero one.
-inline constexpr double kMinimumTurnGuidanceDeg = 5.0;
 inline constexpr double kTurnBoundEpsilonDeg = 1.0e-6;
 
 // The station confirm viewpoint, solved directly (not through the tray framing solver): the eye
@@ -103,7 +100,9 @@ struct StepLedgerConfig
   std::uint32_t maximum_steps{kMaximumSteps};
   double maximum_accumulated_turn_deg{kMaximumAccumulatedTurnDeg};
   double maximum_turn_per_step_deg{kMaximumTurnPerStepDeg};
-  double minimum_turn_guidance_deg{kMinimumTurnGuidanceDeg};
+  // The sweep is one direction for all steps. The first look's suggestion selects it; a missing,
+  // zero or non-finite first suggestion uses this default (+1 = positive product turn).
+  int default_direction{1};
 };
 
 // One station look's identity verdict, normalized from the ObjectObservation identity fields:
@@ -190,6 +189,18 @@ inline constexpr char kStationLookKind[] = "station_look";
          retries_used < max_retries;
 }
 
+// CMB-126 B12: a place may be retried once only when it ended REPLACED_NOT_RETRACKED and the pad
+// gate then failed (the world state never put the product on the pad). A held product, an active
+// reservation, a good gate, or an exhausted budget is never retried.
+[[nodiscard]] inline bool place_retry_allowed(
+  const bool replaced_not_retracked, const bool pad_gate_failed, const bool object_held,
+  const bool reservation_active, const std::uint32_t retries_used,
+  const std::uint32_t max_retries) noexcept
+{
+  return replaced_not_retracked && pad_gate_failed && !object_held && !reservation_active &&
+         retries_used < max_retries;
+}
+
 // What the ledger says to do after recording a verdict. kContinue means take another step;
 // kExhausted means stop turning with no match (the product is still on the station).
 enum class LedgerAction : std::uint8_t
@@ -237,32 +248,38 @@ public:
   }
 
   // Whether another turn fits inside both bounds: at most maximum_steps turns taken and the
-  // accumulated absolute turn still below 360 degrees.
+  // absolute net sweep still below 360 degrees.
   [[nodiscard]] bool can_turn() const noexcept
   {
     return steps_ < config_.maximum_steps &&
-           accumulated_turn_deg_ + kTurnBoundEpsilonDeg < config_.maximum_accumulated_turn_deg;
+           std::abs(net_turn_deg_) + kTurnBoundEpsilonDeg <
+           config_.maximum_accumulated_turn_deg;
   }
 
   // The turn for the next look, or nullopt when the bound is already reached.
   //
-  // The tray pipeline records the ladder's product turn as a *camera* azimuth delta of the
-  // opposite sign, so the station turns the product by the negated value. A missing, non-finite
-  // or below-floor guidance takes the default full step (the same bound, positive).
+  // The sweep is one direction for all eight steps. The first call selects that direction from the
+  // first look's suggestion (`camera_azimuth_delta_deg` is the tray pipeline's camera offset, the
+  // opposite sign of the product turn); later suggestions are ignored for the direction. Every
+  // step is exactly the per-step bound (45 degrees by default), so a missing, zero or non-finite
+  // first suggestion uses `default_direction` and the sweep still covers 360 degrees net. The
+  // step-count and net-degree caps still apply.
   [[nodiscard]] std::optional<double> next_turn_deg(
-    const std::optional<double> camera_azimuth_delta_deg) const
+    const std::optional<double> camera_azimuth_delta_deg)
   {
     if (!can_turn()) {
       return std::nullopt;
     }
-    if (!camera_azimuth_delta_deg || !std::isfinite(*camera_azimuth_delta_deg) ||
-      std::abs(*camera_azimuth_delta_deg) < config_.minimum_turn_guidance_deg)
-    {
-      return config_.maximum_turn_per_step_deg;
+    if (direction_ == 0) {
+      if (!camera_azimuth_delta_deg || !std::isfinite(*camera_azimuth_delta_deg) ||
+        *camera_azimuth_delta_deg == 0.0)
+      {
+        direction_ = config_.default_direction < 0 ? -1 : 1;
+      } else {
+        direction_ = *camera_azimuth_delta_deg < 0.0 ? 1 : -1;
+      }
     }
-    return std::clamp(
-      -*camera_azimuth_delta_deg, -config_.maximum_turn_per_step_deg,
-      config_.maximum_turn_per_step_deg);
+    return static_cast<double>(direction_) * config_.maximum_turn_per_step_deg;
   }
 
   // Record one look's verdict and say what follows. A pending verdict after the last allowed step
@@ -281,23 +298,25 @@ public:
     }
   }
 
-  // Note one executed turn (its absolute magnitude, degrees). The caller executes exactly what
-  // next_turn_deg returned, so the product cannot walk between steps.
+  // Note one executed turn. The sweep is one direction, so the net is the signed sum; the exposed
+  // accumulated value is its magnitude (8 x 45 = 360), not the sum of absolute turns.
   void note_turn(const double executed_turn_deg) noexcept
   {
     ++steps_;
-    accumulated_turn_deg_ += std::abs(executed_turn_deg);
+    net_turn_deg_ += executed_turn_deg;
   }
 
   [[nodiscard]] std::uint32_t steps() const noexcept {return steps_;}
-  [[nodiscard]] double accumulated_turn_deg() const noexcept {return accumulated_turn_deg_;}
+  [[nodiscard]] double accumulated_turn_deg() const noexcept {return std::abs(net_turn_deg_);}
+  [[nodiscard]] int sweep_direction() const noexcept {return direction_;}
   [[nodiscard]] std::uint32_t pending_views() const noexcept {return pending_views_;}
   [[nodiscard]] const StepLedgerConfig & config() const noexcept {return config_;}
 
 private:
   StepLedgerConfig config_;
   std::uint32_t steps_{0U};
-  double accumulated_turn_deg_{0.0};
+  double net_turn_deg_{0.0};
+  int direction_{0};
   std::uint32_t pending_views_{0U};
 };
 

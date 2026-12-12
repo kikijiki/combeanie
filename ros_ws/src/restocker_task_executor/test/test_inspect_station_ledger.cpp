@@ -106,32 +106,84 @@ TEST(InspectStationLedger, TheBoundIgnoresTheDirectionOfTheTurn)
   EXPECT_FALSE(ledger.can_turn());
 }
 
-TEST(InspectStationLedger, GuidanceIsNegatedAndClampedToFortyFive)
+TEST(InspectStationLedger, TheFirstSuggestionSelectsTheSweepDirection)
 {
-  inspect::StepLedger ledger;
-  const auto positive = ledger.next_turn_deg(120.0);
-  ASSERT_TRUE(positive.has_value());
-  EXPECT_DOUBLE_EQ(*positive, -45.0);
-  const auto negative = ledger.next_turn_deg(-120.0);
-  ASSERT_TRUE(negative.has_value());
-  EXPECT_DOUBLE_EQ(*negative, 45.0);
-  const auto moderate = ledger.next_turn_deg(-30.0);
+  // First camera delta negative = first product suggestion positive: the whole sweep is +45.
+  inspect::StepLedger positive;
+  const auto first_positive = positive.next_turn_deg(-22.5);
+  ASSERT_TRUE(first_positive.has_value());
+  EXPECT_DOUBLE_EQ(*first_positive, 45.0);
+  const auto later_negative = positive.next_turn_deg(22.5);
+  ASSERT_TRUE(later_negative.has_value());
+  EXPECT_DOUBLE_EQ(*later_negative, 45.0);
+  EXPECT_EQ(positive.sweep_direction(), 1);
+
+  // First camera delta positive = first product suggestion negative: the whole sweep is -45.
+  inspect::StepLedger negative;
+  const auto first_negative = negative.next_turn_deg(22.5);
+  ASSERT_TRUE(first_negative.has_value());
+  EXPECT_DOUBLE_EQ(*first_negative, -45.0);
+  const auto later_positive = negative.next_turn_deg(-22.5);
+  ASSERT_TRUE(later_positive.has_value());
+  EXPECT_DOUBLE_EQ(*later_positive, -45.0);
+  EXPECT_EQ(negative.sweep_direction(), -1);
+
+  // The magnitude of the first suggestion never shrinks the step.
+  inspect::StepLedger registered;
+  const auto moderate = registered.next_turn_deg(-30.0);
   ASSERT_TRUE(moderate.has_value());
-  EXPECT_DOUBLE_EQ(*moderate, 30.0);
+  EXPECT_DOUBLE_EQ(*moderate, 45.0);
 }
 
-TEST(InspectStationLedger, MissingOrTooSmallGuidanceTakesTheFullDefaultStep)
+TEST(InspectStationLedger, MissingZeroOrNonFiniteFirstGuidanceDefaultsPositive)
 {
+  for (const auto first : {std::optional<double>(), std::optional<double>(0.0),
+      std::optional<double>(std::numeric_limits<double>::quiet_NaN())})
+  {
+    inspect::StepLedger ledger;
+    const auto turn = ledger.next_turn_deg(first);
+    ASSERT_TRUE(turn.has_value());
+    EXPECT_DOUBLE_EQ(*turn, 45.0);
+    EXPECT_EQ(ledger.sweep_direction(), 1);
+  }
+
+  inspect::StepLedgerConfig negative_default;
+  negative_default.default_direction = -1;
+  inspect::StepLedger default_negative(negative_default);
+  const auto turn = default_negative.next_turn_deg(std::nullopt);
+  ASSERT_TRUE(turn.has_value());
+  EXPECT_DOUBLE_EQ(*turn, -45.0);
+}
+
+TEST(InspectStationLedger, EightStepsAlwaysCoverThreeHundredSixtyDegreesNet)
+{
+  // The live sweep suggestions (product degrees) that used to yield 299.28 degrees:
+  // 45, 45, 45, 45, 26, 22.5, -25.8, -45. The camera delta is their negation. The first
+  // suggestion is positive, so every step is +45 and the mixed later signs are ignored.
+  const double camera_deltas[] = {-45.0, -45.0, -45.0, -45.0, -26.0, -22.5, 25.8, 45.0};
   inspect::StepLedger ledger;
-  const auto missing = ledger.next_turn_deg(std::nullopt);
-  ASSERT_TRUE(missing.has_value());
-  EXPECT_DOUBLE_EQ(*missing, 45.0);
-  const auto too_small = ledger.next_turn_deg(-2.0);
-  ASSERT_TRUE(too_small.has_value());
-  EXPECT_DOUBLE_EQ(*too_small, 45.0);
-  const auto not_finite = ledger.next_turn_deg(std::numeric_limits<double>::quiet_NaN());
-  ASSERT_TRUE(not_finite.has_value());
-  EXPECT_DOUBLE_EQ(*not_finite, 45.0);
+  for (const double delta : camera_deltas) {
+    const auto turn = ledger.next_turn_deg(delta);
+    ASSERT_TRUE(turn.has_value());
+    EXPECT_DOUBLE_EQ(*turn, 45.0);
+    ledger.note_turn(*turn);
+    (void)ledger.record(inspect::ObservationVerdict::kPending);
+  }
+  EXPECT_DOUBLE_EQ(ledger.accumulated_turn_deg(), 360.0);
+  EXPECT_FALSE(ledger.can_turn());
+
+  // A negative first suggestion sweeps -45 every step; the net magnitude is still 360.
+  const double negative_deltas[] = {45.0, 45.0, 26.0, 22.5, -25.8, -45.0, 45.0, 45.0};
+  inspect::StepLedger negative;
+  for (const double delta : negative_deltas) {
+    const auto turn = negative.next_turn_deg(delta);
+    ASSERT_TRUE(turn.has_value());
+    EXPECT_DOUBLE_EQ(*turn, -45.0);
+    negative.note_turn(*turn);
+    (void)negative.record(inspect::ObservationVerdict::kPending);
+  }
+  EXPECT_DOUBLE_EQ(negative.accumulated_turn_deg(), 360.0);
+  EXPECT_FALSE(negative.can_turn());
 }
 
 TEST(InspectStationLedger, UnresolvedEndsTheSweepWithoutFurtherTurns)
@@ -202,6 +254,19 @@ TEST(InspectStationLedger, ARefreshReleasesOnlyOnANewerStationLookVerdict)
   EXPECT_TRUE(inspect::refresh_verdict_released(200, kSince, {"station_look", "geometry"}));
   EXPECT_FALSE(inspect::refresh_verdict_released(
     200, kSince, {"station_look", "station_placed_hint"}));
+}
+
+TEST(InspectStationLedger, APlaceIsRetriedOnlyWhenNotRetrackedAndTheGateFailed)
+{
+  // One bounded retry after REPLACED_NOT_RETRACKED whose pad gate failed.
+  EXPECT_TRUE(inspect::place_retry_allowed(true, true, false, false, 0U, 1U));
+  // A good gate, a held product, a stranded reservation, or an exhausted budget: no retry.
+  EXPECT_FALSE(inspect::place_retry_allowed(true, false, false, false, 0U, 1U));
+  EXPECT_FALSE(inspect::place_retry_allowed(false, true, false, false, 0U, 1U));
+  EXPECT_FALSE(inspect::place_retry_allowed(true, true, true, false, 0U, 1U));
+  EXPECT_FALSE(inspect::place_retry_allowed(true, true, false, true, 0U, 1U));
+  EXPECT_FALSE(inspect::place_retry_allowed(true, true, false, false, 1U, 1U));
+  EXPECT_FALSE(inspect::place_retry_allowed(true, true, false, false, 0U, 0U));
 }
 
 TEST(InspectStationLedger, ATurnIsRetriedOnlyWhenUnchangedAndNotHeld)

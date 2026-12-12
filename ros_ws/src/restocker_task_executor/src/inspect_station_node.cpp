@@ -107,9 +107,11 @@ InspectStationNode::InspectStationNode(const rclcpp::NodeOptions & options)
   observation_poll_ = std::chrono::milliseconds(declare("observation_poll_ms", 100));
   max_turn_retries_ = static_cast<std::uint32_t>(declare(
       "max_turn_retries", static_cast<std::int64_t>(1)));
+  max_place_retries_ = static_cast<std::uint32_t>(declare(
+      "max_place_retries", static_cast<std::int64_t>(1)));
   if (!(fallback_product_half_height_m_ >= 0.0) || !(confirm_claim_radius_m_ > 0.0) ||
     look_timeout_.count() <= 0 || turn_server_wait_.count() < 0 ||
-    observation_poll_.count() <= 0 || max_turn_retries_ > 1U)
+    observation_poll_.count() <= 0 || max_turn_retries_ > 1U || max_place_retries_ > 1U)
   {
     throw std::invalid_argument("inspect station look parameters are invalid");
   }
@@ -121,11 +123,12 @@ InspectStationNode::InspectStationNode(const rclcpp::NodeOptions & options)
     declare("maximum_accumulated_turn_deg", inspect_station::kMaximumAccumulatedTurnDeg);
   ledger.maximum_turn_per_step_deg =
     declare("maximum_turn_per_step_deg", inspect_station::kMaximumTurnPerStepDeg);
-  ledger.minimum_turn_guidance_deg =
-    declare("minimum_turn_guidance_deg", inspect_station::kMinimumTurnGuidanceDeg);
+  ledger.default_direction = static_cast<int>(declare(
+      "sweep_default_direction", static_cast<std::int64_t>(1)));
   if (ledger.maximum_steps == 0U || !(ledger.maximum_accumulated_turn_deg > 0.0) ||
     !(ledger.maximum_turn_per_step_deg > 0.0) ||
-    !(ledger.maximum_turn_per_step_deg <= 45.0) || !(ledger.minimum_turn_guidance_deg >= 0.0))
+    !(ledger.maximum_turn_per_step_deg <= 45.0) ||
+    (ledger.default_direction != 1 && ledger.default_direction != -1))
   {
     throw std::invalid_argument("inspect station step bounds are invalid");
   }
@@ -401,7 +404,7 @@ void InspectStationNode::execute(
     product_half_height_m(*reference_observation) : fallback_product_half_height_m_;
 
   // Place (turn 0) on the station.
-  const TurnCycle placed = run_turn_cycle(
+  TurnCycle placed = run_turn_cycle(
     goal.source_object_id, goal.anchor_lane_id, 0.0,
     TurnReplace::Goal::SURFACE_INSPECTION_STATION);
   if (placed.stopped_by_cancel || stop_requested()) {
@@ -421,10 +424,47 @@ void InspectStationNode::execute(
     return;
   }
 
-  const double first_look_x = placed.has_set_down ? placed.set_down_x : pad_x_m_;
-  const double first_look_y = placed.has_set_down ? placed.set_down_y : pad_y_m_;
+  double first_look_x = placed.has_set_down ? placed.set_down_x : pad_x_m_;
+  double first_look_y = placed.has_set_down ? placed.set_down_y : pad_y_m_;
   LookResult look_result = station_look(
     goal.source_object_id, first_look_x, first_look_y, origin_x, origin_y, half_height);
+  std::uint32_t place_retries = 0U;
+  while (look_result.aborted && look_result.pad_gate_failed &&
+    inspect_station::place_retry_allowed(
+      placed.outcome == TurnReplace::Result::OUTCOME_REPLACED_NOT_RETRACKED,
+      look_result.pad_gate_failed, placed.object_held, placed.reservation_active,
+      place_retries, max_place_retries_))
+  {
+    ++place_retries;
+    RCLCPP_WARN(
+      node_->get_logger(),
+      "place ended replaced_not_retracked and the world state did not put the product on the "
+      "pad; retrying the place once (%u/%u) before aborting", place_retries,
+      max_place_retries_);
+    placed = run_turn_cycle(
+      goal.source_object_id, goal.anchor_lane_id, 0.0,
+      TurnReplace::Goal::SURFACE_INSPECTION_STATION);
+    if (placed.stopped_by_cancel || stop_requested()) {
+      stop_aborted("inspection canceled while retrying the place");
+      return;
+    }
+    if (placed.unavailable) {
+      stop_aborted(placed.detail);
+      return;
+    }
+    if (!good_station_cycle(placed)) {
+      stop_aborted(
+        placed.reservation_active ?
+        "the place retry left an active reservation (stranded): " + placed.detail :
+        "the place retry did not finish cleanly (outcome " +
+        std::to_string(static_cast<unsigned>(placed.outcome)) + "): " + placed.detail);
+      return;
+    }
+    first_look_x = placed.has_set_down ? placed.set_down_x : pad_x_m_;
+    first_look_y = placed.has_set_down ? placed.set_down_y : pad_y_m_;
+    look_result = station_look(
+      goal.source_object_id, first_look_x, first_look_y, origin_x, origin_y, half_height);
+  }
   if (look_result.aborted) {
     stop_aborted(look_result.detail);
     return;
@@ -1013,6 +1053,7 @@ InspectStationNode::LookResult InspectStationNode::station_look(
     source_object_id, x, y, origin_x, origin_y, product_half_height_m);
   if (!confirm_pad_world_state(source_object_id, x, y, target_z, detail)) {
     result.aborted = true;
+    result.pad_gate_failed = true;
     result.detail = detail;
     cancel_station_target(source_object_id);
     return result;

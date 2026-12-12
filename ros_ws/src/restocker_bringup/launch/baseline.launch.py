@@ -445,8 +445,13 @@ def generate_launch_description() -> LaunchDescription:
                 "pad_settle_s": 3.0,
                 "pad_gate_timeout_s": 10.0,
                 # One re-approach after a turn proves the product unchanged (B9); held or
-                # displaced cycles are never retried.
+                # displaced cycles are never retried. One place retry after a not-retracked
+                # place whose pad gate failed (B12); never held/active-reservation.
                 "max_turn_retries": 1,
+                "max_place_retries": 1,
+                # The sweep is one direction for all 8 steps; the first look's suggestion selects
+                # it, and a missing/zero first suggestion uses this default (+1 product turn).
+                "sweep_default_direction": 1,
                 # Unknown-class station sources are intentionally not enabled:
                 # turn_replace's station.unknown_source_radius_m/height_m stay unset, so an
                 # Unknown-class front is refused before motion. Known-class unnameable products

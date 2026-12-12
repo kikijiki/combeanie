@@ -22,8 +22,25 @@ namespace
 
 }  // namespace
 
+const char * to_string(TurnReplaceSurface surface) noexcept
+{
+  switch (surface) {
+    case TurnReplaceSurface::kTray: return "tray";
+    case TurnReplaceSurface::kInspectionStation: return "inspection_station";
+    case TurnReplaceSurface::kDiscard: return "discard";
+  }
+  return "unknown";
+}
+
 std::optional<std::string> validate_turn_request(
   double turn_deg, double forward_m, const TurnReplaceGeometryConfig & config)
+{
+  return validate_turn_request(turn_deg, forward_m, config, config.surface);
+}
+
+std::optional<std::string> validate_turn_request(
+  double turn_deg, double forward_m, const TurnReplaceGeometryConfig & config,
+  TurnReplaceSurface surface)
 {
   if (!std::isfinite(turn_deg) || !std::isfinite(forward_m)) {
     return "turn and forward distance must be finite";
@@ -35,9 +52,18 @@ std::optional<std::string> validate_turn_request(
         << " deg limit of one cycle";
     return out.str();
   }
-  if (forward_m < config.minimum_forward_m || forward_m > config.maximum_forward_m) {
+  if (surface == TurnReplaceSurface::kDiscard && std::abs(turn_deg) > 1.0e-9) {
     std::ostringstream out;
-    out << "forward distance " << forward_m << " m is outside [" << config.minimum_forward_m << ", "
+    out << "the discard surface is not turned (got " << turn_deg << " deg)";
+    return out.str();
+  }
+  // A fixed surface is turned in place: the target is its centre from config, and a minimum
+  // forward carry would walk the product off the pad or into a wall one step at a time.
+  const double minimum_forward =
+    surface == TurnReplaceSurface::kTray ? config.minimum_forward_m : 0.0;
+  if (forward_m < minimum_forward || forward_m > config.maximum_forward_m) {
+    std::ostringstream out;
+    out << "forward distance " << forward_m << " m is outside [" << minimum_forward << ", "
         << config.maximum_forward_m << "] m";
     return out.str();
   }
@@ -50,7 +76,9 @@ std::optional<TurnReplacePoses> build_turn_replace_poses(
   const TurnReplaceGeometryConfig & config)
 {
   if (!finite_pose(world_from_grasp_tool0) || !finite_pose(tool0_from_grasp_center) ||
-    !std::isfinite(turn_rad))
+    !std::isfinite(turn_rad) ||
+    (config.set_down_target_xy && !config.set_down_target_xy->allFinite()) ||
+    (config.set_down_base_z_m && !std::isfinite(*config.set_down_base_z_m)))
   {
     return std::nullopt;
   }
@@ -78,10 +106,47 @@ std::optional<TurnReplacePoses> build_turn_replace_poses(
       return moved;
     };
 
-  const Eigen::Isometry3d lifted_center = shifted(grasp_center, config.lift_m * up);
+  Eigen::Isometry3d lifted_center = shifted(grasp_center, config.lift_m * up);
+  if (config.set_down_base_z_m) {
+    // A fixed surface may stand above the product's current support (the pad is 18 cm above the
+    // tray). The carry must rise over it before it moves sideways; otherwise the descent to the
+    // set-down would be an upward move through the pad.
+    const double carry_z = *config.set_down_base_z_m + config.lift_m;
+    if (lifted_center.translation().z() < carry_z) {
+      lifted_center.translation().z() = carry_z;
+    }
+  }
   poses.lift = at(lifted_center);
-  const Eigen::Isometry3d forward_center =
-    shifted(lifted_center, config.forward_m * toward_robot);
+  // A fixed surface's centre is carried to directly; the tray keeps the forward carry.
+  Eigen::Isometry3d forward_center = lifted_center;
+  if (config.set_down_target_xy) {
+    forward_center.translation().head<2>() = *config.set_down_target_xy;
+  } else {
+    forward_center = shifted(lifted_center, config.forward_m * toward_robot);
+  }
+  if (config.surface == TurnReplaceSurface::kDiscard) {
+    // A lateral line straight from the grasp sweeps the closed fingers through the product, which
+    // the pre-grasp continuation still holds in the planning scene. Retract along the approach
+    // first, then slide, then advance onto the target (the staged carry's order).
+    const Eigen::Vector2d p0 = lifted_center.translation().head<2>();
+    const Eigen::Vector2d target_xy = forward_center.translation().head<2>();
+    const Eigen::Vector2d toward(toward_robot.x(), toward_robot.y());
+    const Eigen::Vector2d lateral(-toward.y(), toward.x());
+    const double t0 = p0.dot(toward);
+    const double t_target = target_xy.dot(toward);
+    const double t1 = std::max(t0 + config.discard_carry_retract_m, t_target);
+    const Eigen::Vector2d retract_xy = p0 + toward * (t1 - t0);
+    const Eigen::Vector2d slide_xy =
+      retract_xy + lateral * (target_xy.dot(lateral) - p0.dot(lateral));
+    const auto at_xy = [&](const Eigen::Vector2d & xy) {
+        Eigen::Isometry3d centre = lifted_center;
+        centre.translation().head<2>() = xy;
+        return centre;
+      };
+    poses.carry_retract = at(at_xy(retract_xy));
+    poses.carry_slide = at(at_xy(slide_xy));
+    forward_center = at_xy(target_xy);
+  }
   poses.forward = at(forward_center);
 
   // Turn about the vertical axis through the grasp centre.
@@ -90,11 +155,22 @@ std::optional<TurnReplacePoses> build_turn_replace_poses(
     forward_center.linear();
   poses.turned = at(turned_center);
 
-  const Eigen::Isometry3d set_down_center =
-    shifted(turned_center, (config.set_down_clearance_m - config.lift_m) * up);
+  const double set_down_clearance = config.surface == TurnReplaceSurface::kDiscard ?
+    config.discard_drop_clearance_m : config.set_down_clearance_m;
+  Eigen::Isometry3d set_down_center;
+  if (config.surface == TurnReplaceSurface::kTray && !config.set_down_base_z_m) {
+    // The shipped tray arithmetic, unchanged bit for bit.
+    set_down_center = shifted(turned_center, (config.set_down_clearance_m - config.lift_m) * up);
+  } else {
+    set_down_center = turned_center;
+    set_down_center.translation().z() =
+      config.set_down_base_z_m.value_or(grasp_center.translation().z()) + set_down_clearance;
+  }
   poses.descended = at(set_down_center);
   const Eigen::Vector3d turned_approach = turned_center.linear().col(2);
-  poses.retreat = shifted(poses.descended, -config.retreat_m * turned_approach);
+  poses.retreat = config.surface == TurnReplaceSurface::kDiscard ?
+    shifted(poses.descended, config.retreat_m * up) :
+    shifted(poses.descended, -config.retreat_m * turned_approach);
 
   poses.return_over = poses.lift;
   poses.return_descended = shifted(poses.grasp, config.set_down_clearance_m * up);
@@ -103,13 +179,27 @@ std::optional<TurnReplacePoses> build_turn_replace_poses(
   poses.set_down_approach_xy = Eigen::Vector2d(turned_approach.x(), turned_approach.y()).normalized();
   poses.original_xy = grasp_center.translation().head<2>();
   poses.target_xy = forward_center.translation().head<2>();
-  const bool all_finite = finite_pose(poses.lift) && finite_pose(poses.forward) &&
+  const bool all_finite = finite_pose(poses.lift) && finite_pose(poses.carry_retract) &&
+    finite_pose(poses.carry_slide) && finite_pose(poses.forward) &&
     finite_pose(poses.turned) && finite_pose(poses.descended) && finite_pose(poses.retreat) &&
     finite_pose(poses.return_descended) && finite_pose(poses.return_retreat);
   if (!all_finite) {
     return std::nullopt;
   }
   return poses;
+}
+
+std::optional<TurnReplacePoses> refresh_turn_replace_poses(
+  const Eigen::Isometry3d & world_from_grasp_tool0,
+  const Eigen::Isometry3d & tool0_from_grasp_center, const Eigen::Vector3d & translation,
+  double turn_rad, const TurnReplaceGeometryConfig & config)
+{
+  if (!translation.allFinite()) {
+    return std::nullopt;
+  }
+  Eigen::Isometry3d shifted = world_from_grasp_tool0;
+  shifted.translation() += translation;
+  return build_turn_replace_poses(shifted, tool0_from_grasp_center, turn_rad, config);
 }
 
 SpotCheck check_target_spot(
@@ -220,6 +310,121 @@ SpotCheck check_set_down(
   return spot;
 }
 
+namespace
+{
+
+// The smallest distance from the footprint's edge to any face of a rectangular surface.
+[[nodiscard]] double nearest_surface_edge(
+  const Eigen::Vector2d & target_xy, double radius_m, const Eigen::AlignedBox2d & bounds)
+{
+  double nearest = std::numeric_limits<double>::infinity();
+  nearest = std::min(nearest, target_xy.x() - radius_m - bounds.min().x());
+  nearest = std::min(nearest, bounds.max().x() - (target_xy.x() + radius_m));
+  nearest = std::min(nearest, target_xy.y() - radius_m - bounds.min().y());
+  nearest = std::min(nearest, bounds.max().y() - (target_xy.y() + radius_m));
+  return nearest;
+}
+
+[[nodiscard]] bool usable_surface(
+  const Eigen::Vector2d & target_xy, double radius_m, const Eigen::AlignedBox2d & bounds)
+{
+  return target_xy.allFinite() && std::isfinite(radius_m) && radius_m > 0.0 &&
+         !bounds.isEmpty() && bounds.min().allFinite() && bounds.max().allFinite();
+}
+
+}  // namespace
+
+SpotCheck check_station_spot(
+  const Eigen::Vector2d & target_xy, double radius_m, const std::vector<TrayFootprint> & others,
+  const Eigen::AlignedBox2d & pad_bounds, const TurnReplaceGeometryConfig & config)
+{
+  SpotCheck check;
+  if (!usable_surface(target_xy, radius_m, pad_bounds)) {
+    check.verdict = SpotVerdict::kInvalid;
+    check.detail = "target spot, product radius or pad bounds are not usable";
+    return check;
+  }
+  const double nearest_edge = nearest_surface_edge(target_xy, radius_m, pad_bounds);
+  if (nearest_edge < config.surface_edge_margin_m) {
+    check.verdict = SpotVerdict::kEdgeMargin;
+    check.margin_m = nearest_edge;
+    std::ostringstream out;
+    out << "target spot keeps " << nearest_edge << " m to the pad edge, less than the "
+        << config.surface_edge_margin_m << " m required";
+    check.detail = out.str();
+    return check;
+  }
+  // A pad is always empty: no product other than the one in hand may stand on or overlap it. A
+  // product merely near the pad is not an obstacle (there is no neighbour gap rule on a pad).
+  double nearest_object = std::numeric_limits<double>::infinity();
+  std::string nearest_id;
+  for (const auto & other : others) {
+    const Eigen::Vector2d clamped =
+      other.center.cwiseMax(pad_bounds.min()).cwiseMin(pad_bounds.max());
+    const double gap = (other.center - clamped).norm() - other.radius_m;
+    if (gap < nearest_object) {
+      nearest_object = gap;
+      nearest_id = other.id;
+    }
+  }
+  if (nearest_object < 0.0) {
+    check.verdict = SpotVerdict::kOccupied;
+    check.margin_m = nearest_object;
+    std::ostringstream out;
+    out << "the pad is not empty: product " << nearest_id << " overlaps it by "
+        << -nearest_object << " m";
+    check.detail = out.str();
+    return check;
+  }
+  check.verdict = SpotVerdict::kFree;
+  check.margin_m = std::min(nearest_edge, nearest_object);
+  return check;
+}
+
+SpotCheck check_discard_spot(
+  const Eigen::Vector2d & target_xy, double radius_m, const Eigen::AlignedBox2d & cavity_bounds,
+  const TurnReplaceGeometryConfig & config)
+{
+  SpotCheck check;
+  if (!usable_surface(target_xy, radius_m, cavity_bounds)) {
+    check.verdict = SpotVerdict::kInvalid;
+    check.detail = "target spot, product radius or discard cavity bounds are not usable";
+    return check;
+  }
+  const double nearest_edge = nearest_surface_edge(target_xy, radius_m, cavity_bounds);
+  if (nearest_edge < config.surface_edge_margin_m) {
+    check.verdict = SpotVerdict::kEdgeMargin;
+    check.margin_m = nearest_edge;
+    std::ostringstream out;
+    out << "target spot keeps " << nearest_edge << " m to the discard box wall, less than the "
+        << config.surface_edge_margin_m << " m required";
+    check.detail = out.str();
+    return check;
+  }
+  // A bin fills, so there is no occupancy rule: only the wall clearance decides.
+  check.verdict = SpotVerdict::kFree;
+  check.margin_m = nearest_edge;
+  return check;
+}
+
+SpotCheck check_target_surface(
+  const TurnReplacePoses & poses, double radius_m, const std::vector<TrayFootprint> & others,
+  const Eigen::AlignedBox2d & surface_bounds, const TurnReplaceGeometryConfig & config)
+{
+  switch (config.surface) {
+    case TurnReplaceSurface::kTray:
+      return check_set_down(poses, radius_m, others, surface_bounds, config);
+    case TurnReplaceSurface::kInspectionStation:
+      return check_station_spot(poses.target_xy, radius_m, others, surface_bounds, config);
+    case TurnReplaceSurface::kDiscard:
+      return check_discard_spot(poses.target_xy, radius_m, surface_bounds, config);
+  }
+  SpotCheck check;
+  check.verdict = SpotVerdict::kInvalid;
+  check.detail = "unknown target surface";
+  return check;
+}
+
 SetDownSearch choose_set_down(
   const Eigen::Isometry3d & world_from_grasp_tool0,
   const Eigen::Isometry3d & tool0_from_grasp_center, double turn_rad, double preferred_forward_m,
@@ -309,7 +514,8 @@ std::optional<StagingPoses> build_staging_poses(
   double aisle_t, double turn_rad, const StagingConfig & config)
 {
   if (!finite_pose(world_from_grasp_tool0) || !finite_pose(tool0_from_grasp_center) ||
-    !spot_xy.allFinite() || !std::isfinite(aisle_t) || !std::isfinite(turn_rad))
+    !spot_xy.allFinite() || !std::isfinite(aisle_t) || !std::isfinite(turn_rad) ||
+    (config.base.set_down_base_z_m && !std::isfinite(*config.base.set_down_base_z_m)))
   {
     return std::nullopt;
   }
@@ -349,7 +555,8 @@ std::optional<StagingPoses> build_staging_poses(
   poses.slide = at(p2, z_up, r0);
   poses.advance = at(p3, z_up, r0);
   poses.turned = at(p3, z_up, r_turned);
-  const double z_down = z0 + config.base.set_down_clearance_m;
+  const double z_down =
+    config.base.set_down_base_z_m.value_or(z0) + config.base.set_down_clearance_m;
   poses.descended = at(p3, z_down, r_turned);
   poses.retreat = at(p3 - config.retreat_m * rotate_planar(approach_xy, turn_rad), z_down, r_turned);
   poses.return_descended = at(p0, z_down, r0);

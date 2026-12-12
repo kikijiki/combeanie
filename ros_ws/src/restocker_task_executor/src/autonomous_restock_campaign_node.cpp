@@ -52,13 +52,16 @@
 #include <rclcpp/executors/multi_threaded_executor.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_action/rclcpp_action.hpp>
+#include <restocker_interfaces/action/inspect_on_station.hpp>
 #include <restocker_interfaces/action/restock_product.hpp>
 #include <restocker_interfaces/action/survey_lane.hpp>
 #include <restocker_interfaces/action/survey_tray.hpp>
 #include <restocker_interfaces/action/survey_viewpoint.hpp>
 #include <restocker_interfaces/msg/autonomous_restock_campaign_status.hpp>
 #include <restocker_interfaces/msg/restock_coordinator_status.hpp>
+#include <restocker_interfaces/msg/object_observation.hpp>
 #include <restocker_interfaces/msg/tray_station_acquisition.hpp>
+#include <restocker_interfaces/msg/tray_product_replaced.hpp>
 #include <restocker_interfaces/srv/get_world_state.hpp>
 #include <restocker_perception/survey_stations.hpp>
 #include <restocker_world_state/ros_conversions.hpp>
@@ -67,6 +70,7 @@
 #include "restocker_task_executor/action_client_finality.hpp"
 #include "restocker_task_executor/campaign_confirm_report.hpp"
 #include "restocker_task_executor/campaign_motion_evidence.hpp"
+#include "restocker_task_executor/inspect_station_ledger.hpp"
 #include "restocker_task_executor/manipulation_geometry.hpp"
 #include "restocker_task_executor/recovery_classification.hpp"
 #include "restocker_task_executor/scene_geometry.hpp"
@@ -81,6 +85,7 @@ namespace
 {
 
 using namespace std::chrono_literals;
+using InspectOnStation = restocker_interfaces::action::InspectOnStation;
 using RestockProduct = restocker_interfaces::action::RestockProduct;
 using SurveyLane = restocker_interfaces::action::SurveyLane;
 using SurveyTray = restocker_interfaces::action::SurveyTray;
@@ -187,6 +192,30 @@ public:
     survey_turn_budget_s_ = parameter<double>("survey_turn_budget_s", 240.0);
     if (survey_max_turns_ < 0 || survey_max_turns_ > 3 || !(survey_turn_budget_s_ >= 0.0)) {
       throw std::invalid_argument("survey_max_turns_per_product must be in [0, 3]");
+    }
+    // CMB-126: the inspection-station divert at an identity-unresolved refutation. Off by default
+    // so a composition without the station node behaves exactly as before; the action is only
+    // called when the switch is on. The budget is monotone per run, like max_ncp_resurveys.
+    inspect_station_enabled_ = parameter<bool>("inspect_station", false);
+    inspect_station_action_name_ =
+      parameter("inspect_station_action_name", std::string("/inspect_on_station"));
+    station_refresh_topic_ =
+      parameter("station_refresh_topic", std::string("/inspect_station/refresh_look"));
+    station_observation_topic_ =
+      parameter("station_observation_topic", std::string("/perception/object_observations"));
+    max_station_inspections_ = parameter<std::int64_t>("max_station_inspections", 2);
+    if (max_station_inspections_ < 0) {
+      throw std::invalid_argument("max_station_inspections must not be negative");
+    }
+    station_refresh_timeout_ =
+      seconds_parameter("station_refresh_timeout_sec", 45.0, false);
+    // One station cycle is up to eight bounded turns, each a full pick/turn/set-down; the
+    // campaign's ordinary action timeout is sized for one goal, not a whole sweep.
+    inspect_station_timeout_ =
+      seconds_parameter("inspect_station_timeout_sec", 1200.0, false);
+    if (inspect_station_enabled_ && inspect_station_action_name_.empty()) {
+      throw std::invalid_argument(
+              "inspect_station_action_name must not be empty when inspect_station is on");
     }
     // Milestone 10 §6 rung 3 (Card 052): how many attempts one lane gets per cycle before
     // rung 5 skips it for this cycle. The same value bounds one tray station's recoverable
@@ -327,6 +356,30 @@ public:
     viewpoint_client_ =
       rclcpp_action::create_client<SurveyViewpoint>(node_, recovery_viewpoint_action_name_);
     restock_client_ = rclcpp_action::create_client<RestockProduct>(node_, restock_action_name_);
+    // The station client exists only when the divert is enabled: a disabled composition has no
+    // dependency on the station node at all.
+    if (inspect_station_enabled_) {
+      inspect_station_client_ =
+        rclcpp_action::create_client<InspectOnStation>(node_, inspect_station_action_name_);
+      inspect_station_cancel_client_ =
+        create_goal_cancel_client(*node_, inspect_station_action_name_);
+      station_refresh_publisher_ =
+        node_->create_publisher<restocker_interfaces::msg::TrayProductReplaced>(
+        station_refresh_topic_, rclcpp::QoS(rclcpp::KeepLast(10)).reliable());
+      station_observation_subscription_ =
+        node_->create_subscription<restocker_interfaces::msg::ObjectObservation>(
+        station_observation_topic_, rclcpp::QoS(rclcpp::KeepLast(50)).reliable(),
+        [this](restocker_interfaces::msg::ObjectObservation::ConstSharedPtr message) {
+          if (!message) {
+            return;
+          }
+          const std::int64_t stamp_ns =
+            rclcpp::Time(message->header.stamp).nanoseconds();
+          std::scoped_lock lock(station_verdict_mutex_);
+          station_verdicts_[message->source_object_id] =
+            StationVerdictSample{stamp_ns, message->identity_evidence_kinds};
+        });
+    }
     // Cancel by goal ID for a goal whose result was not a delivered terminal (Card 070): the
     // action clients forget such a goal, so they cannot cancel it through its handle.
     shelf_survey_cancel_client_ = create_goal_cancel_client(*node_, shelf_survey_action_name_);
@@ -427,6 +480,8 @@ private:
     std::uint8_t outcome{SurveyTray::Result::OUTCOME_UNSET};
     std::string detail;
     std::optional<geometry_msgs::msg::Point> refuted_position;
+    // CMB-126: the refuted product's source identity, so the station divert can name it.
+    std::optional<std::string> refuted_source_object_id;
     // CMB-117: why a refutation happened, and the close views it took.
     std::uint8_t refutation{SurveyTray::Result::REFUTATION_NONE};
     std::uint32_t close_views{0U};
@@ -1829,8 +1884,151 @@ private:
       marked.y = wrapped.result->selected_candidate.pose.pose.position.y;
       marked.z = wrapped.result->selected_candidate.pose.pose.position.z;
       outcome.refuted_position = marked;
+      if (!wrapped.result->selected_candidate.source_object_id.empty()) {
+        outcome.refuted_source_object_id =
+          wrapped.result->selected_candidate.source_object_id;
+      }
     }
     return outcome;
+  }
+
+  // CMB-126: one inspection-station cycle. The station node owns the place/turn/look/discard
+  // sequencing; the campaign only names the product, its anchor-only lane and whether the box is
+  // the last resort. A completed result's outcome is the verdict; ABORTED returns the product to
+  // the caller's fallback (today's run-long human mark). No lane is ever credited.
+  struct InspectOutcome
+  {
+    bool completed{false};
+    std::uint8_t outcome{InspectOnStation::Result::OUTCOME_UNSET};
+    std::string detail;
+    std::string sku;
+    std::uint32_t steps{0U};
+    float accumulated_turn_deg{0.0F};
+    std::uint32_t pending_views{0U};
+  };
+
+  [[nodiscard]] InspectOutcome inspect_on_station(
+    const std::string & source_object_id, const std::string & anchor_lane_id)
+  {
+    InspectOutcome outcome;
+    if (!inspect_station_client_) {
+      outcome.detail = "the inspection station client is not configured";
+      return outcome;
+    }
+    if (std::string refusal; motion_send_refused(refusal)) {
+      outcome.detail = "inspection not sent: " + refusal;
+      return outcome;
+    }
+    if (!wait_for_server(inspect_station_client_, inspect_station_action_name_)) {
+      outcome.detail = "the inspection station server was unavailable";
+      return outcome;
+    }
+    InspectOnStation::Goal goal;
+    goal.source_object_id = source_object_id;
+    goal.anchor_lane_id = anchor_lane_id;
+    goal.discard_if_unmatched = true;
+    auto accepted = inspect_station_client_->async_send_goal(goal);
+    if (!wait_for_future(accepted, inspect_station_timeout_)) {
+      // The goal may have been admitted without an answer. The station node accepts one goal at
+      // a time, so a later inspection is rejected rather than overlapping this one; the campaign
+      // treats this call as an abort and falls back to the run-long human mark.
+      outcome.detail = "inspection timed out before admission";
+      return outcome;
+    }
+    const auto handle = accepted.get();
+    if (!handle) {
+      outcome.detail = "inspection was rejected";
+      return outcome;
+    }
+    auto completed = inspect_station_client_->async_get_result(handle);
+    if (!wait_for_future(completed, inspect_station_timeout_)) {
+      (void)inspect_station_client_->async_cancel_goal(handle);
+      outcome.detail = "inspection timed out and was canceled";
+      return outcome;
+    }
+    const auto wrapped = completed.get();
+    if (!inspect_station_cancel_client_) {
+      outcome.detail = "the inspection station cancel client is not configured";
+      return outcome;
+    }
+    if (!accept_delivered_terminal_or_cancel(
+        static_cast<std::int8_t>(wrapped.code), handle->get_goal_id(),
+        *inspect_station_cancel_client_))
+    {
+      outcome.detail = "inspection returned no terminal result (code " +
+        std::to_string(static_cast<int>(wrapped.code)) + ") and was canceled";
+      return outcome;
+    }
+    if (wrapped.code != rclcpp_action::ResultCode::SUCCEEDED || !wrapped.result) {
+      outcome.detail = "inspection ended without a result";
+      return outcome;
+    }
+    outcome.completed = true;
+    outcome.outcome = wrapped.result->outcome;
+    outcome.detail = wrapped.result->detail;
+    outcome.sku = wrapped.result->sku;
+    outcome.steps = wrapped.result->steps;
+    outcome.accumulated_turn_deg = wrapped.result->accumulated_turn_deg;
+    outcome.pending_views = wrapped.result->pending_views;
+    return outcome;
+  }
+
+  // CMB-126/B2: the station match is re-observed immediately before the pinned transfer. The
+  // boundary re-measure/lane re-survey (the normal tray path) can take tens of seconds and ages
+  // the station source out of the coordinator's selection horizon. This publishes a refresh
+  // request to the station node, which re-commands the pad confirm viewpoint and takes one more
+  // look, and waits for the look's own fresh verdict (not the pose hint) before returning.
+  [[nodiscard]] bool refresh_station_source(
+    const std::string & source_object_id, std::string & detail)
+  {
+    if (!station_refresh_publisher_) {
+      detail = "the station refresh publisher is not configured";
+      return false;
+    }
+    const std::int64_t requested_ns = node_->now().nanoseconds();
+    restocker_interfaces::msg::TrayProductReplaced request;
+    request.header.stamp = node_->now();
+    request.header.frame_id = kPlanningFrame;
+    request.source_object_id = source_object_id;
+    request.is_final = false;
+    station_refresh_publisher_->publish(request);
+    RCLCPP_INFO(
+      node_->get_logger(),
+      "station match: requesting a fresh station re-look of '%s' before the pinned transfer",
+      source_object_id.c_str());
+    const auto deadline = std::chrono::steady_clock::now() + station_refresh_timeout_;
+    while (keep_running() && std::chrono::steady_clock::now() < deadline) {
+      bool released = false;
+      {
+        std::scoped_lock lock(station_verdict_mutex_);
+        const auto verdict = station_verdicts_.find(source_object_id);
+        if (verdict != station_verdicts_.end()) {
+          released = inspect_station::refresh_verdict_released(
+            verdict->second.stamp_ns, requested_ns,
+            verdict->second.identity_evidence_kinds);
+        }
+      }
+      if (released) {
+        // The verdict is already in the world state; re-measure so the pin resolves the stable
+        // source id from the same snapshot the coordinator will see at admission.
+        std::string measurement_error;
+        const auto fresh = measure_world(measurement_error);
+        if (fresh) {
+          set_last_measurement(*fresh);
+        } else {
+          RCLCPP_WARN(
+            node_->get_logger(),
+            "station re-look verdict arrived, but the pin snapshot failed (%s); using the "
+            "boundary measurement", measurement_error.c_str());
+        }
+        detail = "the station re-look published a fresh station_look verdict";
+        return true;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    }
+    detail = "the station re-look did not publish a fresh station_look verdict before the "
+      "transfer";
+    return false;
   }
 
   [[nodiscard]] std::optional<Measurement> measurement_snapshot()
@@ -2352,6 +2550,10 @@ private:
     // Set when this cycle's SURVEY_TRAY close-confirms a candidate: the transfer goal must
     // name exactly that product (Milestone 10 §1, Card 037). Empty = skip path, no pin.
     std::optional<std::string> confirmed_source;
+    // CMB-126: a station MATCH is the fresh look immediately before its transfer. The campaign
+    // sends the pinned goal before the boundary re-measure/lane re-survey, which otherwise takes
+    // long enough for the station source to age out of the coordinator's selection horizon.
+    bool confirmed_from_station = false;
     {
       const bool start_of_run = !initial_shelf_survey_done_;
       const std::vector<std::string> needing =
@@ -2523,13 +2725,95 @@ private:
               // used, never blocking: with only such stock left the survey finds no candidate
               // and the campaign idles as STOCK_EXHAUSTED.
               --attempts;
-              if (tray.refuted_position && !marked_for_human(*tray.refuted_position)) {
-                human_marks_.push_back(*tray.refuted_position);
+              bool leave_to_human = true;
+              // CMB-126: before the run-long mark, try the fixed inspection station: place the
+              // refuted front there, turn it in bounded steps and read it again. MATCH hands the
+              // product to the normal confirmed-transfer path; EXHAUSTED leaves it on the station
+              // for a human; DISCARDED removes it from stock; ABORTED falls back to today's mark.
+              if (inspect_station_enabled_ && tray.refuted_source_object_id && last_measurement_ &&
+                station_inspections_charged_ < max_station_inspections_)
+              {
+                std::string anchor_lane;
+                if (const auto slot = class_slot(tray_class); slot) {
+                  anchor_lane = last_measurement_->anchor_lane[*slot];
+                }
+                if (!anchor_lane.empty()) {
+                  ++station_inspections_charged_;
+                  RCLCPP_INFO(
+                    node_->get_logger(),
+                    "CONFIRM left '%s' unresolved: inspecting it on the station (attempt %" PRId64
+                    " of %" PRId64 ")", tray.refuted_source_object_id->c_str(),
+                    station_inspections_charged_, max_station_inspections_);
+                  const InspectOutcome inspected =
+                    inspect_on_station(*tray.refuted_source_object_id, anchor_lane);
+                  if (inspected.completed &&
+                    inspected.outcome == InspectOnStation::Result::OUTCOME_MATCH)
+                  {
+                    confirmed = true;
+                    back_survey_complete_ = true;
+                    confirmed_source = tray.refuted_source_object_id;
+                    confirmed_from_station = true;
+                    leave_to_human = false;
+                    const std::string sku_suffix =
+                      inspected.sku.empty() ? std::string() : (" as " + inspected.sku);
+                    RCLCPP_WARN(
+                      node_->get_logger(),
+                      "the station named '%s'%s after %u step(s): transferring it",
+                      tray.refuted_source_object_id->c_str(), sku_suffix.c_str(),
+                      inspected.steps);
+                    break;
+                  }
+                  if (inspected.completed &&
+                    inspected.outcome == InspectOnStation::Result::OUTCOME_DISCARDED)
+                  {
+                    // A full turn found no name and the product is in the fixed box: it is no
+                    // longer on the station to recover, so no run-long human mark is added.
+                    leave_to_human = false;
+                    RCLCPP_WARN(
+                      node_->get_logger(),
+                      "the station exhausted '%s' and discarded it: %s",
+                      tray.refuted_source_object_id->c_str(), inspected.detail.c_str());
+                  } else if (inspected.completed &&
+                    inspected.outcome == InspectOnStation::Result::OUTCOME_EXHAUSTED)
+                  {
+                    leave_to_human = true;
+                    RCLCPP_WARN(
+                      node_->get_logger(),
+                      "the station exhausted '%s' and it stays on the station: %s",
+                      tray.refuted_source_object_id->c_str(), inspected.detail.c_str());
+                  } else if (inspected.completed &&
+                    inspected.outcome == InspectOnStation::Result::OUTCOME_ABORTED)
+                  {
+                    leave_to_human = true;
+                    RCLCPP_WARN(
+                      node_->get_logger(),
+                      "the station inspection of '%s' aborted (%s): falling back to the human "
+                      "mark", tray.refuted_source_object_id->c_str(),
+                      inspected.detail.c_str());
+                  } else {
+                    leave_to_human = true;
+                    RCLCPP_WARN(
+                      node_->get_logger(),
+                      "the station inspection of '%s' ended without a result (%s): falling back "
+                      "to the human mark", tray.refuted_source_object_id->c_str(),
+                      inspected.detail.c_str());
+                  }
+                }
               }
-              RCLCPP_WARN(
-                node_->get_logger(),
-                "CONFIRM left a tray candidate to a human (%zu so far): %s",
-                human_marks_.size(), tray.detail.c_str());
+              if (leave_to_human) {
+                if (tray.refuted_position && !marked_for_human(*tray.refuted_position)) {
+                  human_marks_.push_back(*tray.refuted_position);
+                }
+                RCLCPP_WARN(
+                  node_->get_logger(),
+                  "CONFIRM left a tray candidate to a human (%zu so far): %s",
+                  human_marks_.size(), tray.detail.c_str());
+              } else {
+                RCLCPP_INFO(
+                  node_->get_logger(),
+                  "CONFIRM's identity-unresolved candidate was resolved by the station; the "
+                  "survey loop continues");
+              }
               break;
             }
             if (tray.refutation == SurveyTray::Result::REFUTATION_SKU_NOT_WANTED &&
@@ -2750,6 +3034,22 @@ private:
     }
     front_survey_complete_ = true;
 
+    // CMB-126/B2: a station source is re-observed after the boundary re-measure and lane
+    // re-survey, immediately before the pinned transfer. The fresh look is the pose proof the
+    // coordinator's source-age rule needs; the tray path has no refresh.
+    if (confirmed_from_station && confirmed_source) {
+      std::string refresh_detail;
+      if (!refresh_station_source(*confirmed_source, refresh_detail)) {
+        publish_status(
+          CampaignStatus::PHASE_BLOCKED, CampaignStatus::MODE_IDLE, true,
+          back_survey_complete_, &*last_measurement_,
+          "station match: " + refresh_detail +
+          "; the pinned transfer is not sent against a stale source");
+        return CycleOutcome::kBlocked;
+      }
+      RCLCPP_INFO(node_->get_logger(), "%s", refresh_detail.c_str());
+    }
+
     // Milestone 10 §1 confirmed-identity contract (Card 037): resolve this cycle's
     // confirmation to the world-state object the goal names. Unresolvable or defective
     // confirmations block the cycle — never fall back to an unpinned goal after a
@@ -2766,7 +3066,27 @@ private:
           "transferring an unconfirmed product");
         return CycleOutcome::kBlocked;
       }
-      const auto pinned = last_measurement_->tray_candidate_object_ids.find(*confirmed_source);
+      const auto pinned_in_measurement = [this, &confirmed_source]() {
+          return last_measurement_->tray_candidate_object_ids.find(*confirmed_source);
+        };
+      auto pinned = pinned_in_measurement();
+      if (pinned == last_measurement_->tray_candidate_object_ids.end() &&
+        confirmed_from_station)
+      {
+        // The station look may have admitted the object after the cycle's measurement. One
+        // snapshot (no lane survey) resolves the stable source id without aging the source.
+        std::string station_boundary_error;
+        const auto station_boundary = measure_world(station_boundary_error);
+        if (station_boundary) {
+          set_last_measurement(*station_boundary);
+          pinned = pinned_in_measurement();
+        } else {
+          RCLCPP_WARN(
+            node_->get_logger(),
+            "station match: the object-id snapshot failed (%s); keeping the cycle measurement",
+            station_boundary_error.c_str());
+        }
+      }
       if (pinned == last_measurement_->tray_candidate_object_ids.end()) {
         // Milestone 10 §6, the product-fell case (Card 051): the confirmed product is absent
         // from the boundary snapshot — it fell, was knocked away, or was never admitted. That
@@ -2995,10 +3315,24 @@ private:
   rclcpp_action::Client<SurveyLane>::SharedPtr shelf_survey_client_;
   rclcpp_action::Client<SurveyTray>::SharedPtr tray_survey_client_;
   rclcpp_action::Client<SurveyViewpoint>::SharedPtr viewpoint_client_;
+  // CMB-126: present only when inspect_station is on.
+  rclcpp_action::Client<InspectOnStation>::SharedPtr inspect_station_client_;
+  rclcpp::Publisher<restocker_interfaces::msg::TrayProductReplaced>::SharedPtr
+    station_refresh_publisher_;
+  rclcpp::Subscription<restocker_interfaces::msg::ObjectObservation>::SharedPtr
+    station_observation_subscription_;
+  struct StationVerdictSample
+  {
+    std::int64_t stamp_ns{0};
+    std::vector<std::string> identity_evidence_kinds;
+  };
+  std::mutex station_verdict_mutex_;
+  std::map<std::string, StationVerdictSample> station_verdicts_;
   GoalCancelClient::SharedPtr restock_cancel_client_;
   GoalCancelClient::SharedPtr shelf_survey_cancel_client_;
   GoalCancelClient::SharedPtr tray_survey_cancel_client_;
   GoalCancelClient::SharedPtr viewpoint_cancel_client_;
+  GoalCancelClient::SharedPtr inspect_station_cancel_client_;
   rclcpp::Client<GetWorldState>::SharedPtr world_state_client_;
   rclcpp::Publisher<CampaignStatus>::SharedPtr campaign_status_publisher_;
   rclcpp::Subscription<restocker_interfaces::msg::RestockCoordinatorStatus>::SharedPtr
@@ -3011,6 +3345,9 @@ private:
   std::string campaign_status_topic_;
   std::string recovery_viewpoint_action_name_;
   std::string recovery_safe_station_;
+  std::string inspect_station_action_name_;
+  std::string station_refresh_topic_;
+  std::string station_observation_topic_;
   std::vector<std::string> lane_ids_;
   std::vector<std::string> tray_station_names_;
   std::int64_t max_cycles_{0};
@@ -3092,6 +3429,12 @@ private:
   std::int64_t identity_relooks_{0};
   std::int64_t survey_max_turns_{0};
   double survey_turn_budget_s_{240.0};
+  // CMB-126: the station divert's switch and monotone per-run budget.
+  bool inspect_station_enabled_{false};
+  std::int64_t max_station_inspections_{2};
+  std::int64_t station_inspections_charged_{0};
+  std::chrono::milliseconds inspect_station_timeout_{1200000};
+  std::chrono::milliseconds station_refresh_timeout_{45000};
   std::uint32_t sku_not_wanted_views_{0U};
   std::uint32_t identity_pending_views_{0U};
   std::uint32_t identity_close_views_{0U};

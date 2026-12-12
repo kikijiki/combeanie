@@ -69,6 +69,20 @@ def test_the_budget_is_the_callers_and_ends_in_needs_human(registry):
     ]
 
 
+def test_a_per_request_budget_of_eight_survives_eight_station_looks(registry):
+    # CMB-126: the station sweeps eight steps, one look each. The tray duty's hardcoded -1 takes
+    # the sidecar's shipped 3 relooks (4 looks); the station sends its own budget instead.
+    svc = service(registry, {1: ["Fennlo", "Sparkling"]})
+    replies = [svc.identify("station", [crop(1, 1)], max_relooks=7) for _ in range(8)]
+    assert [reply["status"] for reply in replies[:7]] == [
+        STATUS_CODES["not_identified_yet"]
+    ] * 7
+    assert replies[7]["status"] == STATUS_CODES["needs_human"]
+    assert [reply["look_index"] for reply in replies] == list(range(8))
+    # The budget is spent with the eighth look, so the key is popped for the next product.
+    assert "station" not in svc.states
+
+
 def test_keys_are_separate_and_reset_forgets(registry):
     svc = service(registry, {1: ["Fennlo", "Sparkling"], 2: ["Mint"]})
     svc.identify("a", [crop(1, 1)])

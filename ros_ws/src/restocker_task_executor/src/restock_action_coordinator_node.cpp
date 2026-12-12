@@ -2433,6 +2433,16 @@ private:
       throw std::invalid_argument("invalid workcell geometry: " + geometry.error().detail);
     }
     workcell_geometry_ = std::move(geometry.value());
+    // CMB-126: the campaign hands a station product to the normal pinned RestockProduct path
+    // after a MATCH, but the pad stands outside the stock region, so selection would refuse that
+    // source ObjectOutsideStock. The pad is a second source region exactly as it is for the
+    // turn-replace station cycle (turn_replace_node's apply_surface_selection). Selection copies
+    // this config for every request, so the pinned goal sees it; the tray path is unchanged
+    // because the region only adds station eligibility to the existing stock-region test. A
+    // workcell surveyed before CMB-126 has no station surface and leaves the region unset.
+    if (const auto * station = find_surface(workcell_geometry_, kInspectionStationSurfaceId)) {
+      selection_config_.station_source_region_in_shelf = station->usable_bounds_in_shelf;
+    }
     try {
       survey_geometry_ = restocker_perception::load_workcell_survey_geometry(
         std::filesystem::path(geometry_path));

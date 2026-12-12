@@ -148,11 +148,43 @@ struct LaneManipulationGeometry
   return lane_floor_height_m(lane, 0.0);
 }
 
+// CMB-126: a fixed passive surface the turn-and-replace cycle may set a product down on besides
+// the tray: the inspection-station pad and the open top of the discard box. Both are loaded from
+// workcell_geometry.yaml by name; the motion side never takes their pose from goal floats. The
+// `usable_bounds_in_shelf` x/y is the pad face or the box's open inner cavity; its z is the
+// station's source headroom above the pad or the box's inner depth. `support_z_m` is the plane
+// the product is referenced to (the pad top, the box rim). The station's bounds bottom is lowered
+// by the survey's floor settle tolerance, exactly as the stock region's is: a product seated on
+// the pad may penetrate it by a fraction of a millimetre, and selection must still see it as on
+// the station rather than below it.
+struct SurfaceManipulationGeometry
+{
+  std::string id;
+  // The URDF link / semantic frame: equal to the id, as the lane frames are.
+  std::string frame_id;
+  Eigen::AlignedBox3d usable_bounds_in_shelf;
+  double support_z_m{0.0};
+};
+
+// The keys of the two surveyed blocks in workcell_geometry.yaml, in the shelf frame.
+inline constexpr char kInspectionStationSurfaceId[] = "inspection_station";
+inline constexpr char kDiscardBoxSurfaceId[] = "discard_box";
+
 struct WorkcellManipulationGeometry
 {
   Eigen::AlignedBox3d stock_region_in_shelf;
   std::map<std::string, LaneManipulationGeometry> lanes;
+  // CMB-126: the fixed surfaces above, keyed by their yaml block / semantic frame name. Empty
+  // when the workcell survey predates them; a surface goal is then refused.
+  std::map<std::string, SurfaceManipulationGeometry> surfaces;
 };
+
+[[nodiscard]] inline const SurfaceManipulationGeometry * find_surface(
+  const WorkcellManipulationGeometry & workcell, const std::string & id) noexcept
+{
+  const auto found = workcell.surfaces.find(id);
+  return found == workcell.surfaces.end() ? nullptr : &found->second;
+}
 
 [[nodiscard]] ManipulationGeometryResult<WorkcellManipulationGeometry>
 load_manipulation_geometry(const std::filesystem::path & path);

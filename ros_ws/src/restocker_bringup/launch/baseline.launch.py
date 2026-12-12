@@ -76,13 +76,19 @@ def generate_launch_description() -> LaunchDescription:
     task_coordinator = LaunchConfiguration("task_coordinator")
     survey_viewpoint = LaunchConfiguration("survey_viewpoint")
     survey_turn_replace = LaunchConfiguration("survey_turn_replace")
-    # The turn-and-replace server runs when asked for directly or for the survey's use (CMB-117B).
+    # CMB-126: the inspection-station cycle. It is a client of /turn_replace_product, so enabling
+    # it also starts that server.
+    inspect_station = LaunchConfiguration("inspect_station")
+    # The turn-and-replace server runs when asked for directly, for the survey's use (CMB-117B),
+    # or for the inspection station (CMB-126).
     turn_replace = PythonExpression(
         [
             "'",
             LaunchConfiguration("turn_replace"),
             "' == 'true' or '",
             survey_turn_replace,
+            "' == 'true' or '",
+            inspect_station,
             "' == 'true'",
         ]
     )
@@ -96,10 +102,13 @@ def generate_launch_description() -> LaunchDescription:
     campaign_max_cycles = LaunchConfiguration("campaign_max_cycles")
     campaign_cycle_period = LaunchConfiguration("campaign_cycle_period")
     campaign_restart_acknowledged = LaunchConfiguration("campaign_restart_acknowledged")
-    # The tray survey is a client of the viewpoint survey action, so enabling it enables the
-    # server it composes: one motion coordinator, never two.
+    # The tray survey and the inspection station are clients of the viewpoint survey action, so
+    # enabling either enables the server they compose: one motion coordinator, never two.
     survey_viewpoint_active = OrSubstitution(
-        OrSubstitution(survey_viewpoint, autonomous_campaign), tray_survey
+        OrSubstitution(
+            OrSubstitution(survey_viewpoint, autonomous_campaign), tray_survey
+        ),
+        inspect_station,
     )
     lane_survey_active = OrSubstitution(lane_survey, autonomous_campaign)
     # The mode loop's SURVEY_TRAY path is the coordinated SurveyTray action, so running the
@@ -395,6 +404,60 @@ def generate_launch_description() -> LaunchDescription:
         on_exit=Shutdown(reason="turn replace node exited"),
     )
 
+    # CMB-126: the inspection-station cycle (/inspect_on_station). Places a tray front on the
+    # fixed pad, turns it in bounded steps between identity looks and optionally discards it. It
+    # owns no motion: every step is a /turn_replace_product goal, so it shares the turn-and-replace
+    # server's motion backend and excludes the coordinator the same way. Off unless asked for.
+    inspect_station_node = Node(
+        package="restocker_task_executor",
+        executable="inspect_station_node",
+        name="inspect_station",
+        output="screen",
+        parameters=[
+            {
+                "use_sim_time": True,
+                "planning_frame": "world",
+                "action_name": "inspect_on_station",
+                "turn_replace_action": "/turn_replace_product",
+                "survey_viewpoint_action_name": "/survey_viewpoint",
+                "observations_topic": "/perception/object_observations",
+                "station_confirm_target_topic": "/perception/station_confirm_target",
+                "world_state_service_name": "/world_state/get_snapshot",
+                "refresh_look_topic": "/inspect_station/refresh_look",
+                # The pad top and the catalogue fallback; a known product class resolves its
+                # height from product_collision_catalog.yaml.
+                "station_pad_center_xyz_m": [-1.10, -0.80, 0.75],
+                "product_catalog_path": product_catalog,
+                "station_product_half_height_m": 0.145,
+                # The pilot's direct pad confirm pose: 0.30 m standoff for products up to 0.15 m,
+                # 0.38 m for taller ones (a 0.29 m bottle's 1.2x crop would leave only ~11 px at
+                # 0.35 m; 0.38 m leaves >=30 px), at 36 degrees on the robot side, boresight at
+                # the product centre.
+                "confirm_standoff_m": 0.30,
+                "confirm_tall_standoff_m": 0.38,
+                "confirm_tall_height_m": 0.15,
+                "confirm_elevation_deg": 36.0,
+                # The post-place gate: tracked, free, within 8 cm of the pad, settled for 3 s.
+                "pad_pose_tolerance_m": 0.08,
+                "pad_z_tolerance_m": 0.02,
+                "pad_settle_s": 3.0,
+                "pad_gate_timeout_s": 10.0,
+                # One re-approach after a turn proves the product unchanged (B9); held or
+                # displaced cycles are never retried.
+                "max_turn_retries": 1,
+                # Unknown-class station sources are intentionally not enabled:
+                # turn_replace's station.unknown_source_radius_m/height_m stay unset, so an
+                # Unknown-class front is refused before motion. Known-class unnameable products
+                # (the campaign's identity-unresolved fronts) are unaffected.
+                # expect_within_m on the station message is the whole-sweep look budget
+                # (tray/station.py); the node derives it as maximum_steps + 2.
+                "confirm_claim_radius_m": 0.05,
+            },
+        ],
+        condition=IfCondition(inspect_station),
+        on_exit=Shutdown(reason="inspect station node exited"),
+    )
+
     # Aims the wrist camera. Read-only: plans and executes free-space segments through the same
     # motion port and authority gate as the coordinator and mutates no world state. Off unless
     # asked for. Its motion port and the coordinator's are two clients of one move_group, so
@@ -561,6 +624,14 @@ def generate_launch_description() -> LaunchDescription:
                     PythonExpression(["3 if '", survey_turn_replace, "' == 'true' else 0"]),
                     value_type=int,
                 ),
+                # CMB-126: with the station server running, an unresolved refutation is diverted
+                # to it before the run-long human mark. Off by default.
+                "inspect_station": ParameterValue(inspect_station, value_type=bool),
+                "inspect_station_action_name": "/inspect_on_station",
+                "station_refresh_topic": "/inspect_station/refresh_look",
+                "station_observation_topic": "/perception/object_observations",
+                "station_refresh_timeout_sec": 45.0,
+                "max_station_inspections": 2,
             }
         ],
         condition=IfCondition(autonomous_campaign),
@@ -893,6 +964,16 @@ def generate_launch_description() -> LaunchDescription:
                 ),
             ),
             DeclareLaunchArgument(
+                "inspect_station",
+                default_value="false",
+                description=(
+                    "CMB-126: start the inspection-station cycle (/inspect_on_station) and let "
+                    "the campaign divert an identity-unresolved refutation to it before the "
+                    "run-long human mark. Starts the turn-and-replace server beside it. Off by "
+                    "default: with it off, the campaign behaves exactly as before"
+                ),
+            ),
+            DeclareLaunchArgument(
                 "autonomous_campaign",
                 default_value="false",
                 description=(
@@ -1080,6 +1161,7 @@ def generate_launch_description() -> LaunchDescription:
             task_coordinator_node,
             survey_viewpoint_node,
             turn_replace_node,
+            inspect_station_node,
             lane_survey_node,
             tray_survey_node,
             autonomous_campaign_node,

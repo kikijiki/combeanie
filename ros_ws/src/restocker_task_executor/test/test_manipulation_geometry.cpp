@@ -168,6 +168,46 @@ TEST(ManipulationGeometry, ContainsAProductSeatedFlushAgainstAFaceDespiteRoundin
   EXPECT_FALSE(below.value());
 }
 
+TEST(ManipulationGeometry, TheInspectionStationRegionSeatsAProductOnThePadAndRejectsOneBelowIt)
+{
+  const auto loaded = load_manipulation_geometry(RESTOCKER_TEST_WORKCELL_GEOMETRY);
+  ASSERT_TRUE(loaded) << loaded.error().detail;
+  const auto * station = find_surface(loaded.value(), kInspectionStationSurfaceId);
+  ASSERT_NE(station, nullptr);
+  EXPECT_EQ(station->frame_id, "inspection_station");
+  EXPECT_DOUBLE_EQ(station->support_z_m, 0.0);
+  // Shelf frame: the 0.30 m pad face at (-1.10, -1.35), its floor lowered by the 2 mm settle
+  // tolerance exactly as the stock region's is, and 0.35 m of source headroom above it.
+  EXPECT_TRUE(station->usable_bounds_in_shelf.min().isApprox(
+    Eigen::Vector3d(-1.25, -1.50, -0.002)));
+  EXPECT_TRUE(station->usable_bounds_in_shelf.max().isApprox(
+    Eigen::Vector3d(-0.95, -1.20, 0.35)));
+
+  // The pilot's can: world-state centre z 0.81086 (shelf 0.06086) with the catalogue envelope
+  // 0.033 x 0.122, so its base sits 0.14 mm below the nominal pad top. It is seated, not below.
+  const CylinderEnvelope can{0.033, 0.122};
+  Eigen::Isometry3d seated = Eigen::Isometry3d::Identity();
+  seated.translation() = Eigen::Vector3d(-1.10, -1.35, 0.06085954986646391);
+  const auto on_pad = contains_cylinder(station->usable_bounds_in_shelf, seated, can);
+  ASSERT_TRUE(on_pad) << on_pad.error().detail;
+  EXPECT_TRUE(on_pad.value());
+
+  // 0.3 m off the pad in x/y is outside: the whole envelope must stand on the pad.
+  Eigen::Isometry3d away = seated;
+  away.translation().x() = -1.40;
+  const auto beside = contains_cylinder(station->usable_bounds_in_shelf, away, can);
+  ASSERT_TRUE(beside) << beside.error().detail;
+  EXPECT_FALSE(beside.value());
+
+  // 0.3 m below the pad floor is outside: the settle tolerance lowers the floor by 2 mm, not
+  // without bound.
+  Eigen::Isometry3d below = seated;
+  below.translation().z() = -0.30;
+  const auto under = contains_cylinder(station->usable_bounds_in_shelf, below, can);
+  ASSERT_TRUE(under) << under.error().detail;
+  EXPECT_FALSE(under.value());
+}
+
 TEST(ManipulationGeometry, RejectsInvalidConfigurationTransformAndEnvelope)
 {
   YAML::Node root = YAML::LoadFile(RESTOCKER_TEST_WORKCELL_GEOMETRY);

@@ -66,6 +66,73 @@ stock_tray:
     # contact penetration or pose noise reads as "outside the tray". This lowers only that face.
     floor_settle_tolerance_m: 0.002
 
+# The inspection station is fixed workcell furniture: a passive pedestal and pad the robot sets an
+# unnamed tray front on, then turns it in bounded steps to read it. It is not a product (no lane,
+# no seed, no world-state identity) and it is always empty except for the one product currently
+# under inspection, so "the pad holds nothing but the product in hand" is a stateless geometric
+# test, not a tracked occupancy.
+#
+# Reach. The pad top is level with the shelf datum (z = 0), 0.18 m above the tray surface, so a
+# product standing on it is surveyed at the same height as a tray product and the confirm eye keeps
+# the measured 0.30 m / 51 deg depression (world z 1.09-1.18, inside the measured survey envelope
+# y -0.65..0.05, z 1.00..1.40). Measured from the shoulder-pan axis (world z 0.461, on the rail
+# line), the station grasp centre is 0.89 m out: past the proven tray front-row posture (0.83 m)
+# but well inside the rear-row reach and the arm's 1.30 m limit. The pedestal height is free
+# because grasp.minimum_center_height_above_base_m lifts the grasp 0.111 m above the product base,
+# leaving the gripper body 31 mm above any support the fingers approach over.
+#
+# Clearance. The pad spans x -1.25..-0.95, i.e. 0.27 m clear of the stock tray usable volume
+# (which ends at -0.68) and 1.20 m from the shelf front in y, so it shadows neither the tray nor
+# the depth volume of interest. Both edges stay inside the rail travel (|x| <= 1.7), so the whole
+# station is reachable without leaving the rail stroke. The pedestal reaches the world floor from
+# the scenario's workcell_pose z (0.75 - 0.75 = 0.0); a scenario that moves the cell up must move
+# it too.
+#
+# Round pad, not a square plate. The turn rotates the held product about the pad's vertical axis,
+# so wrist_1_link and forearm_link orbit that axis at a fixed radius. Reconstructed from the
+# pilot's refused 15 deg leg (rail -1.3987857, pan 2.151031792, lift -1.714524921, elbow
+# -1.971311770, wrist_1 0.544244037), the UR10e wrist_1 collision mesh comes no nearer than 0.181 m
+# to the turn axis while spanning z 0.714..0.838 - directly in the pad's 0.71..0.75 band. A square
+# pad's corners sit at 0.212 m (0.30) or 0.184 m (0.26), inside that sweep, which is why the same
+# corner clipped on some rail branches and not others. A disc of radius 0.15 keeps the whole
+# support >= 0.03 m inside the measured sweep at every azimuth while holding the full 0.30 m of
+# placement margin. pad_size_xyz_m therefore stays a bounding size - diameter x diameter x
+# thickness - so the executor's station envelope and the perception support surface read the same
+# numbers as before; only the xacro's shape changes (cylinder, not box). The pedestal is trimmed to
+# 0.16 square so a posture that dips to the pedestal's top plane also has 0.06 m radial margin.
+inspection_station:
+  pad_center_xyz_m: [-1.10, -1.35, 0.00]   # top surface centre
+  pad_size_xyz_m: [0.30, 0.30, 0.04]       # disc diameter x diameter x thickness (bounding size)
+  pedestal_size_xyz_m: [0.16, 0.16, 0.71]
+
+# The discard box is the one destination that is not a lane: a product that survives a full turn
+# unmatched is released into it and never comes back. It is fixed workcell furniture too, and its
+# content is dead inventory, so nothing tracks it as a product. The rim centre is its semantic
+# frame; the box is open at the top, so a release from above needs no lane feed or product-gap
+# check and no lateral insertion, only descent above the rim and a vertical retreat.
+#
+# Geometry. Outer 0.36 x 0.36 x 0.18 with a 0.02 wall and a 0.02 floor leaves an inner cavity
+# 0.32 x 0.32 x 0.16, which holds roughly 8-10 cans or 3-4 large bottles and still contains a
+# toppled 0.29 m bottle (0.09 m above the inner floor). The base sits on the world floor like the
+# pedestal (0.75 - 0.75 = 0.0); the rim is 0.18 m up and the release base is rim + 0.02.
+#
+# Clearance and reach. The box spans x -1.66..-1.30, i.e. 0.38 m from the pad centre and 0.05 m
+# from the pad edge, 0.62 m from the stock tray usable volume, and 0.10 m outside the depth volume
+# of interest (world y -0.52..0.08), so a discarded product inside it cannot produce phantom
+# obstacle evidence. It sits on the pad's -x axis, so the carry from the pad is one straight 0.38 m
+# move - short enough that a single IK branch can hold it - instead of the 0.52 m reach across the
+# station that the pilot refused (0/128 pre-grasp endpoints retained, every endpoint failing the
+# held forward leg). Measured from the shoulder-pan axis, the release grasp point (rim + 0.02 + the
+# 0.111 m grasp-centre offset) is 0.81 m out and 0.15 m below it, inside the proven tray front-row
+# posture, and the box stays clear of the rail base and the carriage (world y -0.23..0.23) by
+# 0.39 m. Rotating the box is not used: it would grow the outer x extent by 0.07 m while leaving
+# the cavity's inradius - and the wall clearance - unchanged.
+discard_box:
+  rim_center_xyz_m: [-1.48, -1.35, -0.57]
+  outer_size_xyz_m: [0.36, 0.36, 0.18]
+  wall_thickness_m: 0.02
+  inner_depth_m: 0.16
+
 # Six lanes at a 0.4 m pitch, two per product class, so a product always has a compatible
 # alternative when one of its lanes is occupied or obstructed and task selection has a real choice
 # to score. The lane bounds derive from the divider positions above: consecutive dividers are

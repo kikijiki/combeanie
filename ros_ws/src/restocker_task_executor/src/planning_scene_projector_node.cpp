@@ -906,19 +906,32 @@ private:
       [&object_id](const restocker_interfaces::msg::TrackedObject & object) {
         return "restocker/object/" + std::to_string(object.id) == object_id;
       });
-    if (released == candidate_snapshot_.objects.end()) {
-      fail(
-        Status::ERROR_INVALID_SNAPSHOT,
-        "attached product " + object_id + " is absent from the authoritative snapshot");
-      return true;
-    }
     // MoveIt must be handed an attached object back to the world before forgetting it, and that
     // transition needs a pose. The last observation predates the grasp and the product is rolling
     // down its lane, so use the pose the arm let go at. It lasts one cycle: the product then
     // belongs to its lane's occupied volume and the next diff deletes it.
-    const geometry_msgs::msg::Pose world_from_product =
-      products_left_to_their_lanes_.contains(released->id) && carried_product_ ?
-      tf2::toMsg(carried_product_->planning_from_product) : released->pose.pose;
+    //
+    // CMB-126 discard: the detach that removed the object also removes it from the snapshot the
+    // projector reads (`include_removed=false`), so the released lookup fails even though MoveIt
+    // still holds the attached copy. The carried pose is the last pose the arm let go at; detach
+    // the attached copy there and the next projection (which no longer wants the object) deletes
+    // its world geometry. Without this the attached set can never settle.
+    geometry_msgs::msg::Pose world_from_product;
+    if (released == candidate_snapshot_.objects.end()) {
+      if (!carried_product_ ||
+        "restocker/object/" + std::to_string(carried_product_->object_id) != object_id)
+      {
+        fail(
+          Status::ERROR_INVALID_SNAPSHOT,
+          "attached product " + object_id + " is absent from the authoritative snapshot");
+        return true;
+      }
+      world_from_product = tf2::toMsg(carried_product_->planning_from_product);
+    } else {
+      world_from_product =
+        products_left_to_their_lanes_.contains(released->id) && carried_product_ ?
+        tf2::toMsg(carried_product_->planning_from_product) : released->pose.pose;
+    }
     auto projection = build_attached_to_world_diff(
       *attached, planning_frame_, world_from_product);
     if (!projection) {

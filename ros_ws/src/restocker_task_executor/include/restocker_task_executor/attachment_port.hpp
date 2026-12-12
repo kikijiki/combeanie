@@ -27,11 +27,13 @@ enum class AttachmentDirection : std::uint8_t
 
 // What world state should record when a detachment commits. The reserved destination is the
 // normal path; releasing without membership is the recovery path for a product that must leave
-// the gripper without being credited to a lane.
+// the gripper without being credited to a lane; discard drops an unnameable product in the fixed
+// discard box and removes it from selectable stock (CMB-126).
 enum class DetachDisposition : std::uint8_t
 {
   kPlaceInReservedDestination,
   kReleaseWithoutMembership,
+  kDiscard,
 };
 
 // How much of the attach/detach saga this submission is authorised to run. Place-detach is split

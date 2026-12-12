@@ -134,6 +134,20 @@ flag false the landing proof is instead that the post-release evidence names the
 ground-truth simulator opt-out the dense demo keeps). The caller re-asks the commit while the
 evidence catches up.
 
+`commit_detachment` carries one of three dispositions. A placement credits the destination lane.
+A release without membership leaves the product tracked and free — the turn-and-replace put-back.
+A `DISCARD` (CMB-126) instead sets the object's tracking state to `Removed`, drops any lane
+membership without crediting one, and records that in the detach event: a product dropped in the
+inspection station's discard box has left the shop, refuses further observations and cannot be
+reserved again, so it stops counting as stock. A discard claims no placement, and its reservation
+still releases as a clean free end so the cell is never stranded with an undischargeable
+reservation. Until that release lands the reservation still names a removed object, so a snapshot
+request that excludes removed objects carries that one object anyway: the reservation's
+detached-stage invariant reads it, and dropping it would make the snapshot undecodable and strand
+the reservation. An unnamed product class (`Unknown`) is accepted only by an anchor-only
+reservation, which places nothing in the lane: the captured destination policy and the catalogued
+lane depth are not judged for it.
+
 Legacy attachment, detachment, reserved-object lifecycle, and robot-semantic mutations are fenced
 while a reservation is active. Object and lane evidence may continue advancing; stage predicates
 are revalidated from current semantics. One admission rule narrows that advancing: while the

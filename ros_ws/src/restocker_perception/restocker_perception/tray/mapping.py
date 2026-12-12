@@ -230,7 +230,7 @@ def crop_geometry(
     larger extent, and report the radius in those pixels; this restates that for a live frame.
     Returns ((x0, y0, x1, y1), half_width_px) or None when the crop would be too small.
     """
-    side = margin * extent_m * focal_px / max(range_m, 1.0e-3)
+    side = crop_side_px(extent_m, focal_px, range_m, margin)
     cu, cv = centre_px
     x0, y0 = int(max(cu - side / 2.0, 0)), int(max(cv - side / 2.0, 0))
     x1 = int(min(cu + side / 2.0, image_shape[1]))
@@ -239,6 +239,90 @@ def crop_geometry(
         return None
     half_width = (side / margin) * radius_m / extent_m
     return (x0, y0, x1, y1), float(half_width)
+
+
+def crop_side_px(extent_m: float, focal_px: float, range_m: float, margin: float = 1.2) -> float:
+    """Return the side of the square crop one object is read from, in pixels (unclamped)."""
+    return margin * float(extent_m) * float(focal_px) / max(float(range_m), 1.0e-3)
+
+
+def project_centre(
+    point_xyz: tuple[float, float, float],
+    camera_pose_world: tuple[float, ...],
+    fx: float,
+    fy: float,
+    cx: float,
+    cy: float,
+) -> tuple[float, float, float] | None:
+    """
+    Project a world point into one camera frame: absolute pixel ``(u, v)`` and z-depth in metres.
+
+    ``camera_pose_world`` is the optical frame's pose (x, y, z, qx, qy, qz, qw), the same tuple
+    ``CameraModel.pose_world`` carries. Returns None when the point is not in front of the camera.
+    """
+    x, y, z, qx, qy, qz, qw = (float(v) for v in camera_pose_world)
+    norm = math.sqrt(qx * qx + qy * qy + qz * qz + qw * qw)
+    if norm <= 1.0e-9:
+        return None
+    qx, qy, qz, qw = qx / norm, qy / norm, qz / norm, qw / norm
+    dx = float(point_xyz[0]) - x
+    dy = float(point_xyz[1]) - y
+    dz = float(point_xyz[2]) - z
+    # local = R^T (p - eye), with R the optical frame's rotation.
+    local_x = (
+        (1.0 - 2.0 * (qy * qy + qz * qz)) * dx
+        + 2.0 * (qx * qy + qz * qw) * dy
+        + 2.0 * (qx * qz - qy * qw) * dz
+    )
+    local_y = (
+        2.0 * (qx * qy - qz * qw) * dx
+        + (1.0 - 2.0 * (qx * qx + qz * qz)) * dy
+        + 2.0 * (qy * qz + qx * qw) * dz
+    )
+    local_z = (
+        2.0 * (qx * qz + qy * qw) * dx
+        + 2.0 * (qy * qz - qx * qw) * dy
+        + (1.0 - 2.0 * (qx * qx + qy * qy)) * dz
+    )
+    if local_z <= 1.0e-6:
+        return None
+    return (fx * local_x / local_z + cx, fy * local_y / local_z + cy, local_z)
+
+
+def crop_fits(
+    centre_px: tuple[float, float],
+    side_px: float,
+    image_shape: tuple[int, int],
+    margin_px: float = 0.0,
+) -> tuple[bool, str]:
+    """
+    Whether the square crop around ``centre_px`` lies wholly inside the image.
+
+    A crop the image edge cuts is a fragment of the product: ``crop_geometry`` clamps it, so the
+    ladder reads whatever part survived the clamp and the verdict says nothing about the product.
+    This is the question a caller must ask *before* spending a look on a viewpoint it does not
+    control. Returns (True, "") when the square fits with ``margin_px`` to spare, else
+    (False, reason) naming the edge and the shortfall.
+    """
+    cu, cv = float(centre_px[0]), float(centre_px[1])
+    half = max(float(side_px), 0.0) / 2.0
+    height, width = int(image_shape[0]), int(image_shape[1])
+    if not (math.isfinite(cu) and math.isfinite(cv) and math.isfinite(half)):
+        return False, "the projection is not finite"
+    want = margin_px + half
+    over = {
+        "left": want - cu,
+        "right": cu + want - width,
+        "top": want - cv,
+        "bottom": cv + want - height,
+    }
+    worst = max(over.items(), key=lambda item: item[1])
+    if worst[1] > 0.0:
+        return False, (
+            f"the crop ({int(side_px)} px square at u={cu:.1f}, v={cv:.1f}) leaves the "
+            f"{worst[0]} edge of the {width}x{height} image by {worst[1]:.0f} px"
+        )
+    return True, ""
 
 
 def azimuth_deg(camera_xy: tuple[float, float], object_xy: tuple[float, float]) -> float:

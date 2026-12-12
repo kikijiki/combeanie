@@ -116,6 +116,7 @@ const char * to_string(TurnReplaceResult result) noexcept
     case TurnReplaceResult::kHeldOperatorRequired: return "held_operator_required";
     case TurnReplaceResult::kCanceled: return "canceled";
     case TurnReplaceResult::kDeclinedUnchanged: return "declined_unchanged";
+    case TurnReplaceResult::kDiscarded: return "discarded";
   }
   return "unknown";
 }
@@ -127,7 +128,9 @@ ReleaseKind release_kind_for(
   if (!attach_applied) {
     return ReleaseKind::kCanceled;
   }
-  if (result == TurnReplaceResult::kTurnedAndReplaced) {
+  if ((result == TurnReplaceResult::kTurnedAndReplaced ||
+    result == TurnReplaceResult::kDiscarded) && !object_held)
+  {
     return ReleaseKind::kSucceeded;
   }
   if (result == TurnReplaceResult::kReturnedToOriginal && !product_displaced && !object_held) {
@@ -153,6 +156,10 @@ TurnReplaceTransition TurnReplaceMachine::snapshot(std::string detail) const
   t.reservation_active = reservation_active_;
   t.product_displaced = product_displaced_;
   t.returning = returning_;
+  // The discard disposition belongs only to the clean box release. A return ladder (returning_)
+  // or a ladder that gave up and releases where it stands (displaced_release_) must not scrap a
+  // product that is not in the box.
+  t.discard_release = config_.discard && !ladder_active_ && !displaced_release_;
   t.attempt = attempt_;
   t.detail = std::move(detail);
   return t;
@@ -241,6 +248,10 @@ TurnReplaceTransition TurnReplaceMachine::after_retreat()
   }
   if (returning_ || ladder_active_) {
     return finish(TurnReplaceResult::kReturnedToOriginal, pending_detail_);
+  }
+  if (config_.discard) {
+    // A bin is not observed and holds no pose the world state reports: nothing to re-track.
+    return finish(TurnReplaceResult::kDiscarded, pending_detail_);
   }
   retrack_after_release_ = true;
   return finish(TurnReplaceResult::kTurnedAndReplaced, pending_detail_);

@@ -1488,12 +1488,19 @@ public:
         WorldStateErrorCode::StaleObservation,
         "robot telemetry has not been observed");
     }
-    if (object.source_object_id.empty() || object.product_class == ProductClass::Unknown ||
+    if (object.source_object_id.empty() ||
+      // An unnamed product class has no catalogue identity for a lane policy to accept. An
+      // anchor-only reservation puts nothing in the lane, so the class is only needed to satisfy
+      // that policy; without one it is accepted (CMB-126 station product).
+      (object.product_class == ProductClass::Unknown && !request.anchor_only) ||
       object.tracking_state != TrackingState::Tracked || object.grasp_state != GraspState::Free ||
       robot.held_object || robot.fault_state != FaultState::None ||
       (robot.task_phase != TaskPhase::Idle && robot.task_phase != TaskPhase::ValidatingScene) ||
       (request.anchor_only ?
-      (destination.expected_product_class != ProductClass::Unknown &&
+      // Nothing goes in the lane, so its policy only has to accommodate a class the object
+      // actually has; an unnamed class has none (CMB-126 station product).
+      (object.product_class != ProductClass::Unknown &&
+      destination.expected_product_class != ProductClass::Unknown &&
       destination.expected_product_class != object.product_class) :
       (!lane_accepts_object(destination, object) ||
       destination.evidence_revision == 0 || destination.obstructed)))
@@ -1973,10 +1980,24 @@ public:
     object.grasp_state = GraspState::Free;
     object.transition_time = committed_at;
     object.revision = new_revision;
+    const bool place = request.disposition == DetachmentDisposition::PlaceInReservedDestination;
+    const bool discard = request.disposition == DetachmentDisposition::Discard;
+    if (discard) {
+      // A discarded product has left the shop, exactly like an operator removal or a front sale:
+      // it stops counting as stock and refuses further observations. It keeps no lane membership
+      // and the anchor destination is not credited, so the only record is the detach event below
+      // and `tracking_state`. The grasp state stays free because the gripper did let go.
+      object.tracking_state = TrackingState::Removed;
+      const auto containing_lane = find_containing_lane(object.id);
+      if (containing_lane != lanes.end()) {
+        auto & contents = containing_lane->second.contents;
+        contents.erase(std::remove(contents.begin(), contents.end(), object.id), contents.end());
+        containing_lane->second.revision = new_revision;
+      }
+    }
     robot.held_object.reset();
     robot.grasp_center_from_held_object = Eigen::Isometry3d::Identity();
     robot.revision = new_revision;
-    const bool place = request.disposition == DetachmentDisposition::PlaceInReservedDestination;
     if (place) {
       destination.contents.push_back(object.id);
       destination.revision = new_revision;
@@ -1988,7 +2009,9 @@ public:
       WorldStateEvent{
         new_revision, committed_at, EventKind::ObjectDetached, object.id,
         place ? std::optional<LaneId>(destination.id) : std::nullopt,
-        place ? "reserved placement committed" : "reserved free release committed"});
+        place ? "reserved placement committed" :
+        discard ? "reserved discard committed: object removed" :
+        "reserved free release committed"});
     journal_reservation(request.operation_id, JournalKind::Detach, fingerprint, new_revision);
     return Result<ReservationReceipt>::success(
       ReservationReceipt{new_revision, active_token, *active_reservation});
@@ -2222,12 +2245,21 @@ private:
     }
     const TrackedObject & object = object_iterator->second;
     const ShelfLane & destination = destination_iterator->second;
+    // An unnamed class can only be reserved anchor-only (nothing is placed in the lane), so the
+    // captured destination policy has no class to accept and is not judged.
+    const bool unknown_class_anchor = object.product_class == ProductClass::Unknown;
+    // A discard removes the object within its own detach. Its reservation must still be releasable
+    // afterwards, or the cell strands with an active reservation it can never discharge.
+    const bool lifecycle_ok = object.tracking_state == TrackingState::Tracked ||
+      (object.tracking_state == TrackingState::Removed &&
+      !reservation.placed_in_destination &&
+      reservation.stage == ReservationStage::Detached);
     if (object.source_object_id != reservation.object_source_id ||
       object.product_class != reservation.product_class || object.sku != reservation.sku ||
-      object.tracking_state != TrackingState::Tracked ||
-      !policy_accepts_object(
+      !lifecycle_ok ||
+      (!unknown_class_anchor && !policy_accepts_object(
         reservation.destination_expected_product_class,
-        reservation.destination_expected_sku, object))
+        reservation.destination_expected_sku, object)))
     {
       return WorldStateError{
         WorldStateErrorCode::PredicateFailed,
@@ -2246,7 +2278,7 @@ private:
     // room against live evidence before the insert.
     const auto profile = resolve_product_lane_profile(
       config.product_lane_profiles, object.product_class, object.sku);
-    if (!profile) {
+    if (!profile && !unknown_class_anchor) {
       return WorldStateError{
         WorldStateErrorCode::PredicateFailed,
         "reserved product has no catalogued lane depth, so its destination cannot be judged"};
@@ -2255,8 +2287,8 @@ private:
       case ReservationStage::Reserved:
         if (object.grasp_state != GraspState::Free || robot.held_object ||
           membership != reservation.source_lane || destination.obstructed ||
-          destination.available_depth_m + config.placement_entry_depth_tolerance_m <
-          profile->required_rear_depth_m ||
+          (profile && destination.available_depth_m +
+          config.placement_entry_depth_tolerance_m < profile->required_rear_depth_m) ||
           !destination_evidence_within_reservation(destination, object, false))
         {
           return WorldStateError{
@@ -2286,7 +2318,7 @@ private:
           // under the identity opt-out. Identity-free (wrist) evidence cannot re-name the
           // target, so the naming re-proof only binds where a producer supplies identities.
           bool landing_still_proven = false;
-          if (reservation.placed_in_destination) {
+          if (reservation.placed_in_destination && profile) {
             if (config.placement_require_column_growth) {
               const double growth_m =
                 reservation.destination_available_depth_m - destination.available_depth_m;

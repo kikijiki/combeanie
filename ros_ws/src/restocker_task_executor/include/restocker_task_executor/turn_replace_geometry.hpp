@@ -15,6 +15,17 @@
 namespace restocker_task_executor
 {
 
+// CMB-126: the passive surface a cycle sets the product down on. The numeric values are the
+// action's SURFACE_* constants; the tray is the shipped cycle and the default.
+enum class TurnReplaceSurface : std::uint8_t
+{
+  kTray = 0,
+  kInspectionStation = 1,
+  kDiscard = 2,
+};
+
+[[nodiscard]] const char * to_string(TurnReplaceSurface surface) noexcept;
+
 // Numbers of the turn-and-replace cycle (CMB-124 step 1). Every one is a bound, not a tuning.
 struct TurnReplaceGeometryConfig
 {
@@ -50,19 +61,54 @@ struct TurnReplaceGeometryConfig
   double finger_inner_half_m{0.053};
   double finger_outer_half_m{0.071};
   double finger_clearance_m{0.01};
+
+  // ---- CMB-126: fixed surfaces -----------------------------------------------------------------
+  // The surface this config places on. kTray reproduces the shipped cycle exactly.
+  TurnReplaceSurface surface{TurnReplaceSurface::kTray};
+  // The placement centre in the planning frame (x, y). Unset keeps the shipped forward carry
+  // (`forward_m` along the grasp's retract direction). Set for a fixed surface: the horizontal
+  // carry goes from the grasp to this point (the pad or the box interior centre from config),
+  // and `forward_m` is 0.
+  std::optional<Eigen::Vector2d> set_down_target_xy;
+  // The grasp-centre z the product has when its base stands on the target support, before the
+  // set-down clearance. Unset keeps the shipped behaviour: the grasp's own z.
+  std::optional<double> set_down_base_z_m;
+  // The product's footprint keeps this much from the pad face (station) or from the box's inner
+  // wall (discard).
+  double surface_edge_margin_m{0.01};
+  // The discard descent stops with the product's base this far above the box rim, so the release
+  // is a drop into a bin and not a set-down on a surface.
+  double discard_drop_clearance_m{0.02};
+  // CMB-126: the discard carry retracts this far along the grasp's approach before it slides
+  // sideways to the box. A lateral line straight from the grasp sweeps the closed fingers through
+  // the product, which the pre-grasp continuation still holds in the planning scene; the retract
+  // clears the fingers first (0.12 m leaves 17 mm past a 0.033 m product and a 0.07 m finger).
+  double discard_carry_retract_m{0.12};
 };
 
 // A refusal detail, or nullopt when the request is within bounds. Refused: a non-finite or too
 // large turn (the reach rule makes about 90 degrees the most one cycle can do, and the pilot
-// bound is 45), a forward distance outside [minimum, maximum].
+// bound is 45), a forward distance outside [minimum, maximum]. The configuration's surface
+// decides the forward minimum (0 on a fixed surface, the shipped 2 cm on the tray) and refuses a
+// turn on the discard surface, which is not turned any further.
 [[nodiscard]] std::optional<std::string> validate_turn_request(
   double turn_deg, double forward_m, const TurnReplaceGeometryConfig & config);
+
+// The same, with the surface named explicitly (the caller may override the config's).
+[[nodiscard]] std::optional<std::string> validate_turn_request(
+  double turn_deg, double forward_m, const TurnReplaceGeometryConfig & config,
+  TurnReplaceSurface surface);
 
 struct TurnReplacePoses
 {
   // All tool0 poses in the planning frame.
   Eigen::Isometry3d grasp{Eigen::Isometry3d::Identity()};
   Eigen::Isometry3d lift{Eigen::Isometry3d::Identity()};
+  // CMB-126 discard only: the carry is retract (toward the robot) -> slide (lateral) -> advance
+  // (onto the target), so the pre-grasp proof does not sweep the closed fingers through the
+  // product. Tray and station leave these at identity and use `forward` alone.
+  Eigen::Isometry3d carry_retract{Eigen::Isometry3d::Identity()};
+  Eigen::Isometry3d carry_slide{Eigen::Isometry3d::Identity()};
   Eigen::Isometry3d forward{Eigen::Isometry3d::Identity()};
   Eigen::Isometry3d turned{Eigen::Isometry3d::Identity()};
   Eigen::Isometry3d descended{Eigen::Isometry3d::Identity()};
@@ -81,12 +127,27 @@ struct TurnReplacePoses
 // Builds the legs from the grasp the executor already generated and verified for this product.
 // "Toward the robot" is the retract direction of that grasp (minus its horizontal approach axis).
 // The turn is about the vertical axis through the grasp centre, so the held product's own axis is
-// the axis of rotation and its footprint does not change. Nullopt when the grasp is not a
-// horizontal side grasp or any input is not finite.
+// the axis of rotation and its footprint does not change. CMB-126: `config.set_down_target_xy`
+// replaces the forward carry with a carry to that point, `config.set_down_base_z_m` replaces the
+// grasp's own z as the set-down base, and on the discard surface the carry is
+// carry_retract -> carry_slide -> forward (retract before the lateral move, so the continuation
+// proof does not sweep the closed fingers through the still-scene product), the descent stops
+// discard_drop_clearance_m above the support, and the retreat is pure +Z (the turned-approach
+// retreat would drag the open jaws through a wall). Nullopt when the grasp is not a horizontal
+// side grasp or any input is not finite.
 [[nodiscard]] std::optional<TurnReplacePoses> build_turn_replace_poses(
   const Eigen::Isometry3d & world_from_grasp_tool0,
   const Eigen::Isometry3d & tool0_from_grasp_center, double turn_rad,
   const TurnReplaceGeometryConfig & config);
+
+// CMB-126: rebuild the legs after the source product was re-measured between the pre-grasp proof
+// and the approach. `translation` is the product's displacement in the planning frame; the grasp
+// orientation, the target surface and the set-down z are unchanged. Nullopt when the displacement
+// is not finite or the shifted legs cannot be built.
+[[nodiscard]] std::optional<TurnReplacePoses> refresh_turn_replace_poses(
+  const Eigen::Isometry3d & world_from_grasp_tool0,
+  const Eigen::Isometry3d & tool0_from_grasp_center, const Eigen::Vector3d & translation,
+  double turn_rad, const TurnReplaceGeometryConfig & config);
 
 struct TrayFootprint
 {
@@ -127,6 +188,28 @@ struct SpotCheck
 [[nodiscard]] SpotCheck check_set_down(
   const TurnReplacePoses & poses, double radius_m, const std::vector<TrayFootprint> & others,
   const Eigen::AlignedBox2d & tray_bounds, const TurnReplaceGeometryConfig & config);
+
+// CMB-126: the inspection station. The footprint must stand inside the pad face with
+// surface_edge_margin_m (10 mm) to its edge, and the pad must be empty: no tracked product other
+// than the one in hand may stand on or overlap it (`others` must already exclude the held
+// product). There is no product-gap check (a pad has no neighbours) and no feed-lane check (a pad
+// is not a tray column); clearances to fixed structure are the planning scene's business.
+[[nodiscard]] SpotCheck check_station_spot(
+  const Eigen::Vector2d & target_xy, double radius_m, const std::vector<TrayFootprint> & others,
+  const Eigen::AlignedBox2d & pad_bounds, const TurnReplaceGeometryConfig & config);
+
+// CMB-126: the discard box. The footprint must stand inside the open inner cavity with
+// surface_edge_margin_m (10 mm) of clear wall around it. No occupancy check: a bin fills.
+[[nodiscard]] SpotCheck check_discard_spot(
+  const Eigen::Vector2d & target_xy, double radius_m, const Eigen::AlignedBox2d & cavity_bounds,
+  const TurnReplaceGeometryConfig & config);
+
+// The surface-aware set-down check for a built set of legs: the shipped tray check (footprint,
+// finger and feed free) for kTray, the pad-empty/edge rule for the station, the wall rule for the
+// discard box. `surface_bounds` is the tray's usable AABB, the pad face or the box cavity.
+[[nodiscard]] SpotCheck check_target_surface(
+  const TurnReplacePoses & poses, double radius_m, const std::vector<TrayFootprint> & others,
+  const Eigen::AlignedBox2d & surface_bounds, const TurnReplaceGeometryConfig & config);
 
 struct SetDownChoice
 {

@@ -11,6 +11,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace restocker_task_executor
 {
@@ -131,6 +132,90 @@ ManipulationGeometryResult<WorkcellManipulationGeometry> load_manipulation_geome
       stock_center - 0.5 * stock_size -
       Eigen::Vector3d(0.0, 0.0, stock_floor_settle_tolerance),
       stock_center + 0.5 * stock_size);
+    // CMB-126: the fixed passive surfaces, loaded by the names the action's target_surface selects.
+    // Both blocks are optional so a survey that predates them still loads; the node then refuses a
+    // surface goal instead of silently inventing a pose. Field names are pinned by DESIGN.md.
+    const YAML::Node station = root["inspection_station"];
+    if (station) {
+      if (!station.IsMap()) {
+        return failure<WorkcellManipulationGeometry>(
+          ManipulationGeometryErrorCode::InvalidConfiguration,
+          "inspection_station must be a map");
+      }
+      const Eigen::Vector3d pad_center = vector3(
+        station["pad_center_xyz_m"], "inspection station pad center");
+      const Eigen::Vector3d pad_size = vector3(
+        station["pad_size_xyz_m"], "inspection station pad size");
+      const Eigen::Vector3d pedestal_size = vector3(
+        station["pedestal_size_xyz_m"], "inspection station pedestal size");
+      if ((pad_size.array() <= 0.0).any() || (pedestal_size.array() <= 0.0).any()) {
+        return failure<WorkcellManipulationGeometry>(
+          ManipulationGeometryErrorCode::InvalidConfiguration,
+          "inspection station pad and pedestal sizes must be positive");
+      }
+      SurfaceManipulationGeometry surface;
+      surface.id = kInspectionStationSurfaceId;
+      surface.frame_id = surface.id;
+      // The block's centre is the pad's TOP face. The bounds' z spans the pad's source headroom
+      // above that face (the usable volume that holds a product as tall as the largest catalogue
+      // item), so selection can judge a whole standing envelope on the pad; the placement checks
+      // only read x/y.
+      //
+      // Like the stock tray's floor, lower only the bottom face by the configured settle
+      // tolerance. A released product touches the pad exactly, and contact penetration or pose
+      // noise reads as a fraction of a millimetre below it: the pilot's can stood with its centre
+      // at shelf z 0.06086 and its 0.122 m envelope's base at -0.00014, which a region floored at
+      // exactly 0.000 refused by 0.14 mm and blocked the next turn. Two millimetres is the same
+      // convention `stock_tray.usable_volume.floor_settle_tolerance_m` already applies.
+      constexpr double kStationSourceHeadroomM = 0.35;
+      surface.support_z_m = pad_center.z();
+      surface.usable_bounds_in_shelf = Eigen::AlignedBox3d(
+        Eigen::Vector3d(
+          pad_center.x() - 0.5 * pad_size.x(), pad_center.y() - 0.5 * pad_size.y(),
+          pad_center.z() - stock_floor_settle_tolerance),
+        Eigen::Vector3d(
+          pad_center.x() + 0.5 * pad_size.x(), pad_center.y() + 0.5 * pad_size.y(),
+          pad_center.z() + kStationSourceHeadroomM));
+      geometry.surfaces.emplace(surface.id, std::move(surface));
+    }
+    const YAML::Node box = root["discard_box"];
+    if (box) {
+      if (!box.IsMap()) {
+        return failure<WorkcellManipulationGeometry>(
+          ManipulationGeometryErrorCode::InvalidConfiguration,
+          "discard_box must be a map");
+      }
+      const Eigen::Vector3d rim = vector3(box["rim_center_xyz_m"], "discard box rim center");
+      const Eigen::Vector3d outer = vector3(box["outer_size_xyz_m"], "discard box outer size");
+      const double wall = positive(box["wall_thickness_m"], "discard box wall thickness");
+      const double inner_depth = positive(box["inner_depth_m"], "discard box inner depth");
+      if ((outer.array() <= 0.0).any()) {
+        return failure<WorkcellManipulationGeometry>(
+          ManipulationGeometryErrorCode::InvalidConfiguration,
+          "discard box outer size must be positive");
+      }
+      const double inner_half_x = 0.5 * outer.x() - wall;
+      const double inner_half_y = 0.5 * outer.y() - wall;
+      if (inner_half_x <= 0.0 || inner_half_y <= 0.0) {
+        return failure<WorkcellManipulationGeometry>(
+          ManipulationGeometryErrorCode::InvalidConfiguration,
+          "discard box walls consume its cavity");
+      }
+      if (inner_depth > outer.z()) {
+        return failure<WorkcellManipulationGeometry>(
+          ManipulationGeometryErrorCode::InvalidConfiguration,
+          "discard box inner depth exceeds its outer height");
+      }
+      SurfaceManipulationGeometry surface;
+      surface.id = kDiscardBoxSurfaceId;
+      surface.frame_id = surface.id;
+      // The block's centre is the RIM, not the box's mid-height; the cavity hangs below it.
+      surface.support_z_m = rim.z();
+      surface.usable_bounds_in_shelf = Eigen::AlignedBox3d(
+        Eigen::Vector3d(rim.x() - inner_half_x, rim.y() - inner_half_y, rim.z() - inner_depth),
+        Eigen::Vector3d(rim.x() + inner_half_x, rim.y() + inner_half_y, rim.z()));
+      geometry.surfaces.emplace(surface.id, std::move(surface));
+    }
     std::set<std::string> frame_ids;
     for (const auto & item : lanes) {
       const std::string id = item.first.as<std::string>();

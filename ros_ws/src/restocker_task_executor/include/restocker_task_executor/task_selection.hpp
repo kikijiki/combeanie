@@ -92,7 +92,8 @@ struct SelectionRequest
   std::optional<restocker_world_state::LaneId> lane_id;
   // The lane only anchors a world-state reservation and nothing is placed in it (CMB-124 turn and
   // replace): the lane's expected SKU is not held against the product, whose SKU may be unknown.
-  // The product class still has to agree, and every other rule applies.
+  // The product class still has to agree, except that an unnamed class (CMB-126 station product)
+  // is accepted: with nothing placed there is no policy for it to agree with.
   bool lane_is_anchor_only{false};
 };
 
@@ -145,6 +146,18 @@ struct SelectionConfig
   double destination_containment_margin_m{0.005};
   // Shortfall permitted against the preferred entry clearance before adapting the release pose.
   double destination_entry_depth_tolerance_m{0.010};
+  // A second source region in the shelf frame: the inspection station pad (CMB-126). A source
+  // product is eligible when its whole envelope sits inside the stock region *or* inside this
+  // region, so a product parked on the pad can be the subject of the next turn or transfer.
+  // The region is the pad's usable AABB in the shelf frame, loaded by the caller from the workcell
+  // geometry; it is absent by default, which leaves every pre-station selection exactly as it was.
+  std::optional<Eigen::AlignedBox3d> station_source_region_in_shelf;
+  // The envelope to assume for an anchor-only source whose product class has no catalogue
+  // geometry: the snapshot carries a pose and a class, never a measured shape, so an unnamed
+  // product has no envelope of its own to size a grasp or a region test from. Absent by default,
+  // which keeps such a source unselectable (UnsupportedProduct) exactly as before. Nothing is
+  // placed in an anchor lane, so this envelope only ever bounds the source, never a destination.
+  std::optional<CylinderEnvelope> unknown_anchor_source_envelope;
 };
 
 // What an eligible pair costs to carry out, measured in rail travel. The carriage is the only

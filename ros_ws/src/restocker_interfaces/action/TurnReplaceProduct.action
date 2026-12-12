@@ -13,6 +13,12 @@
 # Refused without any motion: a product that selection refuses (boxes and non-manipulable
 # products among them), a turn above 45 degrees, a target spot that is not free of other tray
 # products or keeps less than 2 cm to the tray edge. A refusal leaves the product where it was.
+#
+# CMB-126: target_surface selects fixed workcell furniture instead of the tray. The inspection
+# station pad turns the product in place between bounded steps (forward_m 0, 10 mm pad edge, the
+# pad empty of every tracked product except the one in hand); the discard box is a fixed drop
+# (turn 0, wall clearance, descent above the rim, vertical retreat). Their poses come from
+# workcell_geometry.yaml, never from the goal.
 
 # Resolve the product by its source id (for example sim:stock_gen_001_02), or by world-state id
 # when object_id is non-zero.
@@ -32,6 +38,16 @@ bool staged
 bool has_target
 float64 target_x
 float64 target_y
+# CMB-126: which passive surface the cycle sets the product down on. The zero default is the
+# shipped tray cycle; SURFACE_INSPECTION_STATION sets the product down on the fixed pad and
+# SURFACE_DISCARD drops it in the fixed open-top box. The surface's pose, size and support height
+# come from workcell_geometry.yaml, never from this goal: target_x/y above stay tray-only and must
+# be zero on the other surfaces. On the station forward_m is 0 (the product turns in place); on
+# the discard the turn is 0 (the product is not turned any further). An unknown value is refused.
+uint8 SURFACE_TRAY=0
+uint8 SURFACE_INSPECTION_STATION=1
+uint8 SURFACE_DISCARD=2
+uint8 target_surface
 ---
 uint8 OUTCOME_UNSET=0
 # Turned and set down at the target spot.
@@ -52,6 +68,9 @@ uint8 OUTCOME_HELD_OPERATOR_REQUIRED=7
 uint8 OUTCOME_CANCELED=8
 # Staged cycle only: the pre-grasp found no IK branch that proves the carry and the turn. Nothing moved.
 uint8 OUTCOME_DECLINED_UNCHANGED=9
+# CMB-126: the product was released in the fixed discard box and committed as scrapped; no
+# re-track is expected. Only reachable with target_surface SURFACE_DISCARD.
+uint8 OUTCOME_DISCARDED=10
 
 uint8 outcome
 string detail
@@ -69,6 +88,11 @@ string spot_verdict
 float64 spot_margin_m
 # Seconds from the release to the world state reporting the product at the target, or -1.
 float64 retrack_latency_s
+# CMB-126: the surface the cycle set the product down on (0 tray, 1 inspection station, 2 discard).
+uint8 placed_surface
+# The product was committed to the discard box with the DISCARD detachment and the world state
+# removed it. True only together with OUTCOME_DISCARDED.
+bool scrapped
 ---
 string state
 uint8 attempt

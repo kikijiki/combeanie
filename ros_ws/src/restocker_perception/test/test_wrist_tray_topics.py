@@ -12,6 +12,7 @@
 import os
 from pathlib import Path
 
+import pytest
 import yaml
 
 WORLD_STATE_INGEST_TOPIC = "/perception/object_observations"
@@ -99,3 +100,21 @@ def test_both_duties_keep_the_backend_names_the_survey_filters_on() -> None:
     # renaming the node's default would silently starve the survey of observations.
     assert _parameters("tray_overview_perception")["backend_name"] == "wrist_rgbd_tray_overview"
     assert _parameters("tray_confirm_perception")["backend_name"] == "wrist_rgbd_tray_confirm"
+
+
+def test_the_station_look_has_its_own_target_and_the_pinned_pad() -> None:
+    # CMB-126: a station look names a handle at the fixed pad. It must never arrive on the tray
+    # confirm target (that carries no handle), and its pad default must be the DESIGN.md pin.
+    learned = _parameters("learned_tray_perception")
+    assert learned["station_target_topic"] == "/perception/station_confirm_target"
+    assert learned["station_target_topic"] != learned["target_topic"]
+    assert learned["station_look_budget"] == 8
+    shelf_center, pad_size = (-1.10, -1.35, 0.00), [0.30, 0.30]
+    world = learned["station_pad_center_world_xyz_m"]
+    assert learned["station_pad_size_xy_m"] == pad_size
+    assert world[0] == shelf_center[0]
+    assert world[1] == pytest.approx(shelf_center[1] + 0.55)
+    assert world[2] == pytest.approx(shelf_center[2] + 0.75)
+    # The station product is confirmed on the admitted topic, never on the candidates topic.
+    assert learned["confirm_topic"] == WORLD_STATE_INGEST_TOPIC
+    assert learned["overview_topic"] == OVERVIEW_TOPIC

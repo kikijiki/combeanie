@@ -5,6 +5,9 @@
 """Product proposals: where something that could be a product stands (CMB-113)."""
 
 from restocker_perception.proposals.geometry import (
+    STATION_PAD_CENTER_SHELF_XYZ_M,
+    STATION_PAD_CENTER_WORLD_XYZ_M,
+    STATION_PAD_SIZE_XY_M,
     CameraModel,
     Proposal,
     ProposalConfig,
@@ -13,6 +16,7 @@ from restocker_perception.proposals.geometry import (
     all_surfaces,
     lane_surface,
     propose,
+    station_surface,
     tray_surface,
 )
 from restocker_perception.proposals.identity_state import (
@@ -35,9 +39,13 @@ __all__ = [
     "Proposal",
     "ProposalConfig",
     "ProposalSet",
+    "STATION_PAD_CENTER_SHELF_XYZ_M",
+    "STATION_PAD_CENTER_WORLD_XYZ_M",
+    "STATION_PAD_SIZE_XY_M",
     "SupportSurface",
     "all_surfaces",
     "lane_surface",
     "propose",
+    "station_surface",
     "tray_surface",
 ]

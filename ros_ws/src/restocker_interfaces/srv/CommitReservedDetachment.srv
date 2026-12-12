@@ -1,6 +1,10 @@
 # Atomically commits a verified detachment. The destination cannot be changed here.
 uint8 PLACE_IN_RESERVED_DESTINATION=0
 uint8 RELEASE_WITHOUT_MEMBERSHIP=1
+# The product left the cell rather than the lane: it is removed from stock accounting (no
+# observation may restore it) and the anchor lane is not credited. A bin fills, so a discard
+# claims no placement and `released_at` is ignored, exactly as for a free release.
+uint8 DISCARD=2
 
 string token
 string operation_id

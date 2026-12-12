@@ -455,6 +455,10 @@ TEST(RosReservationConversion, ValidatesAllClosedEnums)
   detachment.released_at.nanosec = 1'000'000'000U;
   EXPECT_FALSE(detachment_request_from_message(detachment));
   detachment.released_at.nanosec = 250'000'000U;
+  detachment.disposition = detachment.DISCARD;
+  const auto converted_discard = detachment_request_from_message(detachment);
+  ASSERT_TRUE(converted_discard);
+  EXPECT_EQ(converted_discard.value().disposition, DetachmentDisposition::Discard);
   detachment.disposition = 200;
   EXPECT_FALSE(detachment_request_from_message(detachment));
 
@@ -723,6 +727,44 @@ TEST(RosSnapshotDecoding, AdmitsBoxAndContourBottleObjectsAndLanePolicies)
 // Ledger identity trust crosses the boundary as a plain flag plus its appended event kind: the
 // withdrawal must survive snapshot decode (that is how the executor and operators see it) and
 // no unknown kind may be admitted beside it.
+// CMB-126: an unnamed product can only be reserved anchor-only (nothing is placed in the lane),
+// so a destination policy cannot accept or reject it by class. The decoder must admit that one
+// combination, and only that one: a named product still has to satisfy the captured policy.
+TEST(RosSnapshotDecoding, AdmitsAnUnnamedAnchorOnlyReservationButNotAKnownClassMismatch)
+{
+  using Tracked = restocker_interfaces::msg::TrackedObject;
+  auto message = valid_snapshot_message();
+  for (auto & lane : message.lanes) {
+    if (lane.id == "stock_lane") {
+      lane.contents.clear();
+      lane.observed_source_object_ids.clear();
+    }
+  }
+  message.objects.at(0).product_class = Tracked::PRODUCT_CLASS_UNKNOWN;
+  message.objects.at(0).has_sku = false;
+  message.objects.at(0).sku.clear();
+  message.active_reservation.has_source_lane = false;
+  message.active_reservation.source_lane_id.clear();
+  message.active_reservation.product_class = Tracked::PRODUCT_CLASS_UNKNOWN;
+  message.active_reservation.has_sku = false;
+  message.active_reservation.sku.clear();
+
+  const auto decoded = snapshot_from_message(message, "world");
+  ASSERT_TRUE(decoded) << decoded.error().detail;
+  EXPECT_EQ(decoded.value().objects.at(ObjectId{1}).product_class, ProductClass::Unknown);
+  EXPECT_EQ(decoded.value().objects.at(ObjectId{1}).sku, std::nullopt);
+  ASSERT_TRUE(decoded.value().active_reservation);
+  EXPECT_EQ(decoded.value().active_reservation->product_class, ProductClass::Unknown);
+  EXPECT_EQ(
+    decoded.value().active_reservation->destination_expected_product_class, ProductClass::Can);
+
+  // A named class still has to satisfy the lane policy it was granted under.
+  auto named = message;
+  named.objects.at(0).product_class = Tracked::PRODUCT_CLASS_SMALL_BOTTLE;
+  named.active_reservation.product_class = Tracked::PRODUCT_CLASS_SMALL_BOTTLE;
+  EXPECT_FALSE(snapshot_from_message(named, "world"));
+}
+
 TEST(RosSnapshotConversion, RoundTripsLedgerIdentityTrustAndItsEventKind)
 {
   auto wire = valid_snapshot_message();

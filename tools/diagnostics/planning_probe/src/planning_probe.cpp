@@ -460,7 +460,8 @@ public:
   // refused it, and `first_blocker` names the refusing pair.
   std::vector<moveit::core::RobotState> collision_free_starts(
     const Eigen::Isometry3d & tool0_pose, double jaw_position_m, int seeds, unsigned int rng_seed,
-    int * ik_solutions = nullptr, std::map<std::string, int> * blockers = nullptr)
+    int * ik_solutions = nullptr, std::map<std::string, int> * blockers = nullptr,
+    std::optional<double> rail_seed = std::nullopt, double rail_limit = 0.0)
   {
     const auto * group = model_->getJointModelGroup(group_name_);
     if (!group) {
@@ -482,17 +483,45 @@ public:
 
     std::vector<moveit::core::RobotState> starts;
     std::vector<std::vector<double>> seen;
+    // CMB-126: the motion port can seed the redundant rail at a station and bound its deviation,
+    // so the pre-grasp branch is sampled near where the held carry must go. Reproduce that here.
+    std::vector<double> consistency_limits;
+    if (rail_seed && rail_limit > 0.0) {
+      const auto & names = group->getVariableNames();
+      consistency_limits.assign(names.size(), 2.0 * M_PI);
+      for (std::size_t index = 0U; index < names.size(); ++index) {
+        if (names[index] == "rail_joint") {
+          consistency_limits[index] = rail_limit;
+        }
+      }
+    }
+    const auto seed_rail = [&](moveit::core::RobotState & state_to_seed) {
+        if (rail_seed && rail_limit > 0.0) {
+          state_to_seed.setVariablePosition("rail_joint", *rail_seed);
+          state_to_seed.update();
+        }
+      };
     for (int attempt = 0; attempt < seeds; ++attempt) {
       moveit::core::RobotState candidate(state);
       candidate.setToRandomPositions(group, rng);
+      seed_rail(candidate);
       apply_jaws(candidate, jaw_position_m);
-      if (!candidate.setFromIK(group, tool0_pose, tip_link_, ik_timeout_s_, validity)) {
+      const bool solved = consistency_limits.empty() ?
+        candidate.setFromIK(group, tool0_pose, tip_link_, ik_timeout_s_, validity) :
+        candidate.setFromIK(
+        group, tool0_pose, tip_link_, consistency_limits, ik_timeout_s_, validity);
+      if (!solved) {
         // Re-solve with no validity callback to tell scene-refused poses from unreachable ones.
         if (ik_solutions != nullptr || blockers != nullptr) {
           moveit::core::RobotState unchecked(state);
           unchecked.setToRandomPositions(group, rng);
+          seed_rail(unchecked);
           apply_jaws(unchecked, jaw_position_m);
-          if (unchecked.setFromIK(group, tool0_pose, tip_link_, ik_timeout_s_)) {
+          const bool unchecked_solved = consistency_limits.empty() ?
+            unchecked.setFromIK(group, tool0_pose, tip_link_, ik_timeout_s_) :
+            unchecked.setFromIK(
+            group, tool0_pose, tip_link_, consistency_limits, ik_timeout_s_);
+          if (unchecked_solved) {
             apply_jaws(unchecked, jaw_position_m);
             unchecked.update();
             if (ik_solutions != nullptr) {
@@ -716,6 +745,9 @@ struct Arguments
   std::vector<double> rail_x{-0.6, 0.0, 0.6};
   std::string product_class;
   double neighbour_spacing_m{0.42};
+  // `discard` mode only: the half-range the rail may deviate from each `--rail-x` seed when the
+  // pre-grasp IK endpoints are sampled (0 leaves the rail unconstrained by the seed).
+  double rail_limit{0.10};
   std::string jaw{"approach"};
   std::string placements;
   std::string neighbour_class;
@@ -730,9 +762,12 @@ struct Arguments
   std::string orientation{"lookat"};
   // `fixture` mode only. One recorded refusal: the start joint positions as `name=value`
   // separated by spaces, the target as `x,y,z,qx,qy,qz,qw`, and the step the collision-free
-  // control is re-run at (the shipped 0.005 m is always run too).
+  // control is re-run at (the shipped 0.005 m is always run too). `--product-at x,y` adds one
+  // catalogue product standing on the inspection-station pad at that world x/y, so a station
+  // turn's approach can be replayed against the product it collides with.
   std::string start;
   std::string target;
+  std::string product_at;
   double cartesian_step{0.0005};
 };
 
@@ -786,6 +821,8 @@ Arguments parse_arguments(int argc, char ** argv)
       arguments.along_step = std::stod(argument_value(argc, argv, index));
     } else if (option == "--rail-x") {
       arguments.rail_x = parse_doubles(argument_value(argc, argv, index));
+    } else if (option == "--rail-limit") {
+      arguments.rail_limit = std::stod(argument_value(argc, argv, index));
     } else if (option == "--product-class") {
       arguments.product_class = argument_value(argc, argv, index);
     } else if (option == "--neighbour-spacing") {
@@ -806,6 +843,8 @@ Arguments parse_arguments(int argc, char ** argv)
       arguments.start = argument_value(argc, argv, index);
     } else if (option == "--target") {
       arguments.target = argument_value(argc, argv, index);
+    } else if (option == "--product-at") {
+      arguments.product_at = argument_value(argc, argv, index);
     } else if (option == "--cartesian-step") {
       arguments.cartesian_step = std::stod(argument_value(argc, argv, index));
     } else {
@@ -815,7 +854,7 @@ Arguments parse_arguments(int argc, char ** argv)
   if (arguments.mode.empty()) {
     fail(
       "--mode is required (geometry, reach, corridor, approach, placements, layout, envelope, "
-      "fixture)");
+      "fixture, discard)");
   }
   return arguments;
 }
@@ -1366,6 +1405,147 @@ int main(int argc, char ** argv)
   //   * The checked run is only as faithful as the scene this probe rebuilt from the scenario
   //     files: the console line carries no scene, so the collision-free control is the
   //     replayable half and the checked half is an approximation of the one that ran.
+  // ---- discard ---------------------------------------------------------------------------
+  //
+  // CMB-126: the pad -> box discard chain from a product standing on the inspection station. It
+  // builds the same pose chain as turn_replace_node's kTray case on the discard surface (turn 0,
+  // box interior centre target, explicit set-down z), samples the pre-grasp IK endpoints the way
+  // the motion port does, and counts the endpoints that prove the approach and every held leg.
+  // `--rail-x` seeds the redundant rail (the motion port's continuation_rail_seed_m); the
+  // unconstrained sample is always run first, so the row for seed=none is the pilot's case.
+  if (arguments.mode == "discard") {
+    std::cout << "rail_seed,rail_limit,seeds,ik_solutions,starts,retained,"
+      "approach_rejected,lift_rejected,retract_rejected,slide_rejected,advance_rejected,"
+      "descend_rejected,first_blocker\n";
+    const ProductShape & shape = find_class_fallback(
+      catalog, arguments.product_class.empty() ? "can" : arguments.product_class);
+    const double station_x = -1.10;
+    const double station_y = -0.80;
+    const double pad_top_z = 0.75;
+    const double box_x = arguments.from != 0.0 ? arguments.from : -1.48;
+    const double box_y = station_y;
+    const double box_rim_z = 0.18;
+    const double lift_m = 0.03;
+    const double drop_m = 0.02;
+    const double half = 0.5 * shape.height_m;
+    const double axial = grasp_axial_offset_m(grasp, shape.height_m);
+    const Eigen::Vector3d approach(0.0, -1.0, 0.0);
+    const auto tool0_at = [&](const Eigen::Vector3d & centre) {
+        const Eigen::Isometry3d centre_pose = grasp_pose(centre, -M_PI / 2.0);
+        Eigen::Isometry3d centre_from_tool0 = Eigen::Isometry3d::Identity();
+        centre_from_tool0.translation() =
+          Eigen::Vector3d(0.0, 0.0, -gripper.tool0_from_grasp_center_m);
+        return Eigen::Isometry3d(centre_pose * centre_from_tool0);
+      };
+    const Eigen::Vector3d grasp_centre(station_x, station_y, pad_top_z + half + axial);
+    const Eigen::Isometry3d grasp_tool0 = tool0_at(grasp_centre);
+    const Eigen::Isometry3d pregrasp_tool0 = tool0_at(
+      grasp_centre - grasp.pregrasp_distance_m * approach);
+    Eigen::Vector3d lifted = grasp_centre;
+    lifted.z() = std::max(grasp_centre.z(), box_rim_z + half + axial) + lift_m;
+    const Eigen::Isometry3d lift = tool0_at(lifted);
+    // The carry is a retract, slide, advance, not one lateral line: a lateral line from the
+    // grasp sweeps the closed fingers through the product, which the pre-grasp continuation
+    // still has in the scene (it is not attached yet). The retract clears the fingers first.
+    const double retract_m = 0.12;
+    Eigen::Vector3d retracted = lifted;
+    retracted.y() += retract_m;
+    const Eigen::Isometry3d carry_retract = tool0_at(retracted);
+    Eigen::Vector3d slid = retracted;
+    slid.x() = box_x;
+    const Eigen::Isometry3d carry_slide = tool0_at(slid);
+    Eigen::Vector3d advanced = slid;
+    advanced.y() = box_y;
+    const Eigen::Isometry3d forward = tool0_at(advanced);
+    Eigen::Vector3d release = advanced;
+    release.z() = box_rim_z + drop_m + half + axial;
+    const Eigen::Isometry3d descended = tool0_at(release);
+    const double open_jaw = approach_jaw_position_m(gripper, shape.radius_m);
+    const double hold_jaw = 0.5 * (
+      2.0 * shape.radius_m + 2.0 * gripper.hold_clearance_per_side_m -
+      gripper.inner_gap_at_zero_m());
+    probe.add_product(
+      "restocker/object/1", Eigen::Vector3d(station_x, station_y, pad_top_z + half), shape);
+
+    std::vector<std::optional<double>> rail_seeds;
+    rail_seeds.push_back(std::nullopt);
+    for (const double seed : arguments.rail_x) {
+      rail_seeds.push_back(seed);
+    }
+    for (const auto & rail_seed : rail_seeds) {
+      int ik_solutions = 0;
+      std::map<std::string, int> blockers;
+      const auto starts = probe.collision_free_starts(
+        pregrasp_tool0, open_jaw, arguments.seeds, arguments.rng_seed, &ik_solutions, &blockers,
+        rail_seed, arguments.rail_limit);
+      int retained = 0;
+      int approach_rejected = 0;
+      int lift_rejected = 0;
+      int retract_rejected = 0;
+      int slide_rejected = 0;
+      int advance_rejected = 0;
+      int descend_rejected = 0;
+      std::string first_blocker;
+      for (const auto & start : starts) {
+        moveit::core::RobotState at_grasp(start);
+        if (!probe.run_linear(start, grasp_tool0, open_jaw, &at_grasp).completed) {
+          ++approach_rejected;
+          continue;
+        }
+        probe.apply_jaws(at_grasp, hold_jaw);
+        at_grasp.update();
+        moveit::core::RobotState at_lift(at_grasp);
+        if (!probe.run_linear(at_grasp, lift, hold_jaw, &at_lift).completed) {
+          ++lift_rejected;
+          continue;
+        }
+        moveit::core::RobotState at_retract(at_lift);
+        const StartOutcome retract =
+          probe.run_linear(at_lift, carry_retract, hold_jaw, &at_retract);
+        if (!retract.completed) {
+          ++retract_rejected;
+          if (first_blocker.empty()) {
+            first_blocker = retract.blocker;
+          }
+          continue;
+        }
+        moveit::core::RobotState at_slide(at_retract);
+        const StartOutcome slide = probe.run_linear(at_retract, carry_slide, hold_jaw, &at_slide);
+        if (!slide.completed) {
+          ++slide_rejected;
+          if (first_blocker.empty()) {
+            first_blocker = slide.blocker;
+          }
+          continue;
+        }
+        moveit::core::RobotState at_forward(at_slide);
+        const StartOutcome advance = probe.run_linear(at_slide, forward, hold_jaw, &at_forward);
+        if (!advance.completed) {
+          ++advance_rejected;
+          if (first_blocker.empty()) {
+            first_blocker = advance.blocker;
+          }
+          continue;
+        }
+        moveit::core::RobotState at_descended(at_forward);
+        if (!probe.run_linear(at_forward, descended, hold_jaw, &at_descended).completed) {
+          ++descend_rejected;
+          continue;
+        }
+        ++retained;
+      }
+      std::cout << (rail_seed ? std::to_string(*rail_seed) : "none") << ','
+                << arguments.rail_limit << ',' << arguments.seeds << ',' << ik_solutions << ','
+                << starts.size() << ',' << retained << ',' << approach_rejected << ','
+                << lift_rejected << ',' << retract_rejected << ',' << slide_rejected << ','
+                << advance_rejected << ',' << descend_rejected << ',' << first_blocker << '\n' <<
+        std::flush;
+    }
+    probe.remove_object("restocker/object/1");
+    rclcpp::shutdown();
+    return 0;
+  }
+
   if (arguments.mode == "fixture") {
     if (arguments.start.empty()) {
       fail("--mode fixture needs --start \"name=value name=value ...\"");
@@ -1413,6 +1593,20 @@ int main(int argc, char ** argv)
     Eigen::Isometry3d target = Eigen::Isometry3d::Identity();
     target.translation() = Eigen::Vector3d(numbers[0], numbers[1], numbers[2]);
     target.linear() = orientation.normalized().toRotationMatrix();
+    if (!arguments.product_at.empty()) {
+      const auto comma = arguments.product_at.find(',');
+      if (comma == std::string::npos) {
+        fail("--product-at needs x,y");
+      }
+      const double product_x = std::stod(arguments.product_at.substr(0, comma));
+      const double product_y = std::stod(arguments.product_at.substr(comma + 1));
+      const ProductShape & shape = find_class_fallback(
+        catalog, arguments.product_class.empty() ? "can" : arguments.product_class);
+      constexpr double kStationPadTopZ = 0.75;
+      probe.add_product(
+        "restocker/object/1",
+        Eigen::Vector3d(product_x, product_y, kStationPadTopZ + 0.5 * shape.height_m), shape);
+    }
     const bool start_carries_jaws =
       arguments.start.find("left_finger_joint=") != std::string::npos;
     const double jaw = start_carries_jaws ?

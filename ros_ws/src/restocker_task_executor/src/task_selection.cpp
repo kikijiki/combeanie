@@ -122,7 +122,7 @@ void note_pair_refusal(
 [[nodiscard]] SelectionResult<CylinderEnvelope> eligible_object(
   const TrackedObject & object, const ProductCollisionCatalog & catalog,
   const WorkcellManipulationGeometry & geometry, const Eigen::Isometry3d & shelf_from_world,
-  const SelectionConfig & config)
+  const SelectionConfig & config, bool lane_is_anchor_only)
 {
   using restocker_world_state::GraspState;
   using restocker_world_state::ObjectOrientation;
@@ -150,7 +150,11 @@ void note_pair_refusal(
       "object orientation label disagrees with its cylinder axis");
   }
   const auto catalog_class = catalog_product_class(object.product_class);
-  if (!catalog_class) {
+  // Only an unnamed class may substitute an envelope: a box is a planned scene object, never a
+  // pick, whatever the request. Everything else keeps its catalogued cylinder.
+  const bool substitute_envelope = object.product_class == ProductClass::Unknown &&
+    lane_is_anchor_only && config.unknown_anchor_source_envelope.has_value();
+  if (!catalog_class && !substitute_envelope) {
     return failure<CylinderEnvelope>(
       SelectionErrorCode::UnsupportedProduct,
       "product class has no catalogued upright-cylinder geometry");
@@ -162,33 +166,61 @@ void note_pair_refusal(
     return SelectionResult<CylinderEnvelope>::failure(std::move(*error));
   }
 
-  auto resolved = catalog.resolve(*catalog_class, object.sku);
-  if (!resolved || resolved.value().primitive.dimensions.size() != 2U) {
-    return failure<CylinderEnvelope>(
-      SelectionErrorCode::MissingGeometry,
-      resolved ? "resolved product geometry is not a cylinder" : resolved.error().detail);
+  CylinderEnvelope envelope;
+  if (!catalog_class) {
+    // An unnamed source is only ever reserved to be turned or carried, never placed in the anchor
+    // lane; the caller supplies the envelope it can bound the product with.
+    envelope = *config.unknown_anchor_source_envelope;
+  } else {
+    auto resolved = catalog.resolve(*catalog_class, object.sku);
+    if (!resolved || resolved.value().primitive.dimensions.size() != 2U) {
+      return failure<CylinderEnvelope>(
+        SelectionErrorCode::MissingGeometry,
+        resolved ? "resolved product geometry is not a cylinder" : resolved.error().detail);
+    }
+    envelope = CylinderEnvelope{
+      resolved.value().primitive.dimensions[shape_msgs::msg::SolidPrimitive::CYLINDER_RADIUS],
+      resolved.value().primitive.dimensions[shape_msgs::msg::SolidPrimitive::CYLINDER_HEIGHT]};
   }
-  const CylinderEnvelope envelope{
-    resolved.value().primitive.dimensions[shape_msgs::msg::SolidPrimitive::CYLINDER_RADIUS],
-    resolved.value().primitive.dimensions[shape_msgs::msg::SolidPrimitive::CYLINDER_HEIGHT]};
-  Eigen::AlignedBox3d stock_bounds = geometry.stock_region_in_shelf;
-  stock_bounds.min() -= Eigen::Vector3d(
-    config.stock_boundary_tolerance_m, config.stock_boundary_tolerance_m, 0.0);
-  stock_bounds.max() += Eigen::Vector3d(
-    config.stock_boundary_tolerance_m, config.stock_boundary_tolerance_m,
-    config.stock_boundary_tolerance_m);
-  const auto contained = contains_cylinder(
-    stock_bounds, shelf_from_world * object.pose_in_world, envelope,
-    config.stock_containment_margin_m);
-  if (!contained) {
+
+  const Eigen::Isometry3d product_in_shelf = shelf_from_world * object.pose_in_world;
+  // `stock_boundary_tolerance_m` is an outward seating tolerance at the *walls*: a product
+  // generated tangent to a wall settles a fraction of a millimetre through it. The floor face is
+  // judged exactly, as the stock region has always judged it. The same convention seats the pad,
+  // so a product set down flush against the pad edge is not refused for rounding.
+  const auto inside_region =
+    [&](const Eigen::AlignedBox3d & region) {
+      Eigen::AlignedBox3d seated = region;
+      seated.min() -= Eigen::Vector3d(
+        config.stock_boundary_tolerance_m, config.stock_boundary_tolerance_m, 0.0);
+      seated.max() += Eigen::Vector3d(
+        config.stock_boundary_tolerance_m, config.stock_boundary_tolerance_m,
+        config.stock_boundary_tolerance_m);
+      return contains_cylinder(
+        seated, product_in_shelf, envelope, config.stock_containment_margin_m);
+    };
+  const auto in_stock = inside_region(geometry.stock_region_in_shelf);
+  if (!in_stock) {
     return failure<CylinderEnvelope>(
       SelectionErrorCode::InvalidConfiguration,
-      contained.error().detail);
+      in_stock.error().detail);
   }
-  if (!contained.value()) {
+  bool selectable = in_stock.value();
+  if (!selectable && config.station_source_region_in_shelf) {
+    const auto on_station = inside_region(*config.station_source_region_in_shelf);
+    if (!on_station) {
+      return failure<CylinderEnvelope>(
+        SelectionErrorCode::InvalidConfiguration,
+        on_station.error().detail);
+    }
+    selectable = on_station.value();
+  }
+  if (!selectable) {
+    const std::string configured = config.station_source_region_in_shelf ?
+      " and the station source region" : "";
     return failure<CylinderEnvelope>(
       SelectionErrorCode::ObjectOutsideStock,
-      "complete product envelope is outside the stock usable volume");
+      "complete product envelope is outside the stock usable volume" + configured);
   }
   return SelectionResult<CylinderEnvelope>::success(envelope);
 }
@@ -356,7 +388,8 @@ void note_pair_refusal(
   const SelectionConfig & config, const bool lane_is_anchor_only = false)
 {
   const std::string context = pair_context(object.id, lane.id);
-  auto object_result = eligible_object(object, catalog, geometry, shelf_from_world, config);
+  auto object_result = eligible_object(
+    object, catalog, geometry, shelf_from_world, config, lane_is_anchor_only);
   if (!object_result) {
     return failure<SelectedTaskPair>(
       object_result.error().code,
@@ -386,8 +419,10 @@ void note_pair_refusal(
   }
   if (lane_is_anchor_only) {
     // Nothing is placed in the lane, so neither its evidence, depth, obstruction nor expected SKU
-    // matter: only that the object's class agrees with the lane's.
-    if (lane.expected_product_class != ProductClass::Unknown &&
+    // matter: only that the object's class agrees with the lane's. An unnamed class (CMB-126
+    // station product) has nothing to agree with, so the clause is not exercised for it.
+    if (object.product_class != ProductClass::Unknown &&
+      lane.expected_product_class != ProductClass::Unknown &&
       lane.expected_product_class != object.product_class)
     {
       return failure<SelectedTaskPair>(
@@ -634,6 +669,15 @@ SelectionResult<SelectedTaskPair> select_task_pair(
     config.destination_containment_margin_m < 0.0 ||
     !std::isfinite(config.destination_entry_depth_tolerance_m) ||
     config.destination_entry_depth_tolerance_m < 0.0 ||
+    (config.station_source_region_in_shelf &&
+    (!config.station_source_region_in_shelf->min().allFinite() ||
+    !config.station_source_region_in_shelf->max().allFinite() ||
+    config.station_source_region_in_shelf->isEmpty())) ||
+    (config.unknown_anchor_source_envelope &&
+    (!std::isfinite(config.unknown_anchor_source_envelope->radius_m) ||
+    config.unknown_anchor_source_envelope->radius_m <= 0.0 ||
+    !std::isfinite(config.unknown_anchor_source_envelope->height_m) ||
+    config.unknown_anchor_source_envelope->height_m <= 0.0)) ||
     !finite_rigid_transform(world_from_shelf))
   {
     return failure<SelectedTaskPair>(

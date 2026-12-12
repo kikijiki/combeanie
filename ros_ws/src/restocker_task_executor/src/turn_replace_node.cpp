@@ -72,6 +72,12 @@ using restocker_world_state::WorldStateSnapshot;
 using namespace std::chrono_literals;
 
 constexpr double kTurnLegDeg = 15.0;
+// CMB-126: an off-tray product can be re-measured between the pre-grasp proof and the approach
+// (the station duty publishes its verdict twice and two proposals can disagree by ~22 mm). The
+// approach therefore refreshes to the current pose when it moved by more than noise but no more
+// than this bound; a larger move is refused rather than chased.
+constexpr double kApproachPoseRefreshNoiseM = 0.002;
+constexpr double kApproachPoseRefreshToleranceM = 0.05;
 
 [[nodiscard]] Action::Result::_outcome_type outcome_of(TurnReplaceResult result)
 {
@@ -88,9 +94,30 @@ constexpr double kTurnLegDeg = 15.0;
       return Action::Result::OUTCOME_HELD_OPERATOR_REQUIRED;
     case TurnReplaceResult::kCanceled: return Action::Result::OUTCOME_CANCELED;
     case TurnReplaceResult::kDeclinedUnchanged: return Action::Result::OUTCOME_DECLINED_UNCHANGED;
+    case TurnReplaceResult::kDiscarded: return Action::Result::OUTCOME_DISCARDED;
     case TurnReplaceResult::kNone: break;
   }
   return Action::Result::OUTCOME_UNSET;
+}
+
+[[nodiscard]] std::optional<TurnReplaceSurface> surface_of(std::uint8_t value)
+{
+  switch (value) {
+    case Action::Goal::SURFACE_TRAY: return TurnReplaceSurface::kTray;
+    case Action::Goal::SURFACE_INSPECTION_STATION: return TurnReplaceSurface::kInspectionStation;
+    case Action::Goal::SURFACE_DISCARD: return TurnReplaceSurface::kDiscard;
+  }
+  return std::nullopt;
+}
+
+[[nodiscard]] const char * surface_id_for(TurnReplaceSurface surface)
+{
+  switch (surface) {
+    case TurnReplaceSurface::kInspectionStation: return kInspectionStationSurfaceId;
+    case TurnReplaceSurface::kDiscard: return kDiscardBoxSurfaceId;
+    case TurnReplaceSurface::kTray: break;
+  }
+  return "";
 }
 
 [[nodiscard]] geometry_msgs::msg::Pose pose_msg(const Eigen::Isometry3d & pose)
@@ -266,6 +293,11 @@ private:
     retrack_timeout_ = std::chrono::milliseconds(declare("retrack_timeout_ms", 5000));
     neighbour_max_age_s_ = declare("neighbour_max_age_s", 90.0);
     retrack_tolerance_m_ = declare("retrack_tolerance_m", 0.015);
+    // CMB-126: an unnamed station source has no catalogued cylinder to size its grasp from; the
+    // caller that knows the scene supplies one. Zero (the default) leaves such a source
+    // unselectable, exactly as before.
+    station_unknown_source_radius_m_ = declare("station.unknown_source_radius_m", 0.0);
+    station_unknown_source_height_m_ = declare("station.unknown_source_height_m", 0.0);
     geometry_.lift_m = declare("turn.lift_m", geometry_.lift_m);
     geometry_.forward_m = declare("turn.forward_m", geometry_.forward_m);
     geometry_.edge_margin_m = declare("turn.edge_margin_m", geometry_.edge_margin_m);
@@ -285,6 +317,12 @@ private:
     }
     if (goal.anchor_lane_id.empty()) {
       RCLCPP_WARN(node_->get_logger(), "rejecting a goal without an anchor lane");
+      return rclcpp_action::GoalResponse::REJECT;
+    }
+    if (!surface_of(goal.target_surface)) {
+      RCLCPP_WARN(
+        node_->get_logger(), "rejecting a goal with unknown target_surface %u",
+        static_cast<unsigned>(goal.target_surface));
       return rclcpp_action::GoalResponse::REJECT;
     }
     bool expected = false;
@@ -417,6 +455,13 @@ private:
     std::optional<TaskReservationCapability> reservation;
     Eigen::Isometry3d world_from_shelf{Eigen::Isometry3d::Identity()};
     Eigen::AlignedBox2d tray_bounds;
+    // The product pose the grasp and the pre-grasp proof were generated from. The approach
+    // refreshes to the world state's current pose if it moved before the arm entered the grasp.
+    Eigen::Isometry3d object_pose_at_grasp{Eigen::Isometry3d::Identity()};
+    // CMB-126: the passive surface this cycle sets down on, and its placement footprint in the
+    // planning frame (the tray bounds, the pad face or the box cavity).
+    TurnReplaceSurface surface{TurnReplaceSurface::kTray};
+    Eigen::AlignedBox2d surface_bounds;
     double turn_rad{0.0};
     double forward_m{0.0};
     // The geometry the cycle runs with: the requested forward distance and the carry heading the
@@ -428,6 +473,9 @@ private:
     // Attachment bookkeeping: which half of the cycle the reservation is in.
     bool attach_applied{false};
     bool detach_applied{false};
+    // The detach that just ran committed the product to the discard box (not a returned or
+    // displaced release). Only then is there no re-track to watch for.
+    bool discard_detach{false};
     std::chrono::steady_clock::time_point released_at;
     double retrack_latency_s{-1.0};
     // Re-track watch: from the physical detach on, a thread reads the world state and records the
@@ -456,8 +504,10 @@ private:
     operation_generation_ = 0U;
     Cycle cycle;
     cycle.goal = *handle->get_goal();
+    cycle.surface = surface_of(cycle.goal.target_surface).value_or(TurnReplaceSurface::kTray);
     TurnReplaceConfig machine_config;
     machine_config.staged = cycle.goal.staged;
+    machine_config.discard = cycle.surface == TurnReplaceSurface::kDiscard;
     cycle.staged = cycle.goal.staged;
     machine_config.carry_legs = 3U;  // retract, slide, advance
     machine_config.turn_legs = static_cast<std::size_t>(std::ceil(
@@ -530,6 +580,8 @@ private:
     result->spot_verdict = to_string(cycle.spot.verdict);
     result->spot_margin_m = cycle.spot.margin_m;
     result->retrack_latency_s = cycle.retrack_latency_s;
+    result->placed_surface = static_cast<std::uint8_t>(cycle.surface);
+    result->scrapped = last.result == TurnReplaceResult::kDiscarded;
     RCLCPP_INFO(
       node_->get_logger(), "turn_replace finished: %s held=%d displaced=%d - %s",
       to_string(last.result), last.object_held, last.product_displaced, last.detail.c_str());
@@ -563,13 +615,14 @@ private:
       case TurnReplaceState::kOpenForApproach:
         return gripper_step(cycle.grasp->open_joint_position_m, 0.0);
       case TurnReplaceState::kApproach:
-        return motion_step(cycle, cycle.poses->grasp, "approach", false, true);
+        return do_approach(cycle);
       case TurnReplaceState::kClose: return do_close(cycle);
       case TurnReplaceState::kAttach: return do_attach(cycle);
       case TurnReplaceState::kLift:
         return staged_held_leg(cycle, cycle.poses->lift, "turn lift");
       case TurnReplaceState::kForward:
         if (cycle.staged) {return do_staged_carry(cycle, t);}
+        if (cycle.surface == TurnReplaceSurface::kDiscard) {return do_discard_carry(cycle);}
         return motion_step(cycle, cycle.poses->forward, "turn forward", true, false);
       case TurnReplaceState::kRecheckSpot:
         return cycle.staged ? do_staged_recheck(cycle) : do_recheck(cycle);
@@ -595,7 +648,7 @@ private:
           cycle.grasp->open_joint_position_m, 0.0);
       case TurnReplaceState::kDetach:
         cycle.watch_xy = t.returning ? cycle.poses->original_xy : cycle.poses->target_xy;
-        return do_detach(cycle);
+        return do_detach(cycle, t);
       case TurnReplaceState::kRetreat:
         return motion_step(
           cycle, t.returning ? cycle.poses->return_retreat : cycle.poses->retreat, "retreat",
@@ -611,18 +664,33 @@ private:
     return fail("state has no work");
   }
 
-  // The tray's usable footprint in the planning frame: the surveyed stock region's corners
-  // carried through the shelf transform.
-  [[nodiscard]] Eigen::AlignedBox2d tray_bounds(const Eigen::Isometry3d & world_from_shelf) const
+  // A surveyed shelf-frame volume's footprint in the planning frame: its corners carried through
+  // the shelf transform.
+  [[nodiscard]] static Eigen::AlignedBox2d bounds_xy_in_planning(
+    const Eigen::AlignedBox3d & bounds, const Eigen::Isometry3d & world_from_shelf)
   {
     Eigen::AlignedBox2d box;
-    const auto & region = workcell_.stock_region_in_shelf;
     for (int corner = 0; corner < 8; ++corner) {
-      const Eigen::Vector3d p = world_from_shelf * region.corner(
+      const Eigen::Vector3d p = world_from_shelf * bounds.corner(
         static_cast<Eigen::AlignedBox3d::CornerType>(corner));
       box.extend(Eigen::Vector2d(p.x(), p.y()));
     }
     return box;
+  }
+
+  // The tray's usable footprint in the planning frame.
+  [[nodiscard]] Eigen::AlignedBox2d tray_bounds(const Eigen::Isometry3d & world_from_shelf) const
+  {
+    return bounds_xy_in_planning(workcell_.stock_region_in_shelf, world_from_shelf);
+  }
+
+  // The support plane (pad top / box rim) of a fixed surface in the planning frame.
+  [[nodiscard]] static double surface_world_z(
+    const SurfaceManipulationGeometry & surface, const Eigen::Isometry3d & world_from_shelf)
+  {
+    const Eigen::Vector3d centre = surface.usable_bounds_in_shelf.center();
+    return (world_from_shelf * Eigen::Vector3d(
+             centre.x(), centre.y(), surface.support_z_m)).z();
   }
 
   [[nodiscard]] double footprint_radius(const TrackedObject & object) const
@@ -678,6 +746,34 @@ private:
         untracked_declared_neighbours(declared_footprints(snapshot, shelf_from_world), tracked_source_ids(snapshot))))
     {
       others.push_back(extra);
+    }
+    return others;
+  }
+
+  // CMB-126: every tracked product except the one in hand, wherever it stands. The station pad must
+  // be empty of all of them; the tray-only age filter and stock-region test do not apply, because a
+  // product on the pad is still an obstacle and was never a tray product.
+  [[nodiscard]] std::vector<TrayFootprint> all_other_products(
+    const WorldStateSnapshot & snapshot, ObjectId self) const
+  {
+    std::vector<TrayFootprint> others;
+    std::set<std::string> tracked;
+    for (const auto & [id, object] : snapshot.objects) {
+      tracked.insert(object.source_object_id);
+      if (id.value == self.value ||
+        object.tracking_state == restocker_world_state::TrackingState::Removed)
+      {
+        continue;
+      }
+      others.push_back(
+        TrayFootprint{
+          object.source_object_id, object.pose_in_world.translation().head<2>(),
+          footprint_radius(object)});
+    }
+    for (const auto & product : declared_products_) {
+      if (tracked.count(product.source_object_id) != 0U) {continue;}
+      others.push_back(
+        TrayFootprint{product.source_object_id, product.position.head<2>(), product.radius_m});
     }
     return others;
   }
@@ -755,6 +851,23 @@ private:
     return out;
   }
 
+  // CMB-126: a product on the station pad stands outside the stock region, so selection needs the
+  // pad as a second source region; a source whose class is unnamed also needs the envelope the
+  // caller can bound it with. Both are absent on the tray path, which is unchanged. The region
+  // carries the pad's settle floor from the survey (pad top minus the stock tray's settle
+  // tolerance), so a product seated a fraction of a millimetre into the pad is still on the pad.
+  void apply_surface_selection(SelectionConfig & config, TurnReplaceSurface surface) const
+  {
+    if (surface == TurnReplaceSurface::kTray) {return;}
+    if (const auto * station = find_surface(workcell_, kInspectionStationSurfaceId)) {
+      config.station_source_region_in_shelf = station->usable_bounds_in_shelf;
+    }
+    if (station_unknown_source_radius_m_ > 0.0 && station_unknown_source_height_m_ > 0.0) {
+      config.unknown_anchor_source_envelope =
+        CylinderEnvelope{station_unknown_source_radius_m_, station_unknown_source_height_m_};
+    }
+  }
+
   [[nodiscard]] static std::set<std::string> tracked_source_ids(const WorldStateSnapshot & snapshot)
   {
     std::set<std::string> ids;
@@ -770,14 +883,33 @@ private:
     const auto refuse = [](std::string detail) {
         return StepVerdict{TurnReplaceEvent::kRefused, std::move(detail)};
       };
+    if (!surface_of(cycle.goal.target_surface)) {
+      return refuse(
+        "unknown target_surface " + std::to_string(cycle.goal.target_surface));
+    }
     cycle.turn_rad = static_cast<double>(cycle.goal.turn_deg) * 3.14159265358979323846 / 180.0;
     cycle.forward_m = cycle.goal.forward_m > 0.0F ? static_cast<double>(cycle.goal.forward_m) :
       geometry_.forward_m;
+    if (cycle.staged && cycle.surface != TurnReplaceSurface::kTray) {
+      return refuse("staged cycles are tray-only");
+    }
+    if (cycle.surface != TurnReplaceSurface::kTray) {
+      // The surface pose comes from the survey, not from the goal: these fields stay tray-only.
+      if (cycle.goal.has_target || std::abs(cycle.goal.target_x) > 1.0e-9 ||
+        std::abs(cycle.goal.target_y) > 1.0e-9)
+      {
+        return refuse("target_x/y are tray-only; a fixed surface takes its centre from the survey");
+      }
+      // A fixed surface is turned in place; its target is the surveyed centre.
+      cycle.forward_m = 0.0;
+    }
     if (cycle.staged) {
       if (const auto bad = validate_staging_request(cycle.goal.turn_deg, staging_)) {
         return refuse(*bad);
       }
-    } else if (const auto bad = validate_turn_request(cycle.goal.turn_deg, cycle.forward_m, geometry_)) {
+    } else if (const auto bad = validate_turn_request(
+        cycle.goal.turn_deg, cycle.forward_m, geometry_, cycle.surface))
+    {
       return refuse(*bad);
     }
     std::string detail;
@@ -809,6 +941,7 @@ private:
     // ahead of them in the feed queue are all refused there, exactly as for a transfer.
     auto config = selection_;
     config.now = node_->now();
+    apply_surface_selection(config, cycle.surface);
     const auto selected = select_task_pair(
       *cycle.snapshot, *catalog_, workcell_, cycle.world_from_shelf, config,
       SelectionRequest{
@@ -818,6 +951,7 @@ private:
     }
     cycle.selection = selected.value();
     const auto & object = cycle.snapshot->objects.at(*object_id);
+    cycle.object_pose_at_grasp = object.pose_in_world;
     cycle.original_pose = pose_msg(object.pose_in_world);
 
     auto authority = grasp_;
@@ -845,6 +979,7 @@ private:
     }
     cycle.grasp = *best;
     cycle.tray_bounds = tray_bounds(cycle.world_from_shelf);
+    cycle.surface_bounds = cycle.tray_bounds;
     {
       // The closed hand at the grasp, from the observed poses of every tray product: a row mate within the margin
       // of a finger touches it at the first held leg (pilot 2, 006_01), so the cycle is refused before it moves.
@@ -863,6 +998,58 @@ private:
       if (hand.verdict != SpotVerdict::kFree) {
         return refuse("closed hand at the grasp: " + hand.detail);
       }
+    }
+    if (cycle.surface != TurnReplaceSurface::kTray) {
+      // CMB-126: the fixed surfaces. Their pose, footprint and support height come from the
+      // workcell survey by name; the goal only names which one.
+      const char * surface_id = surface_id_for(cycle.surface);
+      const SurfaceManipulationGeometry * surface = find_surface(workcell_, surface_id);
+      if (surface == nullptr) {
+        return refuse(
+          std::string("the workcell geometry has no '") + surface_id +
+          "' block, so this surface has no pose");
+      }
+      cycle.surface_bounds = bounds_xy_in_planning(
+        surface->usable_bounds_in_shelf, cycle.world_from_shelf);
+      const Eigen::Vector3d surface_centre = surface->usable_bounds_in_shelf.center();
+      const double support_z = surface_world_z(*surface, cycle.world_from_shelf);
+      const Eigen::Vector3d target_world = cycle.world_from_shelf * Eigen::Vector3d(
+        surface_centre.x(), surface_centre.y(), surface->support_z_m);
+      // The grasp centre sits `axial_offset` above the product's mid-height; the set-down base is
+      // that same offset above the new support, so the product's base lands on the surface.
+      const double half_height = 0.5 * cycle.selection->product_envelope.height_m;
+      const double axial_offset =
+        best->poses.world_from_grasp_center.translation().z() -
+        object.pose_in_world.translation().z();
+      TurnReplaceGeometryConfig surface_geometry = geometry_;
+      surface_geometry.surface = cycle.surface;
+      surface_geometry.set_down_target_xy = Eigen::Vector2d(target_world.x(), target_world.y());
+      surface_geometry.set_down_base_z_m = support_z + half_height + axial_offset;
+      const auto poses = build_turn_replace_poses(
+        best->poses.world_from_grasp_tool0, gripper_geometry_.tool0_from_grasp_center,
+        cycle.turn_rad, surface_geometry);
+      if (!poses) {
+        return refuse("the legs to the fixed surface could not be derived from the grasp");
+      }
+      const std::vector<TrayFootprint> others =
+        cycle.surface == TurnReplaceSurface::kInspectionStation ?
+        all_other_products(*cycle.snapshot, *object_id) : std::vector<TrayFootprint>{};
+      const auto spot = check_target_surface(
+        *poses, cycle.selection->product_envelope.radius_m, others, cycle.surface_bounds,
+        surface_geometry);
+      if (spot.verdict != SpotVerdict::kFree) {
+        return refuse(spot.detail);
+      }
+      cycle.geometry = surface_geometry;
+      cycle.poses = *poses;
+      cycle.spot = spot;
+      RCLCPP_INFO(
+        node_->get_logger(), "%s target (%.3f, %.3f), support z %.3f, margin %.3f m",
+        to_string(cycle.surface), poses->target_xy.x(), poses->target_xy.y(), support_z,
+        spot.margin_m);
+      return ok(
+        std::string(to_string(cycle.surface)) + " surface free, margin " +
+        std::to_string(spot.margin_m) + " m");
     }
     if (cycle.staged && cycle.goal.has_target) {
       // Put a staged product back: the legs from where it stands to the named slot, unturned, at the packed gap.
@@ -923,6 +1110,7 @@ private:
     }
     auto config = selection_;
     config.now = node_->now();
+    apply_surface_selection(config, cycle.surface);
     const auto selected = select_task_pair(
       *snapshot, *catalog_, workcell_, cycle.world_from_shelf, config,
       SelectionRequest{cycle.selection->object_id, cycle.selection->lane_id, true});
@@ -1050,6 +1238,13 @@ private:
     goal.required_postcontinuation_linear_egress_pose = cycle.poses->forward;
     goal.required_postcontinuation_gripper_joint_position_m =
       cycle.grasp->planning_hold_joint_position_m;
+    if (cycle.surface == TurnReplaceSurface::kDiscard) {
+      // Prove the retract before the lateral move; the straight lateral line would sweep the
+      // closed fingers through the product, which is still a scene object during this proof.
+      goal.required_postcontinuation_linear_egress_pose = cycle.poses->carry_retract;
+      goal.required_postcontinuation_extra_poses = {
+        cycle.poses->carry_slide, cycle.poses->forward, cycle.poses->descended};
+    }
     if (cycle.staged && cycle.staging) {
       // CMB-117B: the same IK branch must also carry the slide, the advance, every turn leg, the set-down
       // and the retreat (the gate showed the failures there), or the cycle is declined before anything moves.
@@ -1096,6 +1291,24 @@ private:
     if (t.leg >= legs.size()) {return fail("carry leg out of range");}
     static const char * const names[] = {"carry retract", "carry slide", "carry advance"};
     return staged_held_leg(cycle, *legs[t.leg], names[t.leg]);
+  }
+
+  // CMB-126: the discard carry is retract -> slide -> advance, not one lateral line. The retract
+  // clears the closed fingers from the product before the sideways move; the last leg lands the
+  // product over the box interior centre.
+  [[nodiscard]] StepVerdict do_discard_carry(Cycle & cycle)
+  {
+    const std::array<std::pair<const char *, const Eigen::Isometry3d *>, 3> legs{{
+      {"discard carry retract", &cycle.poses->carry_retract},
+      {"discard carry slide", &cycle.poses->carry_slide},
+      {"discard carry advance", &cycle.poses->forward}}};
+    for (const auto & [label, pose] : legs) {
+      const auto verdict = motion_step(cycle, *pose, label, true, false);
+      if (verdict.event != TurnReplaceEvent::kSucceeded) {
+        return verdict;
+      }
+    }
+    return ok("discard carry complete");
   }
 
   [[nodiscard]] StepVerdict do_staged_turn(Cycle & cycle, const TurnReplaceTransition & t)
@@ -1180,6 +1393,67 @@ private:
     return fail(std::string(gripper_outcome_name(completion.outcome)) + ": " + completion.detail);
   }
 
+  // CMB-126: the source product can be re-measured between the pre-grasp proof and the approach
+  // (the station duty publishes its verdict twice and two proposals can disagree by ~22 mm). The
+  // proven approach line then misses the product and the fingers hit it. Re-read the world state
+  // immediately before the approach and, for a bounded move, rebuild the grasp and every leg
+  // around the pose the planning scene now holds. The tray path keeps its exact original approach.
+  [[nodiscard]] StepVerdict do_approach(Cycle & cycle)
+  {
+    if (cycle.surface == TurnReplaceSurface::kTray) {
+      return motion_step(cycle, cycle.poses->grasp, "approach", false, true);
+    }
+    std::string detail;
+    const auto snapshot = read_snapshot(detail);
+    if (!snapshot) {
+      return fail("approach pose refresh: " + detail);
+    }
+    const auto found = snapshot->objects.find(cycle.selection->object_id);
+    if (found == snapshot->objects.end()) {
+      return fail("approach pose refresh: the product is gone from the world state");
+    }
+    if (found->second.tracking_state != restocker_world_state::TrackingState::Tracked ||
+      found->second.grasp_state != GraspState::Free)
+    {
+      return fail("approach pose refresh: the product is no longer free and tracked");
+    }
+    const Eigen::Isometry3d current = found->second.pose_in_world;
+    const Eigen::Vector3d delta =
+      current.translation() - cycle.object_pose_at_grasp.translation();
+    if (!delta.allFinite()) {
+      return fail("approach pose refresh: the product pose is not finite");
+    }
+    const double moved = delta.norm();
+    if (moved <= kApproachPoseRefreshNoiseM) {
+      return motion_step(cycle, cycle.poses->grasp, "approach", false, true);
+    }
+    if (moved > kApproachPoseRefreshToleranceM) {
+      std::ostringstream out;
+      out << "approach pose refresh: the product moved " << moved << " m since the grasp, beyond "
+          << kApproachPoseRefreshToleranceM << " m";
+      return fail(out.str());
+    }
+    const auto poses = refresh_turn_replace_poses(
+      cycle.grasp->poses.world_from_grasp_tool0, gripper_geometry_.tool0_from_grasp_center,
+      delta, cycle.turn_rad, cycle.geometry);
+    if (!poses) {
+      return fail("approach pose refresh: the refreshed legs could not be derived");
+    }
+    cycle.grasp->poses.world_from_grasp_tool0 = poses->grasp;
+    cycle.grasp->poses.world_from_grasp_center =
+      cycle.grasp->poses.world_from_grasp_tool0 * gripper_geometry_.tool0_from_grasp_center;
+    cycle.grasp->poses.world_from_pregrasp_tool0.translation() += delta;
+    cycle.grasp->poses.world_from_pregrasp_center.translation() += delta;
+    cycle.poses = *poses;
+    cycle.object_pose_at_grasp = current;
+    cycle.original_pose = pose_msg(current);
+    RCLCPP_INFO(
+      node_->get_logger(),
+      "approach pose refreshed by (%.4f, %.4f, %.4f) m to the product's current pose",
+      delta.x(), delta.y(), delta.z());
+    return motion_step(cycle, cycle.poses->grasp, "approach", false, true);
+  }
+
   [[nodiscard]] StepVerdict do_close(Cycle & cycle)
   {
     double stall = 0.0;
@@ -1223,7 +1497,11 @@ private:
       (attaching ? cycle.attach_applied : cycle.detach_applied) = true;
       if (!attaching) {
         cycle.released_at = std::chrono::steady_clock::now();
-        start_retrack_watch(cycle);
+        // A product actually dropped in the box is not observed and has no pose to watch for. A
+        // discard cycle whose ladder returned it to the pad is a normal release: watch it.
+        if (!cycle.discard_detach) {
+          start_retrack_watch(cycle);
+        }
       }
       return ok();
     }
@@ -1244,10 +1522,19 @@ private:
       return StepVerdict{TurnReplaceEvent::kFailed, detail};
     }
     cycle.snapshot = *snapshot;
-    cycle.spot = check_set_down(
-      *cycle.poses, cycle.selection->product_envelope.radius_m,
-      other_tray_products(*snapshot, cycle.selection->object_id, cycle.world_from_shelf),
-      cycle.tray_bounds, cycle.geometry);
+    if (cycle.surface == TurnReplaceSurface::kTray) {
+      cycle.spot = check_set_down(
+        *cycle.poses, cycle.selection->product_envelope.radius_m,
+        other_tray_products(*snapshot, cycle.selection->object_id, cycle.world_from_shelf),
+        cycle.tray_bounds, cycle.geometry);
+    } else {
+      const std::vector<TrayFootprint> others =
+        cycle.surface == TurnReplaceSurface::kInspectionStation ?
+        all_other_products(*snapshot, cycle.selection->object_id) : std::vector<TrayFootprint>{};
+      cycle.spot = check_target_surface(
+        *cycle.poses, cycle.selection->product_envelope.radius_m, others, cycle.surface_bounds,
+        cycle.geometry);
+    }
     if (cycle.spot.verdict != SpotVerdict::kFree) {
       return StepVerdict{TurnReplaceEvent::kRefused, cycle.spot.detail};
     }
@@ -1278,14 +1565,20 @@ private:
     return ok();
   }
 
-  [[nodiscard]] StepVerdict do_detach(Cycle & cycle)
+  [[nodiscard]] StepVerdict do_detach(Cycle & cycle, const TurnReplaceTransition & t)
   {
     AttachmentGoal goal;
     goal.direction = AttachmentDirection::kDetach;
     goal.scope = AttachmentScope::kFull;
     goal.object_id = cycle.selection->object_id.value;
     goal.reservation_token = cycle.reservation->token;
-    goal.detach_disposition = DetachDisposition::kReleaseWithoutMembership;
+    // CMB-126: only a clean discard release at the box commits DISCARD, so world state removes
+    // the object and reports it scrapped. A discard whose failure ladder returned the product to
+    // the pad (or displaced it) must use the ordinary free release, or the object is marked
+    // Removed while it physically stands on the pad. Every other surface is unchanged.
+    cycle.discard_detach = t.discard_release;
+    goal.detach_disposition = t.discard_release ?
+      DetachDisposition::kDiscard : DetachDisposition::kReleaseWithoutMembership;
     return attachment_verdict(run_attachment(goal), cycle, false);
   }
 
@@ -1500,6 +1793,8 @@ private:
   std::chrono::milliseconds retrack_timeout_{5000};
   double neighbour_max_age_s_{90.0};
   double retrack_tolerance_m_{0.015};
+  double station_unknown_source_radius_m_{0.0};
+  double station_unknown_source_height_m_{0.0};
   std::vector<std::string> grasp_escape_links_;
   WorldStateServiceNames service_names_;
   std::unique_ptr<tf2_ros::Buffer> tf_buffer_;

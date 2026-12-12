@@ -401,6 +401,21 @@ TEST(WorldSnapshotProjection, WithholdsAProductMoveItStillHoldsAttached)
   EXPECT_EQ(to_string(ProjectionErrorCode::AttachmentMismatch), "attachment_mismatch");
 }
 
+// CMB-126 discard: the detach that removed the object can beat the projector, leaving MoveIt
+// holding the attached copy. A removed object must still queue that detach, or the observed
+// attached set keeps it forever against an empty required set and the retreat's authority refuses.
+TEST(WorldSnapshotProjection, AQueuesTheDetachOfARemovedProductMoveItStillHolds)
+{
+  auto removed = tracked_object(1);
+  removed.tracking_state = TrackedObject::TRACKING_REMOVED;
+  const auto result = project_world_snapshot(
+    snapshot_with({removed}), config(), catalog(), {"restocker/object/1"});
+  ASSERT_TRUE(result) << result.error().detail;
+  EXPECT_TRUE(result.value().world_objects.empty());
+  EXPECT_TRUE(result.value().required_attached_ids.empty());
+  EXPECT_EQ(result.value().pending_detach_ids, std::set<std::string>{"restocker/object/1"});
+}
+
 TEST(WorldSnapshotProjection, IgnoresAnAttachmentOutsideProjectorOwnership)
 {
   auto result = project_world_snapshot(

@@ -170,6 +170,32 @@ tray_confirm_perception:
     large_bottle.nominal_radius_m: 0.045
     large_bottle.nominal_height_m: 0.290
 
+# The learned tray duty (CMB-117) and its inspection-station look (CMB-126). simulation.launch.py
+# passes the run-specific paths (manifest, SKU map, identity source) as an override dict on top of
+# these defaults. The station cycle announces one look per step on station_target_topic as a
+# TrayProductReplaced: source_object_id = handle, placed = the pad point, placed_tolerance_m = the
+# radius in which the handle may be found at the pad, expect_within_m = the look budget in looks.
+# The duty claims the handle there, proposes on the pad, re-opens a finished handle and asks the
+# ladder with that budget; the verdict is the ObjectObservation on confirm_topic for that handle.
+learned_tray_perception:
+  ros__parameters:
+    use_sim_time: true
+    planning_frame: world
+    colour_topic: /wrist_camera/image
+    depth_topic: /wrist_camera/depth_image
+    camera_info_topic: /wrist_camera/camera_info
+    overview_topic: /perception/tray_candidates
+    confirm_topic: /perception/object_observations
+    target_topic: /perception/tray_confirm_target
+    replaced_topic: /perception/tray_product_replaced
+    station_target_topic: /perception/station_confirm_target
+    station_look_budget: 8
+    # DESIGN.md pins in the shelf frame are (-1.10, -1.35, 0.00) for the pad top centre and
+    # 0.30 x 0.30 for its size. The shelf stands 0.55 m in front of and 0.75 m below the planning
+    # frame, so the pad top centre in world is (-1.10, -0.80, 0.75).
+    station_pad_center_world_xyz_m: [-1.10, -0.80, 0.75]
+    station_pad_size_xy_m: [0.30, 0.30]
+
 # Evaluator shared by both duties when either flag is on. It is evaluation only.
 # The node name in simulation.launch.py is tray_pose_error_evaluator and the YAML key must match,
 # or camera_optical_frame (and the rest) never loads and the range breakout stays NaN.

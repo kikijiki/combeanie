@@ -159,6 +159,26 @@ protected:
     return value;
   }
 
+  // The inspection station pad's source volume in the shelf frame (CMB-126 DESIGN): the
+  // 0.30 x 0.30 m pad top at (-1.10, -1.35, 0.00) with the headroom of the tallest catalogued
+  // product above it. The motion caller derives the same box from the workcell geometry; the pad
+  // is not part of the shipped manipulation geometry this fixture loads.
+  [[nodiscard]] Eigen::AlignedBox3d station_pad_region() const
+  {
+    return Eigen::AlignedBox3d(
+      Eigen::Vector3d(-1.25, -1.50, 0.00), Eigen::Vector3d(-0.95, -1.20, 0.30));
+  }
+
+  // A can standing on the pad's top surface: the catalogue can is 0.122 m tall, so its centre
+  // sits half a height above the pad face.
+  [[nodiscard]] TrackedObject pad_can(ObjectId id, double shelf_x, double shelf_y) const
+  {
+    TrackedObject object = can(id, shelf_x);
+    object.pose_in_world = world_from_shelf_ *
+      Eigen::Translation3d(shelf_x, shelf_y, 0.5 * 0.122);
+    return object;
+  }
+
   ProductCollisionCatalog catalog_;
   WorkcellManipulationGeometry geometry_;
   Eigen::Isometry3d world_from_shelf_{Eigen::Isometry3d::Identity()};
@@ -1325,6 +1345,138 @@ TEST(BaselineScenarioSelection, AcceptsTheShippedScenarioWithProductsSeatedOnThe
     0.5 * result.value().product_envelope.height_m;
   EXPECT_LT(selected_floor, surveyed_floor);
   EXPECT_GE(selected_floor, geometry.value().stock_region_in_shelf.min().z());
+}
+
+// CMB-126: a product set down on the inspection station pad stands outside the stock tray, so the
+// station region is a second source region. It is off by default and judging the whole envelope,
+// not the centre, is what keeps a half-off-the-pad product out of the next cycle.
+TEST_F(TaskSelectionTest, SelectsAStationPadSourceOnlyWhenTheSecondRegionIsConfigured)
+{
+  const SelectionRequest request{ObjectId{1}, LaneId{"lane_01"}};
+  auto pad = one_can_with_lanes(0.0, {"lane_01"});
+  pad.objects.at(ObjectId{1}) = pad_can(ObjectId{1}, -1.10, -1.35);
+
+  // Default: one source region only, so the pad is not selectable stock.
+  EXPECT_FALSE(config().station_source_region_in_shelf.has_value());
+  expect_error(
+    select_task_pair(pad, catalog_, geometry_, world_from_shelf_, config(), request),
+    SelectionErrorCode::ObjectOutsideStock);
+
+  auto with_pad = config();
+  with_pad.station_source_region_in_shelf = station_pad_region();
+  const auto selected = select_task_pair(
+    pad, catalog_, geometry_, world_from_shelf_, with_pad, request);
+  ASSERT_TRUE(selected) << selected.error().detail;
+  EXPECT_EQ(selected.value().object_id, ObjectId{1});
+  EXPECT_EQ(selected.value().lane_id, LaneId{"lane_01"});
+  EXPECT_EQ(selected.value().object_revision, 3U);
+  EXPECT_DOUBLE_EQ(selected.value().product_envelope.radius_m, 0.033);
+  EXPECT_FALSE(selected.value().lane_is_anchor_only);
+
+  // Outside both regions is still outside stock: the second region widens the source volume, it
+  // does not make every pose selectable.
+  auto elsewhere = pad;
+  elsewhere.objects.at(ObjectId{1}) = pad_can(ObjectId{1}, 2.0, -1.35);
+  const auto away = select_task_pair(
+    elsewhere, catalog_, geometry_, world_from_shelf_, with_pad, request);
+  expect_error(away, SelectionErrorCode::ObjectOutsideStock);
+  EXPECT_NE(away.error().detail.find("station source region"), std::string::npos)
+    << away.error().detail;
+
+  // A can whose centre is on the pad but whose rim crosses the pad edge is not a complete
+  // envelope inside either region (2 mm outward seating tolerance included).
+  auto straddling = pad;
+  straddling.objects.at(ObjectId{1}) = pad_can(ObjectId{1}, -0.95 - 0.01, -1.35);
+  expect_error(
+    select_task_pair(straddling, catalog_, geometry_, world_from_shelf_, with_pad, request),
+    SelectionErrorCode::ObjectOutsideStock);
+}
+
+// The station region must be invisible to the tray path: same pair, same revisions, same score
+// with and without it.
+TEST_F(TaskSelectionTest, LeavesTheTrayPairIdenticalBesideAStationRegion)
+{
+  auto with_pad = config();
+  with_pad.station_source_region_in_shelf = station_pad_region();
+  const auto plain = select_task_pair(
+    snapshot(), catalog_, geometry_, world_from_shelf_, config());
+  const auto beside_pad = select_task_pair(
+    snapshot(), catalog_, geometry_, world_from_shelf_, with_pad);
+  ASSERT_TRUE(plain) << plain.error().detail;
+  ASSERT_TRUE(beside_pad) << beside_pad.error().detail;
+  EXPECT_EQ(beside_pad.value().object_id, plain.value().object_id);
+  EXPECT_EQ(beside_pad.value().lane_id, plain.value().lane_id);
+  EXPECT_EQ(beside_pad.value().snapshot_revision, plain.value().snapshot_revision);
+  EXPECT_EQ(beside_pad.value().object_revision, plain.value().object_revision);
+  EXPECT_EQ(beside_pad.value().lane_revision, plain.value().lane_revision);
+  EXPECT_EQ(beside_pad.value().destination_deficit, plain.value().destination_deficit);
+  EXPECT_DOUBLE_EQ(
+    beside_pad.value().destination_rail_distance_m, plain.value().destination_rail_distance_m);
+  EXPECT_DOUBLE_EQ(beside_pad.value().score.total, plain.value().score.total);
+  EXPECT_DOUBLE_EQ(
+    beside_pad.value().product_envelope.radius_m, plain.value().product_envelope.radius_m);
+  EXPECT_FALSE(beside_pad.value().lane_is_anchor_only);
+
+  // A configured but empty region is a configuration fault, not a silently disabled second
+  // region: an operator who sets it must get a region or nothing.
+  auto malformed = config();
+  malformed.station_source_region_in_shelf = Eigen::AlignedBox3d();
+  expect_error(
+    select_task_pair(snapshot(), catalog_, geometry_, world_from_shelf_, malformed),
+    SelectionErrorCode::InvalidConfiguration);
+}
+
+// CMB-126: an anchor-only reservation places nothing in the lane, so an unnamed source class has
+// no lane policy to contradict. The named-class agreement rule stays exactly where it was.
+TEST_F(TaskSelectionTest, AnchorOnlyAcceptsAnUnnamedSourceAndNonAnchorDoesNot)
+{
+  const SelectionRequest request{ObjectId{1}, LaneId{"lane_01"}};
+  SelectionRequest anchor = request;
+  anchor.lane_is_anchor_only = true;
+
+  auto pad = one_can_with_lanes(0.0, {"lane_01"});
+  TrackedObject unnamed = pad_can(ObjectId{1}, -1.10, -1.35);
+  unnamed.product_class = ProductClass::Unknown;
+  unnamed.sku.reset();
+  pad.objects.at(ObjectId{1}) = unnamed;
+
+  auto configured = config();
+  configured.station_source_region_in_shelf = station_pad_region();
+  // A placement into a lane still needs a catalogued class and envelope: the unnamed product
+  // stays refused however the request is phrased until the caller supplies an envelope.
+  expect_error(
+    select_task_pair(pad, catalog_, geometry_, world_from_shelf_, configured, request),
+    SelectionErrorCode::UnsupportedProduct);
+  expect_error(
+    select_task_pair(pad, catalog_, geometry_, world_from_shelf_, configured, anchor),
+    SelectionErrorCode::UnsupportedProduct);
+
+  auto with_envelope = configured;
+  with_envelope.unknown_anchor_source_envelope = CylinderEnvelope{0.033, 0.122};
+  const auto selected = select_task_pair(
+    pad, catalog_, geometry_, world_from_shelf_, with_envelope, anchor);
+  ASSERT_TRUE(selected) << selected.error().detail;
+  EXPECT_EQ(selected.value().object_id, ObjectId{1});
+  EXPECT_TRUE(selected.value().lane_is_anchor_only);
+  EXPECT_DOUBLE_EQ(selected.value().product_envelope.radius_m, 0.033);
+
+  // Nothing is placed in the anchor lane, so even a lane of another class accepts the unnamed
+  // source. A named product keeps the class-agreement refusal on the same anchor request.
+  auto other_class = pad;
+  other_class.lanes.at(LaneId{"lane_01"}).expected_product_class = ProductClass::LargeBottle;
+  EXPECT_TRUE(
+    select_task_pair(
+      other_class, catalog_, geometry_, world_from_shelf_, with_envelope, anchor));
+
+  auto named = other_class;
+  named.objects.at(ObjectId{1}) = pad_can(ObjectId{1}, -1.10, -1.35);
+  expect_error(
+    select_task_pair(named, catalog_, geometry_, world_from_shelf_, with_envelope, anchor),
+    SelectionErrorCode::IncompatiblePair);
+  // The same named product is refused by the ordinary lane policy as well.
+  expect_error(
+    select_task_pair(named, catalog_, geometry_, world_from_shelf_, with_envelope, request),
+    SelectionErrorCode::IncompatiblePair);
 }
 
 TEST(DescribePerceptionLiveness, NeverObservedNamesBothCounters)

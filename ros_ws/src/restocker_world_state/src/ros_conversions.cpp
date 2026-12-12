@@ -315,7 +315,8 @@ template<typename Enum>
   {
     return "reservation identity differs from its object";
   }
-  if (!policy_accepts_object(
+  if (object->second.product_class != ProductClass::Unknown &&
+    !policy_accepts_object(
       reservation.destination_expected_product_class,
       reservation.destination_expected_sku, object->second))
   {
@@ -341,6 +342,10 @@ template<typename Enum>
       }
       break;
     case ReservationStage::Detached: {
+        // A free end may be a discard: the object then stands `Removed` and lane-less (CMB-126).
+        // Only the lane membership and the gripper coupling are judged here; the lifecycle moved
+        // past stock accounting when the product was dropped, and the caller's release is what
+        // finally clears this reservation.
         const std::optional<LaneId> expected_lane =
           reservation.placed_in_destination ? std::optional<LaneId>(reservation.destination_lane) :
           std::nullopt;
@@ -960,6 +965,9 @@ Result<ReservedDetachmentRequest> detachment_request_from_message(
     case Request::RELEASE_WITHOUT_MEMBERSHIP:
       disposition = DetachmentDisposition::ReleaseWithoutMembership;
       break;
+    case Request::DISCARD:
+      disposition = DetachmentDisposition::Discard;
+      break;
     default:
       return invalid_request<ReservedDetachmentRequest>(
         "detachment contains an unknown disposition value");
@@ -1188,7 +1196,17 @@ restocker_interfaces::msg::WorldStateSnapshot snapshot_to_message(
   message.objects.reserve(snapshot.objects.size());
   for (const auto & entry : snapshot.objects) {
     const auto & object = entry.second;
-    if (!options.include_removed && object.tracking_state == TrackingState::Removed) {
+    // A DISCARD detach removes its product from stock while the reservation still waits for the
+    // caller's terminal release (CMB-126). That reservation names the object — the detached-stage
+    // invariant reads its grasp state and membership — so dropping it here would make the
+    // snapshot undecodable and strand the reservation. Carry exactly that one object even when
+    // the caller excluded removed ones; the exception ends with the release, which clears the
+    // reservation and drops the object again.
+    const bool reserved_object = snapshot.active_reservation &&
+      snapshot.active_reservation->object_id == object.id;
+    if (!options.include_removed && object.tracking_state == TrackingState::Removed &&
+      !reserved_object)
+    {
       continue;
     }
     message.objects.push_back(tracked_object_to_message(object));

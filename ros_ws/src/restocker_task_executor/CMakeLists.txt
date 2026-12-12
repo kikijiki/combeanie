@@ -955,6 +955,25 @@ ament_target_dependencies(
   tf2_ros
 )
 
+# CMB-126: the inspection-station cycle. Places a tray front on the fixed pad, turns it in
+# bounded steps between identity looks and optionally discards it after a full turn. Owns no
+# motion: every step is a /turn_replace_product goal. Off unless launched.
+add_executable(
+  inspect_station_node
+  src/inspect_station_node.cpp
+  src/inspect_station_node_main.cpp)
+target_compile_options(inspect_station_node PRIVATE -Wall -Wextra -Wpedantic)
+target_link_libraries(inspect_station_node scene_geometry Eigen3::Eigen)
+ament_target_dependencies(
+  inspect_station_node
+  geometry_msgs
+  moveit_msgs
+  rclcpp
+  rclcpp_action
+  restocker_interfaces
+  shape_msgs
+)
+
 add_executable(lane_survey_node src/lane_survey_node.cpp)
 target_link_libraries(
   lane_survey_node viewpoint_survey survey_submit_refusal moveit_motion_port
@@ -1160,7 +1179,7 @@ install(
     planning_only_benchmark
     restock_action_coordinator
           survey_viewpoint_node lane_survey_node tray_survey_node autonomous_restock_campaign
-    turn_replace_node staging_gate
+    turn_replace_node staging_gate inspect_station_node
   RUNTIME DESTINATION lib/${PROJECT_NAME}
 )
 
@@ -1998,6 +2017,23 @@ if(BUILD_TESTING)
   target_compile_options(test_ros_gripper_port PRIVATE -Wall -Wextra -Wpedantic)
   ament_target_dependencies(
     test_ros_gripper_port control_msgs rclcpp rclcpp_action sensor_msgs)
+
+  # CMB-126: the station sweep's pure stop rules (no ROS) and the campaign/launch wiring behind
+  # the disabled-by-default switch.
+  ament_add_gtest(test_inspect_station_ledger test/test_inspect_station_ledger.cpp)
+  target_include_directories(
+    test_inspect_station_ledger PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_compile_options(test_inspect_station_ledger PRIVATE -Wall -Wextra -Wpedantic)
+
+  add_test(
+    NAME test_inspect_station_wiring
+    COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/test/test_inspect_station_wiring.py)
+  set_tests_properties(
+    test_inspect_station_wiring
+    PROPERTIES
+      ENVIRONMENT "RESTOCKER_REPOSITORY_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/../../.."
+      TIMEOUT 30)
 
   ament_lint_auto_find_test_dependencies()
 endif()

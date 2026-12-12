@@ -836,6 +836,15 @@ private:
     if (result && result.value().reservation.placed_in_destination) {
       report_accepted_placement(result.value().reservation.destination_lane, committed_at);
     }
+    if (result && converted.value().disposition == DetachmentDisposition::Discard) {
+      // The pilot's accounting reads this line: a discarded product must leave stock, so the
+      // object and the revision it left at are logged beside the placement evidence.
+      RCLCPP_INFO(
+        get_logger(), "reserved discard committed: object %" PRIu64
+        " removed from stock at revision %" PRIu64,
+        result.value().reservation.object_id.value,
+        result.value().revision);
+    }
     populate_reservation_response(result, response);
   }
 

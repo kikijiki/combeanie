@@ -369,7 +369,7 @@ AttachmentGoal detach_goal(DetachDisposition disposition)
 TEST(RosAttachmentDetach, FullDetachKeepsDispositionStampAndReleaseRevision)
 {
   for (const auto disposition : {DetachDisposition::kPlaceInReservedDestination,
-      DetachDisposition::kReleaseWithoutMembership})
+      DetachDisposition::kReleaseWithoutMembership, DetachDisposition::kDiscard})
   {
     Harness io;
     io.detach_codes = {Status::OK};
@@ -388,10 +388,12 @@ TEST(RosAttachmentDetach, FullDetachKeepsDispositionStampAndReleaseRevision)
     EXPECT_EQ(io.released, 1);
     ASSERT_EQ(io.detach_requests.size(), 1U);
     const auto & semantic = *io.detach_requests.front();
-    const auto expected_disposition = disposition ==
-      DetachDisposition::kPlaceInReservedDestination ?
+    const auto expected_disposition =
+      disposition == DetachDisposition::kPlaceInReservedDestination ?
       attachment_test::Detach::Request::PLACE_IN_RESERVED_DESTINATION :
-      attachment_test::Detach::Request::RELEASE_WITHOUT_MEMBERSHIP;
+      (disposition == DetachDisposition::kDiscard ?
+      attachment_test::Detach::Request::DISCARD :
+      attachment_test::Detach::Request::RELEASE_WITHOUT_MEMBERSHIP);
     EXPECT_EQ(semantic.disposition, expected_disposition);
     EXPECT_EQ(semantic.released_at.sec, 9);
     EXPECT_EQ(semantic.released_at.nanosec, 650000000U);

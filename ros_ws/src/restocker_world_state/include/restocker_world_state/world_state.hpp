@@ -437,6 +437,10 @@ enum class DetachmentDisposition : std::uint8_t
 {
   PlaceInReservedDestination,
   ReleaseWithoutMembership,
+  // The product left the cell: the object is `Removed` instead of being freed, keeps no lane
+  // membership and the destination is not credited. A bin fills, so a discard proves no
+  // placement and is released as a free end, exactly like a release without membership.
+  Discard,
 };
 
 enum class ReservationOutcome : std::uint8_t

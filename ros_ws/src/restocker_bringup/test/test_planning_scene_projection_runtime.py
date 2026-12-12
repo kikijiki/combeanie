@@ -44,6 +44,14 @@ EXPECTED_WORKCELL_IDS = {
     "restocker/workcell/shelf/right_frame_collision",
     "restocker/workcell/roller_bed/roller_bed_collision",
     "restocker/workcell/shelf/stock_tray_collision",
+    # CMB-126: the fixed inspection station and discard box.
+    "restocker/workcell/inspection_station/pad_collision",
+    "restocker/workcell/inspection_station/pedestal_collision",
+    "restocker/workcell/discard_box/floor_collision",
+    "restocker/workcell/discard_box/wall_x_min_collision",
+    "restocker/workcell/discard_box/wall_x_max_collision",
+    "restocker/workcell/discard_box/wall_y_min_collision",
+    "restocker/workcell/discard_box/wall_y_max_collision",
 }
 EXPECTED_PRODUCT_DIMENSIONS = {
     ObjectObservation.PRODUCT_CLASS_CAN: [0.122, 0.033],

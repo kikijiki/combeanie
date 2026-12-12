@@ -19,6 +19,7 @@
 #include <thread>
 #include <utility>
 
+#include "restocker_world_state/ros_conversions.hpp"
 #include "restocker_world_state/world_state.hpp"
 
 namespace restocker_world_state
@@ -2138,6 +2139,302 @@ TEST(WorldStateReservations, AFreeReleaseMayEndAsASucceededTurnAndReplaceButNeve
     EXPECT_EQ(snapshot.robot.task_phase, succeeded ? TaskPhase::Idle : TaskPhase::Fault);
     EXPECT_TRUE(snapshot.lanes.at(LaneId{"lane_01"}).contents.empty());
   }
+}
+
+// CMB-126: the station product's identity may be unresolved, so its world-state class can be
+// Unknown. Only an anchor-only reservation can hold it — nothing is placed in the lane, so the
+// lane's class policy is not exercised — and it must still be attachable, detachable and
+// releasable like any other turn-and-replace source.
+TEST(WorldStateReservations, ReservesAnUnnamedSourceOnlyAnchorOnly)
+{
+  WorldStateStore store(config());
+  const auto configured = store.configure_lane(
+    LaneDefinition{LaneId{"lane_01"}, ProductClass::Can, "SIM-CAN-STD", 0.85},
+    ros_time(9'000'000'000));
+  ASSERT_TRUE(configured) << configured.error().detail;
+  const auto evidence = store.update_lane(
+    LaneObservation{LaneId{"lane_01"}, {}, 0.85, false, ros_time(9'400'000'000)},
+    ros_time(10'000'000'000), configured.value().revision);
+  ASSERT_TRUE(evidence) << evidence.error().detail;
+  ObjectObservation unnamed = can_observation(9'500'000'000);
+  unnamed.product_class = ProductClass::Unknown;
+  unnamed.sku.reset();
+  const auto observed = store.observe_object(unnamed, ros_time(10'000'000'000));
+  ASSERT_TRUE(observed) << observed.error().detail;
+  const auto telemetry = store.observe_robot_telemetry(
+    RobotTelemetryObservation{{0.0, 0.0, 0.0, 0.0, 0.0, 0.0}, {}, 0.0, 0.0,
+      ros_time(9'550'000'000), {}, {}, "test/reservations"},
+    ros_time(10'000'000'000));
+  ASSERT_TRUE(telemetry) << telemetry.error().detail;
+  const auto snapshot = store.snapshot();
+  ReserveTaskRequest request{"task-unnamed", snapshot.revision, observed.value().object_id,
+    observed.value().revision, std::nullopt, std::nullopt, LaneId{"lane_01"},
+    evidence.value().revision};
+
+  // A placement still needs a catalogued class, so the ordinary form is refused.
+  const auto placement = store.reserve_task(request, ros_time(9'600'000'000));
+  ASSERT_FALSE(placement);
+  EXPECT_EQ(placement.error().code, WorldStateErrorCode::PredicateFailed);
+
+  request.anchor_only = true;
+  const auto reserved = store.reserve_task(request, ros_time(9'600'000'000));
+  ASSERT_TRUE(reserved) << reserved.error().detail;
+  EXPECT_EQ(reserved.value().reservation.product_class, ProductClass::Unknown);
+  EXPECT_FALSE(reserved.value().reservation.sku.has_value());
+  EXPECT_TRUE(store.validate_task_reservation(reserved.value().token));
+
+  ASSERT_TRUE(
+    store.commit_reserved_attachment(
+      ReservedAttachmentRequest{reserved.value().token, "attach-unnamed"},
+      ros_time(9'700'000'000)));
+  const auto detached = store.commit_reserved_detachment(
+    ReservedDetachmentRequest{reserved.value().token, "detach-unnamed",
+      DetachmentDisposition::ReleaseWithoutMembership},
+    ros_time(9'800'000'000));
+  ASSERT_TRUE(detached) << detached.error().detail;
+  const auto released = store.release_task_reservation(
+    release_request(
+      detached.value(), "release-unnamed", ReservationOutcome::Succeeded,
+      TaskPhase::Idle, FaultState::None),
+    ros_time(9'900'000'000));
+  ASSERT_TRUE(released) << released.error().detail;
+  EXPECT_FALSE(store.snapshot().active_reservation);
+}
+
+// CMB-126: a product that survives a full turn unmatched is dropped in the discard box. The
+// discard leaves stock accounting exactly as an operator removal does — the object is Removed, not
+// freed — and the anchor lane is not credited with a product that is no longer in the cell.
+TEST(WorldStateReservations, DiscardingReservedProductRemovesItFromStock)
+{
+  WorldStateStore store(config());
+  const FixtureState state = populate(store);
+  const ReservationReceipt reserved = reserve(store, state);
+  ASSERT_TRUE(
+    store.commit_reserved_attachment(
+      ReservedAttachmentRequest{reserved.token, "attach-discard"}, ros_time(9'700'000'000)));
+
+  const auto discarded = store.commit_reserved_detachment(
+    ReservedDetachmentRequest{reserved.token, "detach-discard", DetachmentDisposition::Discard},
+    ros_time(9'800'000'000));
+  ASSERT_TRUE(discarded) << discarded.error().detail;
+  EXPECT_FALSE(discarded.value().reservation.placed_in_destination);
+
+  const auto snapshot = store.snapshot();
+  const auto & object = snapshot.objects.at(reserved.reservation.object_id);
+  EXPECT_EQ(object.tracking_state, TrackingState::Removed);
+  EXPECT_EQ(object.grasp_state, GraspState::Free);
+  EXPECT_EQ(object.transition_time.nanoseconds(), 9'800'000'000);
+  EXPECT_FALSE(snapshot.robot.held_object);
+  ASSERT_TRUE(snapshot.active_reservation);
+  EXPECT_EQ(snapshot.active_reservation->stage, ReservationStage::Detached);
+  EXPECT_FALSE(snapshot.active_reservation->placed_in_destination);
+  for (const auto &[lane_id, lane] : snapshot.lanes) {
+    EXPECT_TRUE(lane.contents.empty()) << "lane " << lane_id.value << " was credited a discard";
+  }
+  const auto detached = std::find_if(
+    snapshot.events.rbegin(), snapshot.events.rend(),
+    [](const WorldStateEvent & event) {return event.kind == EventKind::ObjectDetached;});
+  ASSERT_NE(detached, snapshot.events.rend());
+  EXPECT_EQ(detached->object_id, std::optional<ObjectId>(reserved.reservation.object_id));
+  EXPECT_FALSE(detached->lane_id);
+  EXPECT_NE(detached->detail.find("discard"), std::string::npos) << detached->detail;
+
+  // The object refused to come back: a fresh observation of the same source is rejected, so the
+  // scrap cannot be re-admitted as stock by the next look.
+  const auto readmitted =
+    store.observe_object(can_observation(9'850'000'000), ros_time(9'850'000'000));
+  ASSERT_FALSE(readmitted);
+  EXPECT_EQ(readmitted.error().code, WorldStateErrorCode::Removed);
+
+  // A discard is the clean end of a turn-and-replace cycle, and the reservation must still be
+  // releasable afterwards: the removed object must not strand it.
+  const auto canceled = store.release_task_reservation(
+    release_request(
+      discarded.value(), "release-discard-canceled", ReservationOutcome::Canceled,
+      TaskPhase::Idle, FaultState::None),
+    ros_time(9'900'000'000));
+  ASSERT_FALSE(canceled);
+  EXPECT_EQ(canceled.error().code, WorldStateErrorCode::InvalidTransition);
+
+  const auto released = store.release_task_reservation(
+    release_request(
+      discarded.value(), "release-discard", ReservationOutcome::Succeeded,
+      TaskPhase::Idle, FaultState::None),
+    ros_time(9'900'000'000));
+  ASSERT_TRUE(released) << released.error().detail;
+  const auto after = store.snapshot();
+  EXPECT_FALSE(after.active_reservation);
+  EXPECT_EQ(after.robot.task_phase, TaskPhase::Idle);
+  EXPECT_FALSE(after.robot.held_object);
+
+  // And the removed product is not selectable stock for the next task.
+  const auto again = store.reserve_task(
+    ReserveTaskRequest{"reserve-discarded", after.revision, reserved.reservation.object_id,
+      after.objects.at(reserved.reservation.object_id).revision, std::nullopt, std::nullopt,
+      LaneId{"lane_01"}, after.lanes.at(LaneId{"lane_01"}).revision},
+    ros_time(9'950'000'000));
+  ASSERT_FALSE(again);
+  EXPECT_EQ(again.error().code, WorldStateErrorCode::PredicateFailed);
+}
+
+TEST(WorldStateReservations, DiscardIsIdempotentAndAStaleReservationIsRefused)
+{
+  WorldStateStore store(config());
+  const FixtureState state = populate(store);
+  const ReservationReceipt reserved = reserve(store, state);
+
+  // A discard before the product is attached is a stage error, not a silent removal.
+  const auto early = store.commit_reserved_detachment(
+    ReservedDetachmentRequest{reserved.token, "discard-before-attach",
+      DetachmentDisposition::Discard},
+    ros_time(9'650'000'000));
+  ASSERT_FALSE(early);
+  EXPECT_EQ(early.error().code, WorldStateErrorCode::InvalidTransition);
+
+  ASSERT_TRUE(
+    store.commit_reserved_attachment(
+      ReservedAttachmentRequest{reserved.token, "attach-discard-once"},
+      ros_time(9'700'000'000)));
+  const ReservedDetachmentRequest request{
+    reserved.token, "discard-once", DetachmentDisposition::Discard, ros_time(9'800'000'000)};
+  const auto first = store.commit_reserved_detachment(request, ros_time(9'800'000'000));
+  ASSERT_TRUE(first) << first.error().detail;
+  const auto events_after_first = store.snapshot().events.size();
+
+  // Replaying the same operation, token and payload is the same commit: same revision, no second
+  // event, no second removal.
+  const auto replay = store.commit_reserved_detachment(request, ros_time(9'810'000'000));
+  ASSERT_TRUE(replay) << replay.error().detail;
+  EXPECT_EQ(replay.value().revision, first.value().revision);
+  EXPECT_EQ(store.snapshot().events.size(), events_after_first);
+  EXPECT_EQ(
+    store.snapshot().objects.at(reserved.reservation.object_id).tracking_state,
+    TrackingState::Removed);
+
+  // The same operation ID with a different disposition is a different operation.
+  ReservedDetachmentRequest changed = request;
+  changed.disposition = DetachmentDisposition::ReleaseWithoutMembership;
+  const auto conflict = store.commit_reserved_detachment(changed, ros_time(9'810'000'000));
+  ASSERT_FALSE(conflict);
+  EXPECT_EQ(conflict.error().code, WorldStateErrorCode::IdempotencyConflict);
+
+  // A new operation against the already-detached (stale) reservation is refused: the lifecycle
+  // credit for this detach is spent.
+  const auto second = store.commit_reserved_detachment(
+    ReservedDetachmentRequest{reserved.token, "discard-twice", DetachmentDisposition::Discard},
+    ros_time(9'820'000'000));
+  ASSERT_FALSE(second);
+  EXPECT_EQ(second.error().code, WorldStateErrorCode::InvalidTransition);
+
+  // A foreign or expired token cannot discard anything.
+  const auto foreign = store.commit_reserved_detachment(
+    ReservedDetachmentRequest{"not-a-token", "discard-foreign", DetachmentDisposition::Discard},
+    ros_time(9'820'000'000));
+  ASSERT_FALSE(foreign);
+  EXPECT_EQ(foreign.error().code, WorldStateErrorCode::TokenMismatch);
+
+  ASSERT_TRUE(
+    store.release_task_reservation(
+      release_request(
+        first.value(), "release-after-discard", ReservationOutcome::Succeeded,
+        TaskPhase::Idle, FaultState::None),
+      ros_time(9'900'000'000)));
+  const auto stale = store.commit_reserved_detachment(
+    ReservedDetachmentRequest{reserved.token, "discard-after-release",
+      DetachmentDisposition::Discard},
+    ros_time(9'900'000'000));
+  ASSERT_FALSE(stale);
+  EXPECT_EQ(stale.error().code, WorldStateErrorCode::TokenMismatch);
+}
+
+// CMB-126 follow-up (pilot run 12:54): a DISCARD detach removes the product from stock while the
+// reservation still waits for the caller's terminal release. The snapshot the caller reads in
+// between must stay decodable — the reserved object is carried even though it is Removed — the
+// release must close the reservation, and the next reservation must be accepted.
+TEST(WorldStateReservations, DiscardKeepsTheSnapshotReadableAndFreesTheCellForTheNextTask)
+{
+  WorldStateStore store(config());
+  const FixtureState state = populate(store);
+  // A second product, for the task that follows the discard. Populate's request predates it, so
+  // the reservation is rebuilt from the current snapshot.
+  auto second_observation = can_observation(9'560'000'000);
+  second_observation.source_object_id = "sim:can_02";
+  const auto second = store.observe_object(second_observation, ros_time(9'560'000'000));
+  ASSERT_TRUE(second) << second.error().detail;
+  const auto selected = store.snapshot();
+  const auto reserved = store.reserve_task(
+    ReserveTaskRequest{"task-discard-readback", selected.revision, state.object_id,
+      selected.objects.at(state.object_id).revision, std::nullopt, std::nullopt,
+      LaneId{"lane_01"}, selected.lanes.at(LaneId{"lane_01"}).revision},
+    ros_time(9'600'000'000));
+  ASSERT_TRUE(reserved) << reserved.error().detail;
+  ASSERT_TRUE(
+    store.commit_reserved_attachment(
+      ReservedAttachmentRequest{reserved.value().token, "attach-discard-readback"},
+      ros_time(9'700'000'000)));
+  const auto discarded = store.commit_reserved_detachment(
+    ReservedDetachmentRequest{reserved.value().token, "detach-discard-readback",
+      DetachmentDisposition::Discard},
+    ros_time(9'800'000'000));
+  ASSERT_TRUE(discarded) << discarded.error().detail;
+
+  // The executor's own read: the wire snapshot with removed objects excluded, decoded through the
+  // same invariant the client runs. The discarded product is gone from stock but still named by
+  // the reservation, so exactly it has to survive the encoding.
+  const auto read_back = snapshot_to_message(
+    store.snapshot(),
+    SnapshotMessageOptions{"world", ros_time(9'850'000'000), false, false});
+  const auto decoded = snapshot_from_message(read_back, "world");
+  ASSERT_TRUE(decoded) << decoded.error().detail;
+  ASSERT_TRUE(decoded.value().active_reservation);
+  EXPECT_EQ(decoded.value().active_reservation->stage, ReservationStage::Detached);
+  EXPECT_FALSE(decoded.value().active_reservation->placed_in_destination);
+  const auto discarded_object =
+    decoded.value().objects.find(reserved.value().reservation.object_id);
+  ASSERT_NE(discarded_object, decoded.value().objects.end());
+  EXPECT_EQ(discarded_object->second.tracking_state, TrackingState::Removed);
+  EXPECT_EQ(discarded_object->second.grasp_state, GraspState::Free);
+
+  // The turn cycle then releases the reservation as the clean end of a discard. A removed product
+  // cannot be observed back in, and the idle cell accepts the next reservation.
+  const auto released = store.release_task_reservation(
+    release_request(
+      discarded.value(), "release-discard-readback", ReservationOutcome::Succeeded,
+      TaskPhase::Idle, FaultState::None),
+    ros_time(9'900'000'000));
+  ASSERT_TRUE(released) << released.error().detail;
+  const auto after = store.snapshot();
+  ASSERT_FALSE(after.active_reservation);
+  const auto after_message = snapshot_to_message(
+    after, SnapshotMessageOptions{"world", ros_time(9'950'000'000), false, false});
+  const auto after_decoded = snapshot_from_message(after_message, "world");
+  ASSERT_TRUE(after_decoded) << after_decoded.error().detail;
+  EXPECT_FALSE(after_decoded.value().active_reservation);
+  EXPECT_EQ(
+    after_decoded.value().objects.find(reserved.value().reservation.object_id),
+    after_decoded.value().objects.end());
+
+  const auto readmitted =
+    store.observe_object(can_observation(9'900'000'000), ros_time(9'900'000'000));
+  ASSERT_FALSE(readmitted);
+  EXPECT_EQ(readmitted.error().code, WorldStateErrorCode::Removed);
+  const auto resurrected = store.reserve_task(
+    ReserveTaskRequest{"reserve-discarded-again", after.revision,
+      reserved.value().reservation.object_id,
+      after.objects.at(reserved.value().reservation.object_id).revision, std::nullopt, std::nullopt,
+      LaneId{"lane_01"}, after.lanes.at(LaneId{"lane_01"}).revision},
+    ros_time(9'930'000'000));
+  ASSERT_FALSE(resurrected);
+  EXPECT_EQ(resurrected.error().code, WorldStateErrorCode::PredicateFailed);
+
+  const auto next = store.reserve_task(
+    ReserveTaskRequest{"task-after-discard", after.revision, second.value().object_id,
+      after.objects.at(second.value().object_id).revision, std::nullopt, std::nullopt,
+      LaneId{"lane_01"}, after.lanes.at(LaneId{"lane_01"}).revision},
+    ros_time(9'960'000'000));
+  ASSERT_TRUE(next) << next.error().detail;
+  EXPECT_EQ(next.value().reservation.object_id, second.value().object_id);
+  EXPECT_FALSE(next.value().token.empty());
 }
 
 TEST(WorldStateReservations, FencesLegacyObjectMutationsButPermitsUnrelatedEvidence)

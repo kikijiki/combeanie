@@ -19,6 +19,7 @@ rosidl_generate_interfaces(
   "action/SurveyTray.action"
   "action/SurveyViewpoint.action"
   "action/TurnReplaceProduct.action"
+  "action/InspectOnStation.action"
   "msg/AutonomousRestockCampaignStatus.msg"
   "msg/Inventory.msg"
   "msg/InventoryLane.msg"
@@ -94,6 +95,10 @@ if(BUILD_TESTING)
   ament_add_pytest_test(
     test_restock_product_action test/test_restock_product_action.py TIMEOUT 30)
   ament_add_pytest_test(test_survey_tray_action test/test_survey_tray_action.py TIMEOUT 30)
+  ament_add_pytest_test(
+    test_inspect_on_station_action test/test_inspect_on_station_action.py TIMEOUT 30)
+  ament_add_pytest_test(
+    test_turn_replace_product_action test/test_turn_replace_product_action.py TIMEOUT 30)
   ament_add_pytest_test(
     test_autonomous_campaign_status test/test_autonomous_campaign_status.py TIMEOUT 30)
 

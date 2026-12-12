@@ -533,5 +533,143 @@ TEST(TurnReplaceRelease, OnlyACleanEndOrAFullyReturnedProductReleasesAsSucceeded
     release_kind_for(Result::kReturnedToOriginal, true, false, false), ReleaseKind::kSucceeded);
 }
 
+// ---- CMB-126: the discard surface ---------------------------------------------------------------
+
+TurnReplaceConfig discard_config()
+{
+  TurnReplaceConfig config;
+  config.discard = true;
+  return config;
+}
+
+TEST(DiscardTurnReplaceMachine, ADiscardCycleEndsDiscardedWithoutWaitingForARetrack)
+{
+  TurnReplaceMachine machine(discard_config());
+  const auto run = drive(machine, [](State, std::size_t) {return Event::kSucceeded;});
+  EXPECT_EQ(run.last.state, State::kDone);
+  EXPECT_EQ(run.last.result, Result::kDiscarded);
+  EXPECT_EQ(std::string(to_string(run.last.result)), "discarded");
+  EXPECT_FALSE(run.last.object_held);
+  EXPECT_FALSE(run.last.reservation_active);
+  EXPECT_TRUE(run.last.product_displaced);
+  for (const State state : run.visited) {
+    EXPECT_NE(state, State::kAwaitRetrack);
+  }
+}
+
+TEST(DiscardTurnReplaceMachine, ADiscardCycleHoldsTheProductExactlyBetweenAttachAndDetach)
+{
+  TurnReplaceMachine machine(discard_config());
+  auto t = machine.begin();
+  bool seen_held = false;
+  while (!machine.terminal()) {
+    const State state = t.state;
+    const bool should_be_held = state == State::kLift || state == State::kForward ||
+      state == State::kRecheckSpot || state == State::kTurn || state == State::kDescend ||
+      state == State::kRelease || state == State::kDetach;
+    EXPECT_EQ(t.object_held, should_be_held) << to_string(state);
+    seen_held = seen_held || t.object_held;
+    t = machine.dispatch(Event::kSucceeded);
+  }
+  EXPECT_TRUE(seen_held);
+  EXPECT_EQ(t.result, Result::kDiscarded);
+}
+
+TEST(DiscardTurnReplaceMachine, ACleanBoxReleaseCommitsTheDiscardDisposition)
+{
+  TurnReplaceMachine machine(discard_config());
+  auto t = machine.begin();
+  bool saw_detach = false;
+  while (!machine.terminal()) {
+    if (t.state == State::kDetach) {
+      saw_detach = true;
+      EXPECT_TRUE(t.discard_release);
+    }
+    t = machine.dispatch(Event::kSucceeded, "test");
+  }
+  EXPECT_TRUE(saw_detach);
+  EXPECT_EQ(t.result, Result::kDiscarded);
+}
+
+TEST(DiscardTurnReplaceMachine, ADiscardThatReturnsToThePadDoesNotCommitTheDiscardDisposition)
+{
+  // Every held leg that can enter the return ladder. The detach it reaches must be the ordinary
+  // free release: the product is physically back at the original pose, never in the box.
+  for (const State failing : {
+      State::kLift, State::kForward, State::kRecheckSpot, State::kTurn, State::kDescend})
+  {
+    TurnReplaceMachine machine(discard_config());
+    auto t = machine.begin();
+    bool saw_detach = false;
+    while (!machine.terminal()) {
+      if (t.state == State::kDetach) {
+        saw_detach = true;
+        EXPECT_FALSE(t.discard_release) << to_string(failing);
+        EXPECT_TRUE(t.returning) << to_string(failing);
+      }
+      const Event event = t.state == failing ? Event::kFailed : Event::kSucceeded;
+      t = machine.dispatch(event, "test");
+      ASSERT_TRUE(t.accepted) << to_string(t.state);
+    }
+    EXPECT_TRUE(saw_detach) << to_string(failing);
+    EXPECT_EQ(t.result, Result::kReturnedToOriginal) << to_string(failing);
+    EXPECT_FALSE(t.object_held) << to_string(failing);
+    EXPECT_FALSE(t.product_displaced) << to_string(failing);
+  }
+}
+
+TEST(DiscardTurnReplaceMachine, ADiscardThatReleasesWhereItStandsIsNotADiscard)
+{
+  TurnReplaceMachine machine(discard_config());
+  auto t = machine.begin();
+  while (!machine.terminal()) {
+    if (t.state == State::kRelease || t.state == State::kDetach) {
+      // The return failed too, so the product is released where it stands: not in the box.
+      EXPECT_FALSE(t.discard_release);
+    }
+    const bool fail = t.state == State::kTurn || t.state == State::kReturnOver ||
+      t.state == State::kReturnDescend;
+    t = machine.dispatch(fail ? Event::kFailed : Event::kSucceeded, "test");
+    ASSERT_TRUE(t.accepted) << to_string(t.state);
+  }
+  EXPECT_EQ(t.result, Result::kDisplacedReleased);
+  EXPECT_FALSE(t.discard_release);
+}
+
+TEST(DiscardTurnReplaceMachine, ADiscardCleanEndReleasesTheReservationAsSucceeded)
+{
+  EXPECT_EQ(release_kind_for(Result::kDiscarded, true, true, false), ReleaseKind::kSucceeded);
+  EXPECT_EQ(release_kind_for(Result::kDiscarded, false, false, false), ReleaseKind::kCanceled);
+  EXPECT_EQ(release_kind_for(Result::kDiscarded, true, true, true), ReleaseKind::kFailedSafe);
+}
+
+// The never-left-held promise re-run with the discard surface.
+TEST(DiscardTurnReplaceMachine, NoPersistentFailureInADiscardCycleEndsHeldExceptAFailedRelease)
+{
+  for (std::size_t failing = 0; failing < kSuccessPath.size(); ++failing) {
+    for (const bool also_fail_return : {false, true}) {
+      TurnReplaceMachine machine(discard_config());
+      const State bad = kSuccessPath[failing];
+      const auto run = drive(
+        machine, [&](State s, std::size_t) {
+          if (s == bad) {return Event::kFailed;}
+          if (also_fail_return && (s == State::kReturnOver || s == State::kReturnDescend)) {
+            return Event::kFailed;
+          }
+          return Event::kSucceeded;
+        });
+      const bool release_leg = bad == State::kRelease || bad == State::kDetach;
+      if (release_leg) {
+        EXPECT_EQ(run.last.result, Result::kHeldOperatorRequired) << to_string(bad);
+        EXPECT_TRUE(run.last.object_held) << to_string(bad);
+      } else {
+        EXPECT_FALSE(run.last.object_held) << "failing " << to_string(bad);
+        EXPECT_NE(run.last.result, Result::kHeldOperatorRequired) << "failing " << to_string(bad);
+      }
+      EXPECT_NE(run.last.result, Result::kNone) << to_string(bad);
+    }
+  }
+}
+
 }  // namespace
 }  // namespace restocker_task_executor

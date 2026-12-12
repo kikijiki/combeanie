@@ -136,6 +136,38 @@ def tray_surface() -> SupportSurface:
     return SupportSurface("tray", (-0.68, 0.68), (-1.055, -0.545), 0.570, 0.0, 0.35)
 
 
+# CMB-126 pins (DESIGN.md, shelf frame) and their world positions: the shelf frame stands 0.55 m
+# in front of and 0.75 m below the planning frame (the same shift tray_surface's numbers carry).
+# The inspection station pad is a flat 0.30 x 0.30 m surface whose top is its product floor.
+STATION_PAD_CENTER_SHELF_XYZ_M = (-1.10, -1.35, 0.00)
+STATION_PAD_SIZE_XY_M = (0.30, 0.30)
+STATION_PAD_CENTER_WORLD_XYZ_M = (-1.10, -0.80, 0.75)
+
+
+def station_surface(
+    centre_world: tuple[float, float, float] = STATION_PAD_CENTER_WORLD_XYZ_M,
+    size_xy: tuple[float, float] = STATION_PAD_SIZE_XY_M,
+) -> SupportSurface:
+    """
+    The fixed inspection station pad's usable volume (CMB-126).
+
+    Flat, so ``floor_b`` is zero and the pad top is the floor. The region is the pad exactly; a
+    product proposed here is a disc or a rectangle exactly as on the tray. The node takes the
+    centre and size from ROS parameters whose defaults are the pins above.
+    """
+    half_x, half_y = float(size_xy[0]) / 2.0, float(size_xy[1]) / 2.0
+    if half_x <= 0.0 or half_y <= 0.0:
+        raise ValueError("station pad size must be positive")
+    return SupportSurface(
+        "station",
+        (float(centre_world[0]) - half_x, float(centre_world[0]) + half_x),
+        (float(centre_world[1]) - half_y, float(centre_world[1]) + half_y),
+        float(centre_world[2]),
+        0.0,
+        0.35,
+    )
+
+
 def lane_surface(lane_index: int) -> SupportSurface:
     """One lane's usable volume: the 4 degree roller bed, 0.365 m wide, 0.85 m deep."""
     centre = LANE_X_M[lane_index]

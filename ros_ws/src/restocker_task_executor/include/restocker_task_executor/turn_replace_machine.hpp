@@ -107,6 +107,9 @@ enum class TurnReplaceResult : std::uint8_t
   kCanceled,
   // Staged cycle declined at the pre-grasp (no branch proves the carry and turn). Nothing moved.
   kDeclinedUnchanged,
+  // CMB-126: the product was released in the fixed discard box and committed as scrapped. No
+  // re-track is expected, so this never passes through kAwaitRetrack.
+  kDiscarded,
 };
 
 [[nodiscard]] const char * to_string(TurnReplaceState state) noexcept;
@@ -123,6 +126,9 @@ struct TurnReplaceConfig
   bool staged{false};
   std::size_t carry_legs{3U};
   std::size_t turn_legs{4U};
+  // CMB-126: the product is dropped in the fixed discard box. The clean end releases the
+  // reservation as Succeeded and reports kDiscarded without waiting for a re-track.
+  bool discard{false};
 };
 
 struct TurnReplaceTransition
@@ -140,6 +146,11 @@ struct TurnReplaceTransition
   bool product_displaced{false};
   // True while the ladder is returning the product to its original pose.
   bool returning{false};
+  // True only when the detach at this state releases the product at the discard box: a discard
+  // cycle on its clean path, not one whose failure ladder returned it to the pad and not one
+  // that gave up and releases where it stands. The node must send DISCARD only when this is true,
+  // or a returned product is marked Removed while it physically stands on the pad.
+  bool discard_release{false};
   std::size_t attempt{0U};
   // Staged cycles: the leg inside a run (kForward, kTurn, kReturnOver) and the length of that run.
   std::size_t leg{0U};

@@ -155,6 +155,12 @@ def test_terminal_dispositions_are_closed_enums() -> None:
     detach = CommitReservedDetachment.Request()
     assert detach.PLACE_IN_RESERVED_DESTINATION == 0
     assert detach.RELEASE_WITHOUT_MEMBERSHIP == 1
+    assert detach.DISCARD == 2
+    assert {
+        detach.PLACE_IN_RESERVED_DESTINATION,
+        detach.RELEASE_WITHOUT_MEMBERSHIP,
+        detach.DISCARD,
+    } == {0, 1, 2}
     assert detach.disposition == detach.PLACE_IN_RESERVED_DESTINATION
 
     release = ReleaseTaskReservation.Request()

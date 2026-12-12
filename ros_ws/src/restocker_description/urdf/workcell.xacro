@@ -30,6 +30,45 @@
     <xacro:property name="stock_tray_width" value="${geometry.stock_tray.width_m}"/>
     <xacro:property name="stock_tray_depth" value="${geometry.stock_tray.depth_m}"/>
     <xacro:property name="stock_tray_thickness" value="${geometry.stock_tray.thickness_m}"/>
+    <!-- Inspection station and discard box. Both are fixed workcell surfaces, not products: they
+         are never spawned, seeded or tracked, and their collision names are planning-scene IDs
+         (restocker/workcell/<link>/<collision>, one per named collision). Each link origin is the
+         frame the motion side names - the pad-top centre and the box rim centre - so the executor
+         resolves the destination through tf2 exactly as it does a lane frame. -->
+    <xacro:property
+      name="station_pad_center" value="${geometry.inspection_station.pad_center_xyz_m}"/>
+    <xacro:property name="station_pad_size" value="${geometry.inspection_station.pad_size_xyz_m}"/>
+    <xacro:property
+      name="station_pedestal_size" value="${geometry.inspection_station.pedestal_size_xyz_m}"/>
+    <!-- The pad's top face is the station frame (z = 0), so the pad body hangs below it and the
+         pedestal directly below the pad, down to the world floor. -->
+    <xacro:property name="station_pad_thickness" value="${station_pad_size[2]}"/>
+    <xacro:property
+      name="station_pedestal_center_z"
+      value="${-station_pad_thickness - station_pedestal_size[2] / 2.0}"/>
+
+    <xacro:property name="discard_rim_center" value="${geometry.discard_box.rim_center_xyz_m}"/>
+    <xacro:property name="discard_outer" value="${geometry.discard_box.outer_size_xyz_m}"/>
+    <xacro:property name="discard_wall" value="${geometry.discard_box.wall_thickness_m}"/>
+    <xacro:property name="discard_inner_depth" value="${geometry.discard_box.inner_depth_m}"/>
+    <!-- A floor of (outer height - inner depth) leaves the surveyed cavity, and the walls stand on
+         it up to the rim: outer height 0.18 minus inner depth 0.16 gives the 0.02 floor, so the
+         box is open at the top. The four walls are split in x and y rather than overlapping, which
+         keeps every collision box a plain primitive of the surveyed wall thickness. -->
+    <xacro:property
+      name="discard_floor_thickness" value="${discard_outer[2] - discard_inner_depth}"/>
+    <xacro:property
+      name="discard_floor_center_z"
+      value="${-discard_outer[2] + discard_floor_thickness / 2.0}"/>
+    <xacro:property
+      name="discard_wall_center_z"
+      value="${-discard_outer[2] + discard_floor_thickness + discard_inner_depth / 2.0}"/>
+    <xacro:property
+      name="discard_wall_offset_x" value="${discard_outer[0] / 2.0 - discard_wall / 2.0}"/>
+    <xacro:property
+      name="discard_wall_offset_y" value="${discard_outer[1] / 2.0 - discard_wall / 2.0}"/>
+    <xacro:property
+      name="discard_inner_width" value="${discard_outer[0] - 2.0 * discard_wall}"/>
 
     <!-- The shelf origin is the rear insertion datum, at the roller surface height at the retainer
          face, where a gravity-fed product comes to rest. -->
@@ -126,6 +165,133 @@
       <parent link="${prefix}shelf"/>
       <child link="${prefix}roller_bed"/>
       <origin xyz="0 0 0" rpy="0 0 0"/>
+    </joint>
+
+    <!-- The inspection station: a passive pad and pedestal the robot sets an unnamed tray front on
+         and turns in place. It is its own link, like the roller bed, because <gazebo reference>
+         friction is per link and the pad is the one surface a released product must not slide on:
+         0.9 in workcell_geometry.yaml raises it well above every product's coefficient. The pad is
+         a flat disc of 0.30 m diameter (10 cm of placement margin around the widest product), so
+         the side approach passes over its edge without a lip to catch the fingers. -->
+    <link name="${prefix}inspection_station">
+      <!-- The pad is a disc, not a plate with corners: the turn rotates the held product about this
+           origin and the wrist orbits it at a fixed radius, so a square corner is what the wrist
+           clips on some rail branches. Radius = half the surveyed bounding size (see
+           workcell_geometry.yaml next to pad_size_xyz_m). -->
+      <visual name="inspection_station_pad_visual">
+        <origin xyz="0 0 ${-station_pad_thickness / 2.0}" rpy="0 0 0"/>
+        <geometry>
+          <cylinder radius="${station_pad_size[0] / 2.0}" length="${station_pad_thickness}"/>
+        </geometry>
+        <material name="workcell_station"><color rgba="0.30 0.35 0.40 1.0"/></material>
+      </visual>
+      <collision name="pad_collision">
+        <origin xyz="0 0 ${-station_pad_thickness / 2.0}" rpy="0 0 0"/>
+        <geometry>
+          <cylinder radius="${station_pad_size[0] / 2.0}" length="${station_pad_thickness}"/>
+        </geometry>
+      </collision>
+      <visual name="inspection_station_pedestal_visual">
+        <origin xyz="0 0 ${station_pedestal_center_z}" rpy="0 0 0"/>
+        <geometry>
+          <box size="${' '.join(str(value) for value in station_pedestal_size)}"/>
+        </geometry>
+        <material name="workcell_frame"><color rgba="0.20 0.23 0.27 1.0"/></material>
+      </visual>
+      <collision name="pedestal_collision">
+        <origin xyz="0 0 ${station_pedestal_center_z}" rpy="0 0 0"/>
+        <geometry>
+          <box size="${' '.join(str(value) for value in station_pedestal_size)}"/>
+        </geometry>
+      </collision>
+      <xacro:box_inertial
+        mass="30.0" x="${station_pedestal_size[0]}" y="${station_pedestal_size[1]}"
+        z="${station_pedestal_size[2]}" xyz="0 0 ${station_pedestal_center_z}" rpy="0 0 0"/>
+    </link>
+    <joint name="${prefix}inspection_station_joint" type="fixed">
+      <parent link="${prefix}shelf"/>
+      <child link="${prefix}inspection_station"/>
+      <origin xyz="${' '.join(str(value) for value in station_pad_center)}" rpy="0 0 0"/>
+    </joint>
+
+    <!-- The discard box: outer walls, a floor and an open top, so a product can only be dropped in
+         from above. It is its own link for the same per-link friction reason (0.7, so a dropped
+         product settles instead of skating), and its origin is the rim centre. The link's collision
+         set is the five boxes that enclose the surveyed cavity: nothing crosses the open top. -->
+    <link name="${prefix}discard_box">
+      <visual name="discard_box_floor_visual">
+        <origin xyz="0 0 ${discard_floor_center_z}" rpy="0 0 0"/>
+        <geometry>
+          <box size="${discard_outer[0]} ${discard_outer[1]} ${discard_floor_thickness}"/>
+        </geometry>
+        <material name="workcell_discard"><color rgba="0.16 0.18 0.21 1.0"/></material>
+      </visual>
+      <collision name="floor_collision">
+        <origin xyz="0 0 ${discard_floor_center_z}" rpy="0 0 0"/>
+        <geometry>
+          <box size="${discard_outer[0]} ${discard_outer[1]} ${discard_floor_thickness}"/>
+        </geometry>
+      </collision>
+      <visual name="discard_box_wall_x_min_visual">
+        <origin xyz="${-discard_wall_offset_x} 0 ${discard_wall_center_z}" rpy="0 0 0"/>
+        <geometry>
+          <box size="${discard_wall} ${discard_outer[1]} ${discard_inner_depth}"/>
+        </geometry>
+        <material name="workcell_discard"><color rgba="0.16 0.18 0.21 1.0"/></material>
+      </visual>
+      <collision name="wall_x_min_collision">
+        <origin xyz="${-discard_wall_offset_x} 0 ${discard_wall_center_z}" rpy="0 0 0"/>
+        <geometry>
+          <box size="${discard_wall} ${discard_outer[1]} ${discard_inner_depth}"/>
+        </geometry>
+      </collision>
+      <visual name="discard_box_wall_x_max_visual">
+        <origin xyz="${discard_wall_offset_x} 0 ${discard_wall_center_z}" rpy="0 0 0"/>
+        <geometry>
+          <box size="${discard_wall} ${discard_outer[1]} ${discard_inner_depth}"/>
+        </geometry>
+        <material name="workcell_discard"><color rgba="0.16 0.18 0.21 1.0"/></material>
+      </visual>
+      <collision name="wall_x_max_collision">
+        <origin xyz="${discard_wall_offset_x} 0 ${discard_wall_center_z}" rpy="0 0 0"/>
+        <geometry>
+          <box size="${discard_wall} ${discard_outer[1]} ${discard_inner_depth}"/>
+        </geometry>
+      </collision>
+      <visual name="discard_box_wall_y_min_visual">
+        <origin xyz="0 ${-discard_wall_offset_y} ${discard_wall_center_z}" rpy="0 0 0"/>
+        <geometry>
+          <box size="${discard_inner_width} ${discard_wall} ${discard_inner_depth}"/>
+        </geometry>
+        <material name="workcell_discard"><color rgba="0.16 0.18 0.21 1.0"/></material>
+      </visual>
+      <collision name="wall_y_min_collision">
+        <origin xyz="0 ${-discard_wall_offset_y} ${discard_wall_center_z}" rpy="0 0 0"/>
+        <geometry>
+          <box size="${discard_inner_width} ${discard_wall} ${discard_inner_depth}"/>
+        </geometry>
+      </collision>
+      <visual name="discard_box_wall_y_max_visual">
+        <origin xyz="0 ${discard_wall_offset_y} ${discard_wall_center_z}" rpy="0 0 0"/>
+        <geometry>
+          <box size="${discard_inner_width} ${discard_wall} ${discard_inner_depth}"/>
+        </geometry>
+        <material name="workcell_discard"><color rgba="0.16 0.18 0.21 1.0"/></material>
+      </visual>
+      <collision name="wall_y_max_collision">
+        <origin xyz="0 ${discard_wall_offset_y} ${discard_wall_center_z}" rpy="0 0 0"/>
+        <geometry>
+          <box size="${discard_inner_width} ${discard_wall} ${discard_inner_depth}"/>
+        </geometry>
+      </collision>
+      <xacro:box_inertial
+        mass="6.0" x="${discard_outer[0]}" y="${discard_outer[1]}" z="${discard_outer[2]}"
+        xyz="0 0 ${-discard_outer[2] / 2.0}" rpy="0 0 0"/>
+    </link>
+    <joint name="${prefix}discard_box_joint" type="fixed">
+      <parent link="${prefix}shelf"/>
+      <child link="${prefix}discard_box"/>
+      <origin xyz="${' '.join(str(value) for value in discard_rim_center)}" rpy="0 0 0"/>
     </joint>
 
     <xacro:macro name="semantic_frame" params="name x">
@@ -229,6 +395,22 @@
     <gazebo reference="${prefix}roller_bed">
       <mu1>0.05</mu1>
       <mu2>0.05</mu2>
+    </gazebo>
+    <!-- The station pad must hold a released product: it is flat, with no lip that the side
+         approach could catch, so friction is what stops a bottle sliding on the 2 mm set-down
+         clearance or being nudged by the retreating fingers. 0.9 clears every product coefficient
+         (0.65 and up) with margin. A URDF <gazebo reference> friction is per link, so the pedestal
+         shares it; nothing contacts the pedestal. -->
+    <gazebo reference="${prefix}inspection_station">
+      <mu1>0.9</mu1>
+      <mu2>0.9</mu2>
+    </gazebo>
+    <!-- The box is a receptacle, not a rail: 0.7 lets a dropped product settle where it lands
+         instead of skating across the floor, and is above the 0.65 minimum product coefficient so
+         DART resolves the product's own value. -->
+    <gazebo reference="${prefix}discard_box">
+      <mu1>0.7</mu1>
+      <mu2>0.7</mu2>
     </gazebo>
   </xacro:macro>
 </robot>

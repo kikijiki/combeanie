@@ -81,7 +81,11 @@ if(BUILD_TESTING)
   target_compile_options(test_world_state PRIVATE -Wall -Wextra -Wpedantic)
 
   ament_add_gtest(test_task_reservations test/test_task_reservations.cpp)
-  target_link_libraries(test_task_reservations restocker_world_state::world_state)
+  target_link_libraries(
+    test_task_reservations
+    restocker_world_state::world_state
+    restocker_world_state::ros_conversions
+  )
   target_compile_options(test_task_reservations PRIVATE -Wall -Wextra -Wpedantic)
 
   ament_add_gtest(test_attachment_temporal_admission test/test_attachment_temporal_admission.cpp)

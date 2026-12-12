@@ -357,6 +357,8 @@ if(BUILD_TESTING)
   ament_add_pytest_test(test_crop_stress test/test_crop_stress.py TIMEOUT 120)
   # Learned tray duty (CMB-117): handles, verdict mapping, crops. Pure Python.
   ament_add_pytest_test(test_tray_mapping test/test_tray_mapping.py TIMEOUT 120)
+  # Station look diagnostics (CMB-126): the dumped record and the framing guard. Pure Python.
+  ament_add_pytest_test(test_station_dump test/test_station_dump.py TIMEOUT 120)
   ament_add_pytest_test(test_stock_bridge test/test_stock_bridge.py TIMEOUT 120)
   ament_add_pytest_test(test_scripted_identify test/test_scripted_identify.py TIMEOUT 120)
   ament_add_pytest_test(test_robustness test/test_robustness.py TIMEOUT 120)

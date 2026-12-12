@@ -632,7 +632,9 @@ std::optional<AttachmentOutcome> RosAttachmentPort::commit_semantic_state(
       request->disposition =
         goal.detach_disposition == DetachDisposition::kPlaceInReservedDestination ?
         CommitDetachment::Request::PLACE_IN_RESERVED_DESTINATION :
-        CommitDetachment::Request::RELEASE_WITHOUT_MEMBERSHIP;
+        (goal.detach_disposition == DetachDisposition::kDiscard ?
+        CommitDetachment::Request::DISCARD :
+        CommitDetachment::Request::RELEASE_WITHOUT_MEMBERSHIP);
       request->released_at = transaction.released_at;
       if (auto response = operations_.detach(request)) {
         replied = true;

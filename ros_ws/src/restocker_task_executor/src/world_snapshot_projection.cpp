@@ -407,10 +407,20 @@ ProjectionResult<DesiredProductProjection> project_world_snapshot(
         ProjectionErrorCode::InvalidLifecycle,
         object_context(object.id, "attached object must remain tracked"));
     }
+    const bool attached = object.grasp_state == TrackedObjectMessage::GRASP_ATTACHED;
+    const std::string collision_id = "restocker/object/" + std::to_string(object.id);
     if (object.grasp_state == TrackedObjectMessage::GRASP_FREE &&
       (object.tracking_state == TrackedObjectMessage::TRACKING_LOST ||
       object.tracking_state == TrackedObjectMessage::TRACKING_REMOVED))
     {
+      // A product that has left the world can still be attached in MoveIt when the detach that
+      // removed it beat the projector. Skipping it here without queueing that detach leaves the
+      // observed attached set holding the object against an empty required set, which no later
+      // cycle can clear (the retreat's scene-authority check then refuses forever). Queue the same
+      // attached-to-world transition a free release queues, then omit its world geometry.
+      if (managed_attached.contains(collision_id)) {
+        desired.pending_detach_ids.insert(collision_id);
+      }
       continue;
     }
 
@@ -419,8 +429,6 @@ ProjectionResult<DesiredProductProjection> project_world_snapshot(
         ProjectionErrorCode::InvalidLifecycle,
         object_context(object.id, "unsupported lifecycle combination"));
     }
-    const bool attached = object.grasp_state == TrackedObjectMessage::GRASP_ATTACHED;
-    const std::string collision_id = "restocker/object/" + std::to_string(object.id);
     // A product in a lane is part of the lane's occupied-volume box: not projected, pose not
     // read, observation not aged. A released product keeps rolling under gravity feed and must
     // not be tracked here.

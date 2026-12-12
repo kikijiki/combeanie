@@ -17,6 +17,17 @@
 # world state tracks it as an obstacle; an object whose identity is final (identified, left to a
 # human, unknown) carries it on every later frame, overview candidates included.
 #
+# STATION (CMB-126). The inspection station cycle announces one look at a time on
+# ``station_target_topic``: the handle it just set down and the pad point (tray/station.py). While
+# a station target is pending the node also proposes on the fixed pad surface, claims the handle
+# there (HandleAssigner.expect_at), serves exactly that handle, re-opens it even when its cached
+# verdict is final, and asks the ladder with the target's own look budget. Everything after the
+# target (crop, ladder call, mapping, two published observations) is the tray path. With no
+# station target the proposal surfaces are exactly the tray and the tray path is untouched.
+# A station look is served only when the crop fits inside the image: the cycle may leave the arm
+# in a pose that does not frame the product, and a crop the frame cut names nothing (CMB-126,
+# evidence/cmb-126-station/LOOK-DIAGNOSIS.md).
+#
 # LABEL SOURCES. ``identity_source`` is ``learned`` (the ladder) or ``ground_truth`` (the same
 # geometry and handles, the SKU taken from the manifest: for isolating the ladder's cost). The
 # ``class`` source is the legacy C++ duty and does not run this node.
@@ -26,6 +37,7 @@ from __future__ import annotations
 import copy
 from dataclasses import dataclass, field
 import math
+import os
 from pathlib import Path
 import sys
 import time
@@ -42,15 +54,31 @@ from sensor_msgs.msg import CameraInfo, Image
 import tf2_ros
 
 from restocker_perception.proposals.geometry import (
+    STATION_PAD_CENTER_WORLD_XYZ_M,
+    STATION_PAD_SIZE_XY_M,
     CameraModel,
     ProposalConfig,
     propose,
+    station_surface,
     tray_surface,
 )
-from restocker_perception.tray import mapping
+from restocker_perception.tray import mapping, station, station_dump
 from restocker_perception.tray.handles import HandleAssigner, load_manifest
 
 FINAL_STATUSES = (mapping.STATUS_IDENTIFIED, mapping.STATUS_NEEDS_HUMAN, mapping.STATUS_UNKNOWN)
+
+# How often (s) a waiting station look may write its diagnostic record, and how many records one
+# look may write: a look that waits for the camera to settle ticks at the frame rate.
+STATION_DUMP_INTERVAL_S = 0.5
+STATION_DUMP_MAX_RECORDS = 40
+
+
+def rgb_of(colour: Image) -> np.ndarray:
+    """Return the colour frame as an (H, W, 3) RGB array (gazebo publishes bgr8)."""
+    rgb = np.frombuffer(colour.data, dtype=np.uint8).reshape(colour.height, colour.width, -1)
+    if colour.encoding == "bgr8":
+        rgb = rgb[..., ::-1]
+    return rgb
 
 
 @dataclass
@@ -73,6 +101,23 @@ class _Target:
     sent: float = 0.0
     result_fields: dict[str, Any] | None = None
     published: int = 0
+    # Station look only: the ladder budget this request carries (looks, first included), and the
+    # radius around the announced pad point in which the product may be (the claim radius).
+    look_budget: int = station.DEFAULT_LOOK_BUDGET
+    radius_m: float = 0.0
+    # Station look only: the pad point's z (the target point, for the diagnostic record).
+    z: float = 0.0
+    # Station look only: the last camera pose a look was refused from (the product was not framed)
+    # and why, so the same view is not judged again until the arm moves.
+    refused_pose: tuple[float, ...] | None = None
+    refused_reason: str = ""
+    # Station look only: the station gate applies to this verdict (a name must read the whole
+    # label), and the tray path's calibrated policy is left alone.
+    station: bool = False
+    # Station diagnostic dump (off by default): the served look's record and file stem, so the
+    # verdict can be appended to the same record once the ladder answers.
+    dump_record: dict | None = None
+    dump_name: str = ""
 
 
 @dataclass
@@ -106,6 +151,15 @@ class LearnedTrayPerception(Node):
             ("overview_topic", "/perception/tray_candidates"),
             ("confirm_topic", "/perception/object_observations"),
             ("target_topic", "/perception/tray_confirm_target"),
+            ("station_target_topic", station.DEFAULT_TARGET_TOPIC),
+            # CMB-126 pins: the pad's top centre and size in the planning frame (DESIGN.md states
+            # them in the shelf frame; the shelf stands 0.55 m in front of and 0.75 m below world).
+            ("station_pad_center_world_xyz_m", list(STATION_PAD_CENTER_WORLD_XYZ_M)),
+            ("station_pad_size_xy_m", list(STATION_PAD_SIZE_XY_M)),
+            ("station_look_budget", station.DEFAULT_LOOK_BUDGET),
+            # CMB-126 diagnostic: write every station look's frame, crop and numbers here.
+            # Off by default; RESTOCKER_STATION_DUMP_DIR stands in when the parameter is empty.
+            ("station_dump_dir", os.environ.get("RESTOCKER_STATION_DUMP_DIR", "")),
             ("replaced_topic", "/perception/tray_product_replaced"),
             ("overview_backend_name", "wrist_rgbd_tray_overview"),
             ("confirm_backend_name", "wrist_rgbd_tray_confirm"),
@@ -149,11 +203,24 @@ class LearnedTrayPerception(Node):
             raise ValueError("sku_map_path is required for identity_source learned")
         self._config = ProposalConfig()
         self._surface = tray_surface()
+        pad_center = [float(v) for v in get("station_pad_center_world_xyz_m")]
+        pad_size = [float(v) for v in get("station_pad_size_xy_m")]
+        if len(pad_center) != 3 or len(pad_size) != 2:
+            raise ValueError("station pad centre must be xyz and its size xy")
+        self._station_surface = station_surface(
+            (pad_center[0], pad_center[1], pad_center[2]), (pad_size[0], pad_size[1])
+        )
+        self._station_budget = max(1, int(get("station_look_budget")))
+        self._station_dump_dir = str(get("station_dump_dir"))
+        self._station_look_seq = 0
+        self._station_dump_frames = 0
+        self._station_dump_last = 0.0
         self._stats = _Stats()
         self._verdicts: dict[str, _Verdict] = {}
         self._last_ingest: dict[str, float] = {}
         self._last_confirm: dict[str, ObjectObservation] = {}
         self._target: _Target | None = None
+        self._station_target: _Target | None = None
         self._colour: dict[tuple[int, int], Image] = {}
         self._info: CameraInfo | None = None
         self._poses: list[tuple[float, np.ndarray]] = []
@@ -169,6 +236,9 @@ class LearnedTrayPerception(Node):
         self.create_subscription(Image, get("colour_topic"), self._on_colour, sensor_qos)
         self.create_subscription(Image, get("depth_topic"), self._on_depth, sensor_qos)
         self.create_subscription(PointStamped, get("target_topic"), self._on_target, qos)
+        self.create_subscription(
+            TrayProductReplaced, get("station_target_topic"), self._on_station_target, qos
+        )
         self.create_subscription(
             TrayProductReplaced, get("replaced_topic"), self._on_replaced, qos
         )
@@ -195,6 +265,59 @@ class LearnedTrayPerception(Node):
         self._target = _Target(message.point.x, message.point.y, time.monotonic(), state="waiting")
         self.get_logger().info(
             f"confirm target announced at ({message.point.x:.3f}, {message.point.y:.3f})"
+        )
+
+    def _on_station_target(self, message: TrayProductReplaced) -> None:
+        """One station look at the pad: claim the handle there and serve it (CMB-126)."""
+        if message.is_final:
+            self._station_target = None
+            moved = (
+                math.hypot(
+                    message.placed.x - message.origin.x, message.placed.y - message.origin.y
+                )
+                > 0.01
+            )
+            self._assigner.settle_move(
+                message.source_object_id,
+                (message.placed.x, message.placed.y) if moved else None,
+            )
+            self.get_logger().info("station confirm target cancelled")
+            return
+        target = station.target_from_message(
+            message,
+            default_budget=self._station_budget,
+            default_claim_radius_m=float(self.get_parameter("target_radius_m").value),
+        )
+        if target is None:
+            self.get_logger().warning("station target ignored: no handle or no usable pad point")
+            return
+        claimed = self._assigner.expect_at(
+            target.handle, (target.x, target.y), target.claim_radius_m
+        )
+        self._station_look_seq += 1
+        self._station_dump_frames = 0
+        self._station_dump_last = 0.0
+        self._station_target = _Target(
+            target.x,
+            target.y,
+            time.monotonic(),
+            state="waiting",
+            handle=target.handle,
+            look_budget=target.look_budget,
+            radius_m=target.claim_radius_m,
+            z=target.z,
+            station=True,
+        )
+        # The pad is where the arm has just set the product down: the world state's pad gate waits
+        # for the product there, so announce the pose. The announcement is a *hint*: it carries no
+        # identity at all and is marked as one, because a station look's answer must come from a
+        # fresh identify call for this look, never from the tray verdict cached for the handle
+        # (review B1: the stale tray needs_human was consumed as the station answer at step 0).
+        self._announce_station_hint(target.handle, message)
+        self.get_logger().info(
+            f"station target {target.handle} at ({target.x:.3f}, {target.y:.3f}) "
+            f"budget {target.look_budget} look(s), claim radius {target.claim_radius_m:.3f} m"
+            f"{'' if claimed else ' (handle not in the manifest)'}"
         )
 
     def _on_replaced(self, message: TrayProductReplaced) -> None:
@@ -230,13 +353,15 @@ class LearnedTrayPerception(Node):
 
     def _announce_placed(self, name: str, message: TrayProductReplaced) -> None:
         """
-        Tell the world state where the arm has just set the product down.
+        Tell the world state where the arm has set a *tray* product down.
 
         The arm's own placement is known as well as the commanded pose: the world state must hold
         the product there before the arm backs away, or its stale pose in the planning scene
         collides with the gripper. This is the single authorized publisher of object poses, so the
         product's last published observation is re-sent at the placed position; the next camera
-        look replaces it with a measured pose.
+        look replaces it with a measured pose. A station look must NOT use this: it would republish
+        the tray verdict on the station topic and answer the look with it (review B1); station
+        targets use ``_announce_station_hint``.
         """
         last = self._last_confirm.get(name)
         if last is None:
@@ -253,6 +378,31 @@ class LearnedTrayPerception(Node):
         self._confirm_pub.publish(hint)
         self.get_logger().info(
             f"{name} placed at ({message.placed.x:.3f}, {message.placed.y:.3f}): pose published"
+        )
+
+    def _announce_station_hint(self, name: str, message: TrayProductReplaced) -> None:
+        """
+        Tell the world state where a station look's product stands, and nothing else.
+
+        The station look answers with a fresh identify call; the pad pose the world-state gate
+        waits on is a pose hint, so it carries no identity and is marked (``station.placed_hint``).
+        Republishing the tray's last confirm here let the station node accept the tray's stale
+        needs_human/not_yet verdict as the look's answer (review B1).
+        """
+        last = self._last_confirm.get(name)
+        if last is None:
+            return
+        hint = station.station_hint_for(
+            last,
+            message,
+            tray_floor_z=self._surface.floor_a,
+            pad_floor_z=self._station_surface.floor_a,
+        )
+        hint.header.stamp = self.get_clock().now().to_msg()
+        self._confirm_pub.publish(hint)
+        self.get_logger().info(
+            f"{name} placed at ({message.placed.x:.3f}, {message.placed.y:.3f}, "
+            f"{hint.pose.pose.position.z:.3f}): pose hint published (no identity)"
         )
 
     def _on_depth(self, message: Image) -> None:
@@ -349,7 +499,12 @@ class LearnedTrayPerception(Node):
         depth = np.frombuffer(depth_message.data, dtype=np.float32).reshape(
             depth_message.height, depth_message.width
         )
-        proposals = propose(depth, camera, [self._surface], self._config).proposals
+        surfaces = (
+            [self._surface]
+            if self._station_target is None
+            else [self._surface, self._station_surface]
+        )
+        proposals = propose(depth, camera, surfaces, self._config).proposals
         stamp_s = depth_message.header.stamp.sec + depth_message.header.stamp.nanosec * 1e-9
         settled = self._settled(camera, stamp_s)
         if not proposals:
@@ -367,16 +522,24 @@ class LearnedTrayPerception(Node):
             x, y, z = mapping.pose_of(proposal)
             distance = float(np.linalg.norm(np.array([x, y, z]) - cam_xyz))
             entry = (proposal, handle, distance)
-            if distance >= min_range:
-                self._publish(self._overview_pub, depth_message, entry, overview=True)
-            else:
-                self._stats.too_close_for_overview += 1
+            # Only the tray surface feeds the overview candidates topic: a pad proposal is the
+            # station cycle's product, and a tray survey must never pick it up as a tray candidate.
+            if proposal.surface == self._surface.name:
+                if distance >= min_range:
+                    self._publish(self._overview_pub, depth_message, entry, overview=True)
+                else:
+                    self._stats.too_close_for_overview += 1
             if distance <= max_range:
                 close.append(entry)
         self._serve_target(colour_message, camera, close, settled, depth_message)
         if not settled:
             return
         target = self._target if self._target and self._target.state != "done" else None
+        station_target = (
+            self._station_target
+            if self._station_target and self._station_target.state != "done"
+            else None
+        )
         hold = float(self.get_parameter("target_hold_radius_m").value)
         for entry in close:
             if target is not None and (
@@ -388,6 +551,16 @@ class LearnedTrayPerception(Node):
             ):
                 # Nothing within the survey's association radius of the target is published
                 # until its verdict is: the survey would take a neighbour's observation for it.
+                continue
+            if station_target is not None and (
+                entry[1].source_object_id == station_target.handle
+                or math.hypot(
+                    entry[0].centre_world[0] - station_target.x,
+                    entry[0].centre_world[1] - station_target.y,
+                )
+                <= hold
+            ):
+                # The station's product is the station cycle's to read, not a bystander to ingest.
                 continue
             if not self._ingestible(entry):
                 continue
@@ -420,8 +593,97 @@ class LearnedTrayPerception(Node):
             mapping.PRODUCT_CLASS_LARGE_BOTTLE,
         )
 
+    # ------------------------------------------------------------------ station diagnostics
+    def _station_dump(
+        self,
+        target: _Target,
+        camera,
+        close,
+        settled: bool,
+        stage: str,
+        reason: str = "",
+        chosen_entry=None,
+        request_dump=None,
+    ):
+        """
+        Write one diagnostic record of a station look (CMB-126; a no-op without a dump dir).
+
+        ``stage`` "waiting" records why the look has not been served yet (throttled); "served"
+        records the exact frame and crop the ladder is about to read.
+        """
+        if not self._station_dump_dir:
+            return None
+        now = time.monotonic()
+        if stage == "waiting":
+            if self._station_dump_frames >= STATION_DUMP_MAX_RECORDS or (
+                now - self._station_dump_last < STATION_DUMP_INTERVAL_S
+            ):
+                return None
+            self._station_dump_last = now
+        self._station_dump_frames += 1
+        intrinsics = {
+            "fx": camera.fx,
+            "fy": camera.fy,
+            "cx": camera.cx,
+            "cy": camera.cy,
+        }
+        candidates = [
+            station_dump.candidate_record(
+                proposal, handle, distance, intrinsics, camera.pose_world
+            )
+            for proposal, handle, distance in close
+        ]
+        chosen = None
+        if chosen_entry is not None:
+            chosen = station_dump.candidate_record(
+                chosen_entry[0], chosen_entry[1], chosen_entry[2], intrinsics, camera.pose_world
+            )
+        record = station_dump.look_record(
+            stage=stage,
+            handle=target.handle,
+            target_xyz=(target.x, target.y, target.z),
+            claim_radius_m=target.radius_m,
+            look_budget=target.look_budget,
+            pad=self._station_surface,
+            camera_pose_world=camera.pose_world,
+            intr=intrinsics,
+            image_shape=(int(camera.height), int(camera.width)),
+            settled=settled,
+            reason=reason,
+            candidates=candidates,
+            chosen=chosen,
+            crop=None if request_dump is None else request_dump.get("crop"),
+        )
+        name = f"look_{self._station_look_seq:02d}_{self._station_dump_frames:02d}"
+        station_dump.write_record(
+            self._station_dump_dir,
+            name,
+            record,
+            full_rgb=None if request_dump is None else request_dump.get("full_rgb"),
+            crop_rgb=None if request_dump is None else request_dump.get("crop_rgb"),
+        )
+        if request_dump is not None:
+            request_dump.pop("full_rgb", None)
+            request_dump.pop("crop_rgb", None)
+            request_dump["record"] = record
+        if stage == "served":
+            target.dump_name = name
+            target.dump_record = record
+        self.get_logger().info(
+            f"station look dumped as {name}"
+            + (
+                ""
+                if chosen is None
+                else f" (u={chosen['u']}, v={chosen['v']}, depth={chosen['depth_m']} m)"
+            )
+        )
+        return request_dump if request_dump is not None else record
+
     # ------------------------------------------------------------------ identity
     def _serve_target(self, colour, camera, close, settled, depth_message) -> None:
+        if self._station_target is not None and self._station_target.state != "done":
+            self._serve_station(colour, camera, close, settled, depth_message)
+            return
         target = self._target
         if target is None or target.state == "done":
             return
@@ -515,26 +777,268 @@ class LearnedTrayPerception(Node):
                 if target.published >= 2:
                     target.state = "done"
 
-    def _request(self, colour, camera, proposal, handle, distance, cached):
-        rgb = np.frombuffer(colour.data, dtype=np.uint8).reshape(colour.height, colour.width, -1)
-        if colour.encoding == "bgr8":
-            rgb = rgb[..., ::-1]
+    def _serve_station(self, colour, camera, close, settled, depth_message) -> None:
+        """
+        One station look: the announced handle at the pad, re-opened and asked with its budget.
+
+        Unlike the tray target, the handle is given rather than assigned from the nearest
+        proposal, and a cached final verdict does not short-circuit the ask: the cycle exists to
+        read the product again after a turn. The look rides whatever pose the arm is in, so it is
+        served only when the crop the ladder would read fits inside the image; a fragment is
+        refused with its numbers rather than spent on the ladder (CMB-126, LOOK-DIAGNOSIS.md).
+        """
+        target = self._station_target
+        if target is None or target.state == "done":
+            return
+        if time.monotonic() - target.received > float(
+            self.get_parameter("target_max_age_s").value
+        ):
+            target.state = "done"
+            self.get_logger().warning(
+                f"station target {target.handle} expired after "
+                f"{float(self.get_parameter('target_max_age_s').value):.0f}s"
+            )
+            return
+        radius = (
+            target.radius_m
+            if target.radius_m > 0.0
+            else float(self.get_parameter("target_radius_m").value)
+        )
+        if target.state == "waiting":
+            if not settled:
+                self.get_logger().info(
+                    "station target waits: the camera has not settled", throttle_duration_sec=5.0
+                )
+                self._station_dump(
+                    target, camera, close, settled, "waiting", reason="camera not settled"
+                )
+                return
+            entry = next(
+                (e for e in close if e[1].source_object_id == target.handle),
+                None,
+            )
+            if entry is None:
+                self.get_logger().info(
+                    f"station target waits: {target.handle} is not proposed at the pad "
+                    f"({len(close)} close)",
+                    throttle_duration_sec=5.0,
+                )
+                self._station_dump(
+                    target,
+                    camera,
+                    close,
+                    settled,
+                    "waiting",
+                    reason=f"{target.handle} is not proposed at the pad",
+                )
+                return
+            offset = math.hypot(
+                entry[0].centre_world[0] - target.x, entry[0].centre_world[1] - target.y
+            )
+            if offset > radius:
+                self.get_logger().info(
+                    f"station target waits: {target.handle} is {offset:.3f} m from the pad point",
+                    throttle_duration_sec=5.0,
+                )
+                self._station_dump(
+                    target,
+                    camera,
+                    close,
+                    settled,
+                    "waiting",
+                    chosen_entry=entry,
+                    reason=f"proposal is {offset:.3f} m from the pad point (radius {radius:.3f})",
+                )
+                return
+            target.proposal = entry[0]
+            # The station look rides whatever pose the cycle leaves the arm in, so the product may
+            # not be in the frame at all (CMB-126: the set-down/release pose is a horizontal side
+            # grasp, which puts the can's centre 147 px above a 720 px image and hands the ladder
+            # its top face). A crop the image edge cuts is a fragment: refuse it here, say so with
+            # the numbers, and spend no look on it.
+            x, y, z = mapping.pose_of(entry[0])
+            projection = mapping.project_centre(
+                (x, y, z), camera.pose_world, camera.fx, camera.fy, camera.cx, camera.cy
+            )
+            if (
+                projection is not None
+                and target.refused_pose is not None
+                and station.same_view(target.refused_pose, camera.pose_world)
+            ):
+                self.get_logger().info(
+                    f"station target {target.handle} is still not framed from this viewpoint: "
+                    f"{target.refused_reason}",
+                    throttle_duration_sec=5.0,
+                )
+                return
+            if projection is not None:
+                radius_m = max(entry[0].radius_m, 0.02)
+                extent_m = max(2.0 * radius_m, entry[0].height_m)
+                fits, why = mapping.crop_fits(
+                    (projection[0], projection[1]),
+                    mapping.crop_side_px(extent_m, camera.fx, projection[2]),
+                    (int(camera.height), int(camera.width)),
+                )
+                if not fits:
+                    target.refused_pose = tuple(float(v) for v in camera.pose_world)
+                    target.refused_reason = why
+                    self.get_logger().warning(
+                        f"station look for {target.handle} refused: the station viewpoint does "
+                        f"not frame the product - {why}; no ladder call was spent (the cycle must "
+                        f"command a confirm viewpoint of the pad before the look)"
+                    )
+                    self._station_dump(
+                        target,
+                        camera,
+                        close,
+                        settled,
+                        "waiting",
+                        chosen_entry=entry,
+                        reason=f"not framed: {why}",
+                    )
+                    return
+            cached = self._verdicts.get(target.handle)
+            if not station.reopens_finished(
+                bool(cached is not None and cached.final), station=True
+            ):
+                target.result_fields = cached.fields
+                target.state = "pending"
+                return
+            if self._source == "ground_truth":
+                target.result_fields = mapping.ground_truth_identity(entry[1].sku)
+                target.state = "pending"
+                return
+            if not self._client.service_is_ready():
+                self.get_logger().warning("identity service not ready", throttle_duration_sec=5.0)
+                return
+            request_dump: dict | None = {} if self._station_dump_dir else None
+            request = self._request(
+                colour,
+                camera,
+                entry[0],
+                entry[1],
+                entry[2],
+                cached,
+                look_budget=target.look_budget,
+                dump=request_dump,
+            )
+            if request is None:
+                self.get_logger().warning(
+                    "crop too small for the station ladder; waiting for a closer view"
+                )
+                reason = (
+                    "crop refused"
+                    if request_dump is None
+                    else request_dump.get("reject", "crop refused")
+                )
+                self._station_dump(
+                    target, camera, close, settled, "waiting", chosen_entry=entry, reason=reason
+                )
+                return
+            if request_dump is not None:
+                self._station_dump(
+                    target,
+                    camera,
+                    close,
+                    settled,
+                    "served",
+                    chosen_entry=entry,
+                    request_dump=request_dump,
+                )
+            target.future = self._client.call_async(request)
+            target.sent = time.monotonic()
+            target.state = "pending"
+            self._stats.identify_calls += 1
+            return
+        if target.state == "pending":
+            if target.result_fields is None and target.future is not None:
+                if target.future.done():
+                    self._finish_identify(target)
+                elif time.monotonic() - target.sent > float(
+                    self.get_parameter("identify_timeout_s").value
+                ):
+                    target.result_fields = mapping.identity_from_reply(
+                        target.proposal, None, self._sku_map, self._config
+                    )
+                    self.get_logger().error("station identity service timed out")
+            if target.result_fields is not None:
+                entry = next((e for e in close if e[1].source_object_id == target.handle), None)
+                if entry is None:
+                    return
+                self._publish(
+                    self._confirm_pub,
+                    depth_message,
+                    entry,
+                    overview=False,
+                    override=target.result_fields,
+                )
+                target.published += 1
+                if target.published >= 2:
+                    target.state = "done"
+
+    def _request(
+        self, colour, camera, proposal, handle, distance, cached, look_budget=None, dump=None
+    ):
+        rgb = rgb_of(colour)
         x, y, z = mapping.pose_of(proposal)
-        rotation = camera.rotation()
-        local = rotation.T @ (np.array([x, y, z]) - np.array(camera.pose_world[:3]))
-        if local[2] <= 0.05:
+        projection = mapping.project_centre(
+            (x, y, z), camera.pose_world, camera.fx, camera.fy, camera.cx, camera.cy
+        )
+        if projection is None or projection[2] <= 0.05:
+            if dump is not None:
+                dump["reject"] = "proposal is behind the camera or inside the near clip"
             return None
-        u = camera.fx * local[0] / local[2] + camera.cx
-        v = camera.fy * local[1] / local[2] + camera.cy
+        u, v, depth_m = projection
         radius = max(proposal.radius_m, 0.02)
         extent = max(2.0 * radius, proposal.height_m)
         geometry = mapping.crop_geometry(
-            (u, v), float(local[2]), camera.fx, extent, radius, rgb.shape[:2]
+            (u, v), float(depth_m), camera.fx, extent, radius, rgb.shape[:2]
         )
         if geometry is None:
+            if dump is not None:
+                dump["reject"] = (
+                    f"crop_geometry refused at (u={u:.1f}, v={v:.1f}) depth "
+                    f"{float(depth_m):.3f} m extent {extent:.3f} m"
+                )
             return None
         (x0, y0, x1, y1), half_width = geometry
         crop = np.ascontiguousarray(rgb[y0:y1, x0:x1, :3])
+        if dump is not None:
+            side_px = mapping.crop_side_px(extent, camera.fx, depth_m)
+            dump.update(
+                {
+                    "u": round(float(u), 2),
+                    "v": round(float(v), 2),
+                    "depth_m": round(float(depth_m), 5),
+                    "radius_m": round(float(radius), 5),
+                    "extent_m": round(float(extent), 5),
+                    "crop": {
+                        "box": [int(x0), int(y0), int(x1), int(y1)],
+                        "side_px_requested": round(float(side_px), 1),
+                        "side_px_cut": [int(x1 - x0), int(y1 - y0)],
+                        "clipped": bool(
+                            x0 == 0 or y0 == 0 or x1 == rgb.shape[1] or y1 == rgb.shape[0]
+                        ),
+                        "half_width_px": round(float(half_width), 2),
+                        "image_shape": [int(rgb.shape[0]), int(rgb.shape[1])],
+                    },
+                    "crop_rgb": crop,
+                    "full_rgb": rgb,
+                    "request": {
+                        "object_key": handle.source_object_id,
+                        "reset": bool(
+                            cached is not None
+                            and math.hypot(cached.position[0] - x, cached.position[1] - y) > 0.04
+                        ),
+                        "max_relooks": -1
+                        if look_budget is None
+                        else station.max_relooks(look_budget),
+                        "camera_azimuth_deg": round(
+                            float(mapping.azimuth_deg(tuple(camera.pose_world[:2]), (x, y))), 3
+                        ),
+                    },
+                }
+            )
         dump_dir = str(self.get_parameter("crop_dump_dir").value)
         if dump_dir:
             import cv2  # noqa: PLC0415
@@ -558,7 +1062,7 @@ class LearnedTrayPerception(Node):
         request.camera_azimuth_deg = [
             float(mapping.azimuth_deg(tuple(camera.pose_world[:2]), (x, y)))
         ]
-        request.max_relooks = -1
+        request.max_relooks = -1 if look_budget is None else station.max_relooks(look_budget)
         return request
 
     def _finish_identify(self, target: _Target) -> None:
@@ -583,12 +1087,30 @@ class LearnedTrayPerception(Node):
                     "estimated_facing_deg",
                     "visible_face",
                     "facing_low_confidence",
+                    # The text rung's own numbers: the station gate needs them, and the log and
+                    # the dump are how a refused name is read back.
+                    "text_best_sku",
+                    "text_best_score",
+                    "text_margin",
+                    "text_matched",
+                    "shortlist",
                 )
             }
         except Exception as error:  # noqa: BLE001
             self.get_logger().error(f"identity call failed: {error!r}")
             reply = None
+        # CMB-126 wrong name: the station accepts a text name only on a whole-label read. The tray
+        # path keeps its calibrated policy (this is not called for it).
+        gate_refusal = ""
+        if target.station:
+            reply, gate_refusal = station.gate_named_reply(reply)
+            if gate_refusal:
+                self.get_logger().warning(f"{target.handle}: {gate_refusal}")
         fields = mapping.identity_from_reply(target.proposal, reply, self._sku_map, self._config)
+        if target.station:
+            # The look's own answer: marked so a consumer can tell it from the posed hint and from
+            # any periodic tray publish of the same handle (review B1).
+            fields = station.mark_station_verdict(fields)
         target.result_fields = fields
         status = int(reply["status"]) if reply else mapping.STATUS_UNKNOWN
         position = target.proposal.centre_world
@@ -604,6 +1126,18 @@ class LearnedTrayPerception(Node):
             f"reason={fields['identity_reason'][:80]!r} in {elapsed:.1f}s "
             f"guidance[{mapping.guidance_summary(reply)}]"
         )
+        if target.dump_record is not None and reply is not None:
+            verdict = {
+                key: (None if isinstance(value, float) and math.isnan(value) else value)
+                for key, value in reply.items()
+            }
+            verdict["latency_s"] = round(elapsed, 2)
+            verdict["identity_state"] = int(fields["identity_state"])
+            verdict["identity_reason"] = fields["identity_reason"]
+            if target.station:
+                verdict["station_gate"] = gate_refusal or "accepted"
+            station_dump.append_verdict(target.dump_record, verdict)
+            station_dump.write_record(self._station_dump_dir, target.dump_name, target.dump_record)
 
     # ------------------------------------------------------------------ output
     def _publish(self, publisher, depth_message, entry, *, overview: bool, override=None) -> None:

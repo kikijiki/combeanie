@@ -1,0 +1,55 @@
+# CMB-126: inspect a tray product on the fixed inspection station.
+#
+# The station is a passive pad at a known pose, always empty. The node places the product there,
+# then repeats: turn it one bounded step about its vertical axis (the shipped turn-replace motion,
+# |turn_deg| <= 45), set it back on the pad, release, retreat, take one confirm look with the
+# identity ladder, and read the verdict. It stops on a match or after a full turn (360 degrees,
+# at most 8 steps). If the turn is exhausted and discard_if_unmatched is true, it picks the
+# product up and drops it in the fixed discard box.
+#
+# The robot is the only actuator: the station and the box are passive. An unnamed product is never
+# placed in a lane. A failed read leaves the product on the station pad when discard_if_unmatched is
+# false, or drops it in the fixed box; a turn that fails after the grasp is put back where it stood
+# (the pad). Only a failed initial placement returns the product to where it was picked up (the
+# tray). A failed read never returns it to the tray, and the product is never left held.
+#
+# Resolve the product by its source id (for example sim:stock_gen_004_01). The station look, the
+# replaced announcement and the identity duty all key on that handle, so source_object_id is
+# required by this action even when object_id is also set. anchor_lane_id is the anchor-only lane
+# the turn-replace reservation needs; it is never credited with the product.
+
+string source_object_id
+uint64 object_id
+string anchor_lane_id
+# Drop the product in the discard box after a full turn with no match. False leaves it on the
+# station for the caller/human.
+bool discard_if_unmatched
+
+---
+
+uint8 OUTCOME_UNSET=0
+# Named; the product is standing on the station and the observation is fresh.
+uint8 OUTCOME_MATCH=1
+# A full turn was covered with no match; the product is still on the station.
+uint8 OUTCOME_EXHAUSTED=2
+# A full turn was covered and the product was dropped in the discard box.
+uint8 OUTCOME_DISCARDED=3
+# Refused or failed; the product is back on the tray or unchanged. detail says where.
+uint8 OUTCOME_ABORTED=4
+
+uint8 outcome
+string detail
+# The identified SKU when OUTCOME_MATCH, empty otherwise.
+string sku
+# Turn steps actually taken (0 when the first look matched without a turn).
+uint32 steps
+# Total absolute turn applied to the product, degrees.
+float32 accumulated_turn_deg
+# Looks that answered NOT_YET but were not named.
+uint32 pending_views
+
+---
+
+string state
+uint32 step
+float32 accumulated_turn_deg

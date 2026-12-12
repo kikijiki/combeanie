@@ -5,10 +5,22 @@
 """Handles, verdict mapping and crops of the learned tray duty (pure Python, no ROS, no model)."""
 
 import math
+from types import SimpleNamespace
 
+import numpy as np
 import pytest
-from restocker_perception.proposals.geometry import Proposal, ProposalConfig
-from restocker_perception.tray import mapping
+from restocker_perception.proposals.geometry import (
+    STATION_PAD_CENTER_WORLD_XYZ_M,
+    STATION_PAD_SIZE_XY_M,
+    CameraModel,
+    Proposal,
+    ProposalConfig,
+    SupportSurface,
+    propose,
+    station_surface,
+    tray_surface,
+)
+from restocker_perception.tray import mapping, station
 from restocker_perception.tray.handles import HandleAssigner, ManifestObject
 
 SKU_MAP = {
@@ -244,3 +256,590 @@ def test_a_small_future_gap_uses_the_newest_transform_and_a_large_one_does_not()
     # An image older than the newest transform takes the normal path.
     assert not mapping.within_future_gap(9.90, 10.00, 0.06)
     assert not mapping.within_future_gap(float("nan"), 10.0, 0.06)
+
+
+# --- inspection station (CMB-126) ---------------------------------------------------------------
+# The pad is the tray's second surface: same proposer, same handles, one confirm look at a time.
+# Everything here is pure (numpy and cv2 only, no ROS, no model).
+
+
+def _quaternion_from_matrix(m):
+    trace = m[0][0] + m[1][1] + m[2][2]
+    if trace > 0.0:
+        s = math.sqrt(trace + 1.0) * 2.0
+        return [
+            (m[2][1] - m[1][2]) / s,
+            (m[0][2] - m[2][0]) / s,
+            (m[1][0] - m[0][1]) / s,
+            0.25 * s,
+        ]
+    if m[0][0] > m[1][1] and m[0][0] > m[2][2]:
+        s = math.sqrt(1.0 + m[0][0] - m[1][1] - m[2][2]) * 2.0
+        return [
+            0.25 * s,
+            (m[0][1] + m[1][0]) / s,
+            (m[0][2] + m[2][0]) / s,
+            (m[2][1] - m[1][2]) / s,
+        ]
+    if m[1][1] > m[2][2]:
+        s = math.sqrt(1.0 + m[1][1] - m[0][0] - m[2][2]) * 2.0
+        return [
+            (m[0][1] + m[1][0]) / s,
+            0.25 * s,
+            (m[1][2] + m[2][1]) / s,
+            (m[0][2] - m[2][0]) / s,
+        ]
+    s = math.sqrt(1.0 + m[2][2] - m[0][0] - m[1][1]) * 2.0
+    return [
+        (m[0][2] + m[2][0]) / s,
+        (m[1][2] + m[2][1]) / s,
+        0.25 * s,
+        (m[1][0] - m[0][1]) / s,
+    ]
+
+
+def _look_at_optical(eye, target):
+    """Optical +Z on the boresight, +Y image-down, world +Z up in the image."""
+
+    def unit(v):
+        norm = math.sqrt(sum(c * c for c in v))
+        return [c / norm for c in v]
+
+    def cross(a, b):
+        return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+
+    boresight = unit([t - e for t, e in zip(target, eye, strict=True)])
+    down = [0.0, 0.0, -1.0]
+    along = sum(d * b for d, b in zip(down, boresight, strict=True))
+    perpendicular = unit([d - along * b for d, b in zip(down, boresight, strict=True)])
+    axis_x = unit(cross(perpendicular, boresight))
+    axis_y = cross(boresight, axis_x)
+    return _quaternion_from_matrix(
+        [[axis_x[row], axis_y[row], boresight[row]] for row in range(3)]
+    )
+
+
+def _render_flat_pad(
+    eye, aim, floor_z, products, width=640, height=480, fx=700.0, pose_world=None
+):
+    """
+    Z-depth of a flat plane and upright cylinders standing on it (analytic, no simulator).
+
+    ``pose_world`` overrides the look-at optical pose, so a test can render through a pose the
+    arm actually held (the station's set-down stance, whose roll a look-at construction cannot
+    express).
+    """
+    pose = (
+        tuple(float(v) for v in pose_world)
+        if pose_world is not None
+        else tuple([*eye, *_look_at_optical(eye, aim)])
+    )
+    camera = CameraModel(
+        fx,
+        fx,
+        width / 2.0,
+        height / 2.0,
+        width,
+        height,
+        pose,
+    )
+    rays, origin = camera.rays_world()
+    with np.errstate(divide="ignore", invalid="ignore"):
+        floor = (floor_z - origin[2]) / rays[..., 2]
+    depth = np.where((floor > 0.0) & np.isfinite(floor), floor, 0.0)
+    best = np.where(depth > 0.0, depth, np.inf)
+    for centre_x, centre_y, radius, height_m in products:
+        offset_x, offset_y = origin[0] - centre_x, origin[1] - centre_y
+        a = rays[..., 0] ** 2 + rays[..., 1] ** 2
+        b = 2.0 * (offset_x * rays[..., 0] + offset_y * rays[..., 1])
+        c = offset_x * offset_x + offset_y * offset_y - radius * radius
+        discriminant = b * b - 4.0 * a * c
+        root = np.sqrt(np.maximum(discriminant, 0.0))
+        side_t = np.where(
+            discriminant >= 0.0, (-b - root) / (2.0 * np.maximum(a, 1.0e-12)), np.inf
+        )
+        side_z = origin[2] + side_t * rays[..., 2]
+        side = (
+            np.isfinite(side_t)
+            & (side_t > 0.0)
+            & (side_z >= floor_z - 1.0e-9)
+            & (side_z <= floor_z + height_m + 1.0e-9)
+        )
+        top_t = (floor_z + height_m - origin[2]) / rays[..., 2]
+        top_x = origin[0] + top_t * rays[..., 0]
+        top_y = origin[1] + top_t * rays[..., 1]
+        top = (
+            (top_t > 0.0)
+            & np.isfinite(top_t)
+            & ((top_x - centre_x) ** 2 + (top_y - centre_y) ** 2 <= radius * radius)
+        )
+        hit = np.minimum(np.where(side, side_t, np.inf), np.where(top, top_t, np.inf))
+        best = np.where(np.isfinite(hit), np.minimum(best, hit), best)
+    return camera, np.where(np.isfinite(best), best, 0.0)
+
+
+def test_the_station_pad_yields_a_disc_proposal_from_a_synthetic_depth_image():
+    pytest.importorskip("cv2")
+    camera, depth = _render_flat_pad(
+        (-1.10, -0.55, 1.30),
+        (-1.10, -0.80, 0.87),
+        STATION_PAD_CENTER_WORLD_XYZ_M[2],
+        [(-1.10, -0.80, 0.033, 0.122)],
+    )
+    found = propose(depth, camera, [station_surface()])
+    assert len(found.proposals) == 1
+    proposal = found.proposals[0]
+    assert proposal.surface == "station" and proposal.kind == "disc"
+    assert proposal.catalogue_class == "can"
+    assert proposal.centre_world == pytest.approx((-1.10, -0.80), abs=0.004)
+    assert proposal.height_m == pytest.approx(0.122, abs=0.006)
+    assert proposal.top_z_m == pytest.approx(0.872, abs=0.006)
+
+
+def test_the_station_pad_is_a_second_surface_and_the_tray_surface_is_unchanged():
+    assert tray_surface() == SupportSurface(
+        "tray", (-0.68, 0.68), (-1.055, -0.545), 0.570, 0.0, 0.35
+    )
+    pad = station_surface()
+    assert pad.name == "station" and pad.floor_b == 0.0
+    assert pad.x_range == pytest.approx(
+        (
+            STATION_PAD_CENTER_WORLD_XYZ_M[0] - STATION_PAD_SIZE_XY_M[0] / 2.0,
+            STATION_PAD_CENTER_WORLD_XYZ_M[0] + STATION_PAD_SIZE_XY_M[0] / 2.0,
+        )
+    )
+    assert pad.y_range == pytest.approx(
+        (
+            STATION_PAD_CENTER_WORLD_XYZ_M[1] - STATION_PAD_SIZE_XY_M[1] / 2.0,
+            STATION_PAD_CENTER_WORLD_XYZ_M[1] + STATION_PAD_SIZE_XY_M[1] / 2.0,
+        )
+    )
+    assert pad.floor_a == STATION_PAD_CENTER_WORLD_XYZ_M[2]
+    # The pad is 0.30 x 0.30 at the pinned shelf-frame centre shifted into world.
+    assert STATION_PAD_SIZE_XY_M == (0.30, 0.30)
+    assert STATION_PAD_CENTER_WORLD_XYZ_M == (-1.10, -0.80, 0.75)
+
+
+def _station_message(
+    handle="sim:a",
+    placed=(-1.10, -0.80, 0.75),
+    tolerance=0.05,
+    budget=8.0,
+    final=False,
+):
+    return SimpleNamespace(
+        source_object_id=handle,
+        placed=SimpleNamespace(x=placed[0], y=placed[1], z=placed[2]),
+        placed_tolerance_m=tolerance,
+        expect_within_m=budget,
+        is_final=final,
+    )
+
+
+def test_a_station_target_claims_the_handle_at_the_pad():
+    target = station.target_from_message(_station_message(), default_budget=8)
+    assert target is not None
+    assert (target.x, target.y, target.z) == (-1.10, -0.80, 0.75)
+    assert target.handle == "sim:a" and target.look_budget == 8
+    assigner = HandleAssigner(_manifest())
+    # Carried 0.6 m across the cell: outside every radius around where it stood, so only the
+    # station announcement can claim it.
+    assert assigner.assign([(-1.101, -0.799)]) == [None]
+    assert assigner.expect_at(target.handle, (target.x, target.y), target.claim_radius_m)
+    out = assigner.assign([(-1.101, -0.799), (0.0, -0.88)])
+    assert [o.source_object_id for o in out] == ["sim:a", "sim:b"]
+    assert assigner.moving() == {}
+    # The reference followed it to the pad: the next look binds there without an announcement.
+    assert assigner.assign([(-1.10, -0.80)])[0].source_object_id == "sim:a"
+
+
+def test_a_station_target_without_a_handle_or_point_is_refused():
+    assert station.target_from_message(_station_message(handle="")) is None
+    broken = _station_message()
+    broken.placed.x = math.nan
+    assert station.target_from_message(broken) is None
+    # is_final is the station cycle's cancel, not a look.
+    assert station.target_from_message(_station_message(final=True)) is None
+
+
+def test_a_station_target_defaults_its_budget_and_claim_radius():
+    target = station.target_from_message(
+        _station_message(tolerance=0.0, budget=0.0),
+        default_budget=8,
+        default_claim_radius_m=0.03,
+    )
+    assert target.look_budget == 8 and target.claim_radius_m == 0.03
+    clamped = station.target_from_message(_station_message(budget=10_000.0))
+    assert clamped.look_budget == station.MAX_LOOK_BUDGET
+
+
+def test_a_finished_handle_is_reopened_at_the_station_and_kept_on_the_tray():
+    # The station re-asks whatever was cached: a turn happened, the verdict is stale.
+    assert station.reopens_finished(True, station=True)
+    assert station.reopens_finished(False, station=True)
+    # The tray path still short-circuits on a final verdict, exactly as before.
+    assert not station.reopens_finished(True, station=False)
+    assert station.reopens_finished(False, station=False)
+
+
+def test_the_station_budget_maps_to_the_ladder_relook_count():
+    # IdentifyObject counts looks after the first: eight looks is max_relooks = 7.
+    assert station.max_relooks(8) == 7
+    assert station.max_relooks(1) == 0
+    assert station.max_relooks(0) == 0
+    assert station.max_relooks(10_000) == 127
+
+
+# --- the station look's viewpoint (CMB-126) ---------------------------------------------------
+#
+# The pilot's nine station looks all answered "not yet". The dumps show why: the look rides the
+# set-down/release pose of the carry, a horizontal side grasp whose wrist camera points level, so
+# the can's centre lands 147 px above a 720-px frame and the crop the ladder reads is the can's
+# top face. These tests pin that geometry and the guard that refuses to read it.
+
+# The exact served look from runs/station-dump/look_01_02.json (place step, GEN-004 can).
+PILOT_VIEW_POSE = (-1.100, -0.576001, 0.973, 0.7071068, 0.0, -0.0, 0.7071068)
+PILOT_CAN_CENTRE = (-1.10016, -0.80032, 0.81086)
+PILOT_CAN_RADIUS_M = 0.03217
+PILOT_CAN_HEIGHT_M = 0.12186
+PILOT_FX = 702.0
+PILOT_IMAGE = (720, 1280)
+
+
+def test_the_pilot_station_view_projects_the_can_above_the_frame():
+    projection = mapping.project_centre(
+        PILOT_CAN_CENTRE, PILOT_VIEW_POSE, PILOT_FX, PILOT_FX, 640.0, 360.0
+    )
+    assert projection is not None
+    u, v, depth_m = projection
+    assert u == pytest.approx(639.5, abs=1.0)
+    assert v == pytest.approx(-146.6, abs=1.0)
+    assert depth_m == pytest.approx(0.2243, abs=0.002)
+    # The can is 0.122 m tall at 0.224 m with fx 702: 382 px, so only its top ~40 px are in view.
+    side_px = mapping.crop_side_px(PILOT_CAN_HEIGHT_M, PILOT_FX, depth_m)
+    assert side_px == pytest.approx(457.0, abs=1.0)
+    fits, why = mapping.crop_fits((u, v), side_px, PILOT_IMAGE)
+    assert not fits
+    assert "top" in why and "147" in why
+
+
+def test_the_pilot_station_view_frames_only_the_can_top_from_depth_alone():
+    # Not a proposal failure: the depth pipeline finds the can (the disc is 0.032 m at 0.28 m), and
+    # the look is refused, not misread.
+    pytest.importorskip("cv2")
+    camera, depth = _render_flat_pad(
+        (-1.100, -0.576, 0.973),
+        (-1.100, -0.800, 0.973),
+        STATION_PAD_CENTER_WORLD_XYZ_M[2],
+        [(*PILOT_CAN_CENTRE[:2], PILOT_CAN_RADIUS_M, PILOT_CAN_HEIGHT_M)],
+        width=PILOT_IMAGE[1],
+        height=PILOT_IMAGE[0],
+        fx=PILOT_FX,
+        pose_world=PILOT_VIEW_POSE,
+    )
+    found = propose(depth, camera, [station_surface()])
+    assert len(found.proposals) == 1
+    proposal = found.proposals[0]
+    u, v, depth_m = mapping.project_centre(
+        mapping.pose_of(proposal), camera.pose_world, camera.fx, camera.fy, camera.cx, camera.cy
+    )
+    assert v < 0.0  # the product's centre is above the top edge of the image
+    side_px = mapping.crop_side_px(
+        max(2.0 * proposal.radius_m, proposal.height_m), camera.fx, depth_m
+    )
+    fits, why = mapping.crop_fits((u, v), side_px, PILOT_IMAGE)
+    assert not fits and "leaves the top edge" in why
+
+
+def test_a_confirm_viewpoint_at_the_pad_frames_the_whole_can():
+    # 36 degrees above the pad at 0.30 m: the elevation the CMB-117 close-view study found reads
+    # this can. The crop then fits and the can is entirely inside it.
+    pytest.importorskip("cv2")
+    centre = PILOT_CAN_CENTRE
+    eye = (
+        centre[0],
+        centre[1] + 0.30 * math.cos(math.radians(36.0)),
+        centre[2] + 0.30 * math.sin(math.radians(36.0)),
+    )
+    camera, depth = _render_flat_pad(
+        eye,
+        centre,
+        STATION_PAD_CENTER_WORLD_XYZ_M[2],
+        [(*centre[:2], PILOT_CAN_RADIUS_M, PILOT_CAN_HEIGHT_M)],
+        width=PILOT_IMAGE[1],
+        height=PILOT_IMAGE[0],
+        fx=PILOT_FX,
+    )
+    found = propose(depth, camera, [station_surface()])
+    assert len(found.proposals) == 1
+    proposal = found.proposals[0]
+    u, v, depth_m = mapping.project_centre(
+        mapping.pose_of(proposal), camera.pose_world, camera.fx, camera.fy, camera.cx, camera.cy
+    )
+    side_px = mapping.crop_side_px(
+        max(2.0 * proposal.radius_m, proposal.height_m), camera.fx, depth_m
+    )
+    fits, why = mapping.crop_fits((u, v), side_px, PILOT_IMAGE)
+    assert fits, why
+    # Both ends of the can project inside the image with the crop's own margin.
+    half = side_px / 2.0
+    for dz in (-PILOT_CAN_HEIGHT_M / 2.0, PILOT_CAN_HEIGHT_M / 2.0):
+        _, end_v, _ = mapping.project_centre(
+            (centre[0], centre[1], centre[2] + dz),
+            camera.pose_world,
+            camera.fx,
+            camera.fy,
+            camera.cx,
+            camera.cy,
+        )
+        assert abs(end_v - v) < half
+
+
+def test_a_look_refused_from_one_view_is_not_retried_until_the_arm_moves():
+    assert station.same_view(PILOT_VIEW_POSE, PILOT_VIEW_POSE)
+    nudged = list(PILOT_VIEW_POSE)
+    nudged[1] += 0.002
+    assert station.same_view(PILOT_VIEW_POSE, tuple(nudged))
+    # The release pose and the retreat pose of the pilot are different viewpoints.
+    retreat = (-1.258385, -0.641604, 0.973, 0.653281, 0.270598, 0.270598, 0.653281)
+    assert not station.same_view(PILOT_VIEW_POSE, retreat)
+
+
+# --- the station's name gate (CMB-126 wrong name) --------------------------------------------
+#
+# A GEN-008 bottle (unregistered, the registered GEN-007's look-alike) was named GEN-007 from the
+# brand and kind band alone: the flavour that separates the twins was not read and, being no
+# registered product's word, contradicted nothing. The station now accepts a text name only when
+# the look read the named product's whole label.
+
+GEN007_REPLY = {
+    "status": 0,
+    "sidecar_available": True,
+    "has_sku": True,
+    "sku": "2000000000077",
+    "rung": "text",
+    "reason": "label text with margin",
+    "look_index": 0,
+    "has_turn": True,
+    "suggested_turn_deg": 45.0,
+    "text_best_sku": "2000000000077",
+    "text_best_score": 0.5292215943336487,
+    "text_margin": 0.293832391500473,
+    "text_matched": ["daltara", "tea"],
+}
+WHOLE_LABEL_REPLY = {
+    **GEN007_REPLY,
+    # 2000000000015 is the can this test module's SKU_MAP carries (GEN-001).
+    "sku": "2000000000015",
+    "text_best_sku": "2000000000015",
+    "text_best_score": 1.0,
+    "text_margin": 0.3333333432674408,
+    "text_matched": ["fennlo", "mint", "sparkling"],
+}
+
+
+def test_a_partial_label_read_is_not_a_station_name():
+    # The exact reply of the GEN-008 look: brand and kind read, the flavour missing.
+    gated, refusal = station.gate_named_reply(dict(GEN007_REPLY))
+    assert refusal and "partial label read" in refusal
+    assert gated["status"] == 1 and not gated["has_sku"] and gated["sku"] == ""
+    assert gated["rung"] == ""
+    # The turn guidance survives, so the cycle looks at another face instead of giving up.
+    assert gated["has_turn"] and gated["suggested_turn_deg"] == 45.0
+    assert gated["look_index"] == 0
+    # And the observation the world state would see carries no SKU at all.
+    fields = mapping.identity_from_reply(
+        _proposal(kind="disc", cls="small_bottle", radius=0.034, height=0.2, centre=(-1.1, -0.8)),
+        gated,
+        SKU_MAP,
+    )
+    assert fields["identity_state"] == mapping.IDENTITY_NOT_ASSESSED
+    assert not fields["has_sku"] and fields["sku"] == ""
+    assert "partial label read" in fields["identity_reason"]
+
+
+def test_a_whole_label_read_is_a_station_name():
+    gated, refusal = station.gate_named_reply(dict(WHOLE_LABEL_REPLY))
+    assert refusal == "" and gated == WHOLE_LABEL_REPLY
+    fields = mapping.identity_from_reply(
+        _proposal(kind="disc", cls="can", radius=0.033, height=0.122), gated, SKU_MAP
+    )
+    assert fields["identity_state"] == mapping.IDENTITY_IDENTIFIED
+    assert fields["sku"] == "GEN-001"
+
+
+def test_a_barcode_name_stands_and_other_statuses_pass_through():
+    barcode = {**GEN007_REPLY, "rung": "barcode", "text_best_score": 0.0}
+    gated, refusal = station.gate_named_reply(dict(barcode))
+    assert refusal == "" and gated["has_sku"]
+    for status in (1, 2, 3):
+        reply = {**GEN007_REPLY, "status": status, "has_sku": False, "sku": ""}
+        gated, refusal = station.gate_named_reply(dict(reply))
+        assert refusal == "" and gated["status"] == status
+    assert station.gate_named_reply(None) == (None, "")
+
+
+def test_the_gate_needs_a_whole_label_not_a_better_margin():
+    # A margin above the ladder's own floor does not make a partial read a name: the twin shares
+    # every word the reader did read.
+    reply = {**GEN007_REPLY, "text_margin": 0.9}
+    gated, refusal = station.gate_named_reply(dict(reply))
+    assert refusal and gated["status"] == 1
+    # A score just shy of the whole label is still a partial read.
+    shy = {**GEN007_REPLY, "text_best_score": 0.999}
+    assert station.gate_named_reply(dict(shy))[1]
+
+
+# --- the station look's two observations (review B1) -----------------------------------------
+#
+# A station target makes the duty announce the pad pose (the station node's world-state gate waits
+# on it). That announcement used to republish the tray's last confirm, so the station node could
+# accept the tray's stale needs_human/not_yet as the look's answer. The hint now carries no
+# identity and is marked; the look's answer comes from a fresh identify call and is marked too.
+
+
+def _stale_tray_observation():
+    """Return the last tray confirm of an unnamed front, as the duty cached it (948's)."""
+    return SimpleNamespace(
+        header=SimpleNamespace(stamp=SimpleNamespace(sec=10, nanosec=0), frame_id="world"),
+        pose=SimpleNamespace(
+            pose=SimpleNamespace(
+                position=SimpleNamespace(x=-0.206, y=-0.681, z=0.631),
+                orientation=SimpleNamespace(x=0.0, y=0.0, z=0.0, w=1.0),
+            ),
+            covariance=[0.0] * 36,
+        ),
+        source_object_id="sim:stock_gen_004_01",
+        product_class=mapping.PRODUCT_CLASS_CAN,
+        orientation=mapping.ORIENTATION_UPRIGHT,
+        confidence=0.9,
+        status=1,
+        has_sku=False,
+        sku="",
+        identity_state=mapping.IDENTITY_UNKNOWN_PRODUCT,
+        identity_evidence_kinds=[],
+        identity_evidence_scores=[],
+        identity_reason="needs_human: label budget spent",
+        backend_name="wrist_rgbd_tray_confirm",
+        backend_version="learned-1.0.0",
+    )
+
+
+def test_a_placed_hint_carries_the_pad_pose_and_no_tray_verdict():
+    stale = _stale_tray_observation()
+    hint = station.placed_hint(stale, -1.100, -0.800, 0.811)
+    # The pad pose moves; everything the projection needs is kept.
+    assert (hint.pose.pose.position.x, hint.pose.pose.position.y) == (-1.100, -0.800)
+    assert hint.pose.pose.position.z == pytest.approx(0.811)
+    # The tray z (0.631) never survives: a can on the pad is centred at 0.811, not at the tray.
+    assert hint.pose.pose.position.z != pytest.approx(stale.pose.pose.position.z)
+    assert hint.product_class == stale.product_class and hint.confidence == stale.confidence
+    # The tray verdict is gone: no SKU, no unknown-product claim, no needs_human text.
+    assert hint.has_sku is False and hint.sku == ""
+    assert hint.identity_state == mapping.IDENTITY_NOT_ASSESSED
+    assert hint.identity_evidence_kinds == [station.PLACED_HINT_KIND]
+    assert hint.identity_evidence_scores == [0.0]
+    assert "needs" not in hint.identity_reason
+    # And the reference filter a station consumer uses rejects it outright.
+    assert not station.is_station_verdict(
+        hint.identity_evidence_kinds, hint.identity_evidence_scores
+    )
+
+
+def test_a_fresh_station_identify_is_marked_and_accepted():
+    from restocker_perception.identity.scripted_service import scripted_reply  # noqa: PLC0415
+
+    # The scripted ladder's identified answer for the second look of GEN-001.
+    reply = scripted_reply(
+        1, "GEN-001", {"GEN-001": "2000000000015"}, pending_looks=1, left_to_human=False
+    )
+    fields = mapping.identity_from_reply(
+        _proposal(kind="disc", cls="can"),
+        reply,
+        {"2000000000015": mapping.SkuInfo("GEN-001", "cylinder", 0.033, 0.122)},
+    )
+    marked = station.mark_station_verdict(fields)
+    assert marked["identity_evidence_kinds"][0] == station.STATION_LOOK_KIND
+    assert marked["identity_evidence_scores"][0] == 1.0
+    assert marked["sku"] == "GEN-001" and marked["has_sku"]
+    assert station.is_station_verdict(
+        marked["identity_evidence_kinds"], marked["identity_evidence_scores"]
+    )
+
+
+def test_the_stale_tray_verdict_cannot_answer_a_station_look():
+    # The sequence the campaign hit: tray verdict cached -> station target -> hint published.
+    stale = _stale_tray_observation()
+    hint = station.placed_hint(stale, -1.100, -0.800, 0.811)
+    assert not station.is_station_verdict(hint.identity_evidence_kinds)
+    # Then the look's own identify answer (scripted: pending once, then named) is an answer.
+    from restocker_perception.identity.scripted_service import scripted_reply  # noqa: PLC0415
+
+    pending = scripted_reply(0, "GEN-001", {"GEN-001": "2000000000015"}, 1, False)
+    pending_fields = station.mark_station_verdict(
+        mapping.identity_from_reply(
+            _proposal(kind="disc", cls="can"),
+            pending,
+            {"2000000000015": mapping.SkuInfo("GEN-001", "cylinder", 0.033, 0.122)},
+        )
+    )
+    assert station.is_station_verdict(pending_fields["identity_evidence_kinds"])
+    # "turn and look again", not a name
+    assert pending_fields["identity_state"] == mapping.IDENTITY_NOT_ASSESSED
+
+
+def test_a_gated_partial_read_is_still_the_station_looks_answer():
+    # The whole-label gate demotes the name, and the demoted verdict is marked: the station
+    # turns on a real answer rather than consuming a hint or timing out.
+    gated, refusal = station.gate_named_reply(dict(GEN007_REPLY))
+    assert refusal
+    fields = station.mark_station_verdict(
+        mapping.identity_from_reply(
+            _proposal(kind="disc", cls="small_bottle", radius=0.034, height=0.2), gated, SKU_MAP
+        )
+    )
+    assert station.is_station_verdict(fields["identity_evidence_kinds"])
+    assert fields["identity_state"] == mapping.IDENTITY_NOT_ASSESSED and not fields["has_sku"]
+
+
+def test_the_station_target_announces_a_hint_and_cancels_its_claim():
+    # Source-level guard for review B1: the station target must not go through the tray announce
+    # path, and a cancelled target must release the assigner's claim like the replace path does.
+    from pathlib import Path  # noqa: PLC0415
+
+    source = (
+        Path(__file__).resolve().parent.parent / "restocker_perception" / "tray" / "node.py"
+    ).read_text()
+    start = source.index("def _on_station_target")
+    end = source.index("def _on_replaced")
+    body = source[start:end]
+    assert "_announce_station_hint(" in body
+    assert "_announce_placed(" not in body
+    final = body.split("if message.is_final", 1)[1]
+    assert "settle_move(" in final
+
+
+def test_a_station_target_for_a_can_announces_the_pad_z_not_the_tray_z():
+    # The live rerun announced the tray z (0.631) for a can whose pad centre is 0.811, so the
+    # world-state gate and the discard source envelope saw a tray product embedded in the pad.
+    stale = _stale_tray_observation()  # a can at the tray, centre z 0.631
+    assert stale.pose.pose.position.z == pytest.approx(0.631)
+    message = _station_message(
+        handle=stale.source_object_id, placed=(-1.100, -0.800, 0.811), tolerance=0.05, budget=8.0
+    )
+    hint = station.station_hint_for(stale, message, tray_floor_z=0.570, pad_floor_z=0.750)
+    assert (hint.pose.pose.position.x, hint.pose.pose.position.y) == (-1.100, -0.800)
+    assert hint.pose.pose.position.z == pytest.approx(0.811)  # the target's own pad centre
+    assert hint.identity_evidence_kinds == [station.PLACED_HINT_KIND]
+    assert hint.has_sku is False and hint.sku == ""
+    # A producer that leaves the target z unset still gets the pad: the can's 0.061 m above the
+    # tray floor is carried onto the pad floor.
+    for unset in (0.0, math.nan):
+        fallback = station.station_hint_for(
+            stale,
+            _station_message(placed=(-1.100, -0.800, unset)),
+            tray_floor_z=0.570,
+            pad_floor_z=0.750,
+        )
+        assert fallback.pose.pose.position.z == pytest.approx(0.811, abs=0.001)
+    assert station.announced_centre_z(math.nan, math.nan, 0.570, 0.750) == pytest.approx(0.750)

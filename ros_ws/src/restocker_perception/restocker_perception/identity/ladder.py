@@ -431,6 +431,18 @@ class LadderEngine:
             return None
         return self.index.match(np.concatenate(stack), scoring=self.config.scoring)
 
+    def _flavour_word_read(self, product_id: str, matched: Sequence[str]) -> bool:
+        """
+        Whether the look read the catalogue text's flavour word (the label's second word).
+
+        Every generated label is brand, flavour, kind ("Talanova", "Lemon", "Soda"; "Daltara",
+        "Grape", "Iced", "Tea"), so the second word is the one that tells a look-alike apart.
+        """
+        words = self.text_index.words_of(product_id)
+        if len(words) < 2:
+            return True
+        return words[1].casefold() in {word.casefold() for word in matched}
+
     def decide(
         self,
         state: ObjectState,
@@ -439,6 +451,7 @@ class LadderEngine:
         guided: bool = True,
         relooks_left: int | None = None,
         escalated_looks: Collection[int] | None = None,
+        require_flavour: bool = False,
     ) -> LadderResult:
         """Decide after the looks in ``state``.
 
@@ -447,7 +460,10 @@ class LadderEngine:
         ablation that shows what the guidance is worth); ``relooks_left`` (default: what the
         budget leaves after ``len(state.looks) - 1`` looks) of zero turns "not yet" into "needs
         a human"; ``escalated_looks`` names the looks whose escalation tokens count (default:
-        every look that was escalated).
+        every look that was escalated); ``require_flavour`` accepts a text name only when the
+        look read the label's flavour word (the station's rule, CMB-126: the look-alike twins in
+        the catalogue differ in the flavour, and an unregistered twin's flavour is no registered
+        product's word, so a name on the shared brand/kind alone cannot be safe).
         """
         use_barcode = self.barcode_enabled if barcode is None else barcode
         look = len(state.looks) - 1
@@ -517,7 +533,11 @@ class LadderEngine:
                     )
         # Rung 2: the label text, with a margin, inside the embedding shortlist.
         named = self.config.text.names(text_match)
-        if named is not None and named.product_id in shortlist:
+        if (
+            named is not None
+            and named.product_id in shortlist
+            and (not require_flavour or self._flavour_word_read(named.product_id, named.matched))
+        ):
             cheap = self.config.text.names(self.text_index.score(state.tokens_with(())))
             rung = (
                 RUNG_TEXT
@@ -529,7 +549,12 @@ class LadderEngine:
         if relooks_left <= 0:
             return result(NEEDS_HUMAN, None, None, "look budget spent, nothing named the product")
         guidance = self.guide(state, text_match, match, guided=guided)
-        return result(NOT_YET, None, None, "no rung named the product", guidance=guidance)
+        reason = (
+            "no rung named the product"
+            if not (require_flavour and named is not None)
+            else "the flavour word that names the product was not read"
+        )
+        return result(NOT_YET, None, None, reason, guidance=guidance)
 
     def decide_escalating(
         self,

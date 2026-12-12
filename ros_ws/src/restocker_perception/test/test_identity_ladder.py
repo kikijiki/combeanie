@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from ladder_support import (  # noqa: E402,I100,I101
     MELON,
     MINT,
+    PINEAPPLE,
     STRINGS,
     UNREGISTERED_VALID,
     crop,
@@ -45,7 +46,6 @@ from restocker_perception.identity.textreader import (  # noqa: E402
     object_band,
 )
 from restocker_perception.registry import render as rd  # noqa: E402
-
 
 # --- label text -------------------------------------------------------------------------------
 
@@ -180,6 +180,7 @@ def test_a_registered_panorama_has_one_column_per_degree():
 @pytest.fixture
 def registry(tmp_path):
     return make_registry(tmp_path)
+
 
 def test_text_the_named_product_does_not_print_is_a_contradiction_and_blocks_the_name():
     # An unregistered "Daltara Coconut Iced Tea" next to a registered "Daltara Grape Iced Tea":
@@ -337,3 +338,40 @@ def test_text_seen_off_centre_is_centred_by_turning_against_its_azimuth(registry
     assert eng._servo(look_record, facing) is None
     look_record.sightings = []
     assert eng._servo(look_record, facing) is None
+
+
+# --- the station's flavour rule (CMB-126 B14) -------------------------------------------------
+#
+# A station request may name a product only when the look read its flavour word: the catalogue's
+# registered look-alike twins differ in the flavour, and an unregistered twin's flavour is no
+# registered product's word, so a name on the shared brand/kind alone cannot be safe (GEN-008 was
+# named GEN-007 on "daltara"+"tea"). The tray path keeps the calibrated policy.
+
+
+def test_a_station_name_needs_the_flavour_word_not_just_brand_and_kind(registry):
+    # "Talanova" + "Soda" is Pineapple's brand and kind, with the flavour missing: the margin over
+    # the other products clears the policy, so only the station rule can refuse it.
+    eng = engine(registry, {1: ["Talanova", "Soda"]}, shortlist_rank=4)
+    state = state_of(look(eng, [1]))
+    tray = eng.decide(state, barcode=False)
+    assert tray.status == IDENTIFIED and tray.sku == PINEAPPLE  # the calibrated policy names it
+    station = eng.decide(state, barcode=False, require_flavour=True)
+    assert station.status == NOT_YET and station.sku is None
+    assert "flavour" in station.reason
+    # The guidance survives, so the sweep turns to another face instead of giving up.
+    assert station.guidance is not None
+
+
+def test_a_station_name_with_the_flavour_read_is_accepted(registry):
+    # The back panel of a can: brand and flavour, the kind word not visible.
+    eng = engine(registry, {1: ["Talanova", "Pineapple"]}, shortlist_rank=4)
+    state = state_of(look(eng, [1]))
+    result = eng.decide(state, barcode=False, require_flavour=True)
+    assert result.status == IDENTIFIED and result.sku == PINEAPPLE
+
+
+def test_the_station_rule_reads_the_flavour_position_of_the_label(registry):
+    eng = engine(registry, {}, shortlist_rank=4)
+    assert eng._flavour_word_read(MINT, ("Fennlo", "Mint"))
+    assert eng._flavour_word_read(MINT, ("Mint",))
+    assert not eng._flavour_word_read(MINT, ("Fennlo", "Sparkling"))

@@ -198,9 +198,15 @@ def test_node_retries_a_not_retracked_place_once() -> None:
     assert "pad_gate_failed" in source
     assert "OUTCOME_REPLACED_NOT_RETRACKED" in source
     assert "retrying the place once" in source
-    # The retry is gated by the not-retracked outcome and the failed pad gate; the look is never
-    # taken without a passing gate.
-    assert "confirm_pad_world_state" in source
+    assert "announce_and_gate" in source
+    # B15: the gate/re-announce retry is decided before the first look, independent of whether
+    # station_look later fails at the confirm leg or times out with no observation.
+    block_start = source.index("// B12/B15:")
+    first_look = source.index("LookResult look_result = station_look(")
+    block = source[block_start:first_look]
+    assert "place_retry_allowed" in block
+    assert "publish_station_target(" in block
+    assert "confirm_pad_world_state(" in block
 
 
 def test_node_finalizes_the_station_target() -> None:

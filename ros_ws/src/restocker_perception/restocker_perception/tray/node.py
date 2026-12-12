@@ -111,8 +111,8 @@ class _Target:
     # and why, so the same view is not judged again until the arm moves.
     refused_pose: tuple[float, ...] | None = None
     refused_reason: str = ""
-    # Station look only: the station gate applies to this verdict (a name must read the whole
-    # label), and the tray path's calibrated policy is left alone.
+    # Station look only: the station gate applies to this verdict (the flavour-word rule), the
+    # ladder state starts fresh per face, and the tray path's calibrated policy is left alone.
     station: bool = False
     # Station diagnostic dump (off by default): the served look's record and file stem, so the
     # verdict can be appended to the same record once the ladder answers.
@@ -921,6 +921,7 @@ class LearnedTrayPerception(Node):
                 cached,
                 look_budget=target.look_budget,
                 dump=request_dump,
+                force_reset=True,
             )
             if request is None:
                 self.get_logger().warning(
@@ -977,7 +978,16 @@ class LearnedTrayPerception(Node):
                     target.state = "done"
 
     def _request(
-        self, colour, camera, proposal, handle, distance, cached, look_budget=None, dump=None
+        self,
+        colour,
+        camera,
+        proposal,
+        handle,
+        distance,
+        cached,
+        look_budget=None,
+        dump=None,
+        force_reset=False,
     ):
         rgb = rgb_of(colour)
         x, y, z = mapping.pose_of(proposal)
@@ -1056,7 +1066,10 @@ class LearnedTrayPerception(Node):
             cached is not None
             and math.hypot(cached.position[0] - x, cached.position[1] - y) > 0.04
         )
-        request.reset = bool(moved)
+        # A station look is its own face: it starts a fresh ladder state, so an earlier face's
+        # tokens (a misread that contradicts this product, CMB-126 B14) cannot suppress this one.
+        # The tray keeps its accumulating state and its move-test reset.
+        request.reset = bool(force_reset or moved)
         request.crops = [image]
         request.half_width_px = [float(half_width)]
         request.camera_azimuth_deg = [
@@ -1099,13 +1112,13 @@ class LearnedTrayPerception(Node):
         except Exception as error:  # noqa: BLE001
             self.get_logger().error(f"identity call failed: {error!r}")
             reply = None
-        # CMB-126 wrong name: the station accepts a text name only on a whole-label read. The tray
-        # path keeps its calibrated policy (this is not called for it).
-        gate_refusal = ""
+        # CMB-126: the ladder refuses a station name that did not read the flavour word; this only
+        # audits the reply for the log and the dump (the tray path's policy is untouched).
+        gate_note = ""
         if target.station:
-            reply, gate_refusal = station.gate_named_reply(reply)
-            if gate_refusal:
-                self.get_logger().warning(f"{target.handle}: {gate_refusal}")
+            reply, gate_note = station.gate_named_reply(reply)
+            if gate_note:
+                self.get_logger().info(f"{target.handle}: {gate_note}")
         fields = mapping.identity_from_reply(target.proposal, reply, self._sku_map, self._config)
         if target.station:
             # The look's own answer: marked so a consumer can tell it from the posed hint and from
@@ -1135,7 +1148,10 @@ class LearnedTrayPerception(Node):
             verdict["identity_state"] = int(fields["identity_state"])
             verdict["identity_reason"] = fields["identity_reason"]
             if target.station:
-                verdict["station_gate"] = gate_refusal or "accepted"
+                verdict["station_gate"] = gate_note or "accepted"
+                # A station look resets the ladder state, so look_index 0 means this name came
+                # from one face alone (CMB-126 B14).
+                verdict["station_single_face"] = int(reply.get("look_index", 0)) == 0
             station_dump.append_verdict(target.dump_record, verdict)
             station_dump.write_record(self._station_dump_dir, target.dump_name, target.dump_record)
 

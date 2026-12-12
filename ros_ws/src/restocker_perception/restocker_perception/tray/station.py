@@ -19,11 +19,14 @@
 #                      configured station budget.
 #   is_final           true cancels the pending station target (the station cycle aborted)
 #
-# The station cycle publishes one message per look. A finished handle (a cached verdict that is
-# final) is re-opened: the ladder service drops a key when it answers finally, so the next ask is
-# a clean sweep. ``max_relooks`` on IdentifyObject counts looks *after* the first, hence one less
-# than the look budget: publish the whole sweep's budget (8) on every step, not the looks that are
-# left, or the ladder's budget is spent before the sweep is.
+# The station cycle publishes one message per look. Each look is its own face and starts a fresh
+# ladder state (``reset=True``): pooling faces lets one face's misread — a token that contradicts
+# the product — suppress a later, readable face (CMB-126 B14: nine faces in one state, nine
+# ``not_yet``; the same stance named on one face alone). A finished handle (a cached verdict that
+# is final) is re-opened the same way. ``max_relooks`` on IdentifyObject counts looks *after* the
+# first, hence one less than the look budget: publish the whole sweep's budget (8) on every step.
+# The non-negative value is also what tells the ladder this is a station request (the tray sends
+# -1): the name must read the flavour word (``LadderEngine.decide(require_flavour=True)``).
 #
 # The verdict comes back as the ordinary ObjectObservation on the confirm topic:
 # IDENTITY_IDENTIFIED is a match, IDENTITY_NOT_ASSESSED means not yet (turn and look again),
@@ -156,17 +159,17 @@ def gate_named_reply(
     min_text_score: float = STATION_MIN_TEXT_SCORE,
 ) -> tuple[dict[str, Any] | None, str]:
     """
-    Accept, demote or pass through one ladder reply for a *station* look.
+    Audit one station look's answer for the log and the dump; never change it.
 
-    Returns ``(reply, refusal)``. ``refusal`` is empty when the reply stands. A text name is
-    accepted only when the look read every word of the named product's label
-    (``text_best_score`` 1.0): the registered look-alike twins in this catalogue differ only in
-    their flavour word, so a name carried by the shared brand/kind words alone cannot show that
-    the flavour was read — and an *unregistered* twin's flavour is no registered product's word,
-    so nothing contradicts the registered twin (CMB-126 named GEN-007 on a GEN-008 bottle on
-    "daltara"+"tea"). Such a name is demoted to NOT_YET with no SKU and no rung, which the station
-    reads as "turn and look again". A barcode name is exact identity and stands; every non-name
-    status passes through unchanged, and the tray path does not call this at all.
+    The discrimination rule lives in the ladder: a station request (a non-negative
+    ``max_relooks``, which only this path sends) accepts a text name only when it read the
+    label's **flavour** word (``LadderEngine.decide(require_flavour=True)``), which is what tells
+    the catalogue's look-alike twins apart. The duty used to demote here on a *whole-label* read;
+    that also refused correct names whose kind word is only on the front panel (CMB-126 B14: the
+    back panel reads "Talanova Lemon", score 0.692, and a "Soda" it cannot show).
+
+    Returns ``(reply, note)``: the reply untouched, and a note naming a partial read so an
+    operator can see why a name rested on two of the label's words.
     """
     if reply is None:
         return None, ""
@@ -183,25 +186,11 @@ def gate_named_reply(
     if score + 1.0e-9 >= float(min_text_score):
         return reply, ""
     best = str(reply.get("text_best_sku") or reply.get("sku") or "?")
-    refusal = (
-        f"station: name refused, partial label read (text score {score:.3f} < "
-        f"{float(min_text_score):.2f}, best {best}, matched "
-        f"{list(reply.get('text_matched') or [])}); the flavour that separates a look-alike was "
-        f"not read"
+    return reply, (
+        f"station: partial label read (text score {score:.3f} of {float(min_text_score):.2f}, "
+        f"best {best}, matched {list(reply.get('text_matched') or [])}); named on the ladder's "
+        f"flavour rule"
     )
-    demoted = dict(reply)
-    demoted.update(
-        {
-            "status": STATUS_NOT_YET,
-            "has_sku": False,
-            "sku": "",
-            "has_gtin": False,
-            "gtin": "",
-            "rung": "",
-            "reason": refusal,
-        }
-    )
-    return demoted, refusal
 
 
 def same_view(

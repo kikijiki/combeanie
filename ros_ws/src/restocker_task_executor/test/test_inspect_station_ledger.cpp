@@ -331,6 +331,10 @@ TEST(InspectStationLedger, ThePadPoseGateRequiresTrackedFreeAndWithinTolerance)
   // The live tray pose 0.9019 m from the pad is rejected on x/y.
   EXPECT_FALSE(inspect::pad_pose_good(
     true, true, -1.10, 0.1019, 0.631, kPadX, kPadY, kExpectedZ, kTolerance, kZTolerance));
+  // Attempt 13: the world state was 1.4389 m from the pad with the correct pad z 0.811; the
+  // place must not be accepted as on-pad.
+  EXPECT_FALSE(inspect::pad_pose_good(
+    true, true, -1.10, 0.6389, 0.811, kPadX, kPadY, kExpectedZ, kTolerance, kZTolerance));
   EXPECT_FALSE(inspect::pad_pose_good(
     true, true, -1.10, -0.71, kExpectedZ, kPadX, kPadY, kExpectedZ, kTolerance, kZTolerance));
 }

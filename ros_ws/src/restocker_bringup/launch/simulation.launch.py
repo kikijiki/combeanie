@@ -328,6 +328,7 @@ def generate_launch_description() -> LaunchDescription:
                 "object_manifest_path": scenario_config,
                 "sku_map_path": LaunchConfiguration("sku_map_path"),
                 "crop_dump_dir": LaunchConfiguration("identity_crop_dump_dir"),
+                "station_dump_dir": LaunchConfiguration("identity_station_dump_dir"),
             }
         ],
         condition=IfCondition(learned_tray_active),
@@ -617,6 +618,14 @@ def generate_launch_description() -> LaunchDescription:
                 "identity_crop_dump_dir",
                 default_value="",
                 description="Diagnostic: write each crop sent to the identity ladder here",
+            ),
+            DeclareLaunchArgument(
+                "identity_station_dump_dir",
+                default_value="",
+                description=(
+                    "Diagnostic (CMB-126 B14): write every station look's frame, crop and numbers "
+                    "here (the learned duty's station_dump_dir). Off when empty"
+                ),
             ),
             simulation,
             telemetry_adapter,

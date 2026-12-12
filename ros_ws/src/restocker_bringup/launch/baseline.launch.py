@@ -162,6 +162,7 @@ def generate_launch_description() -> LaunchDescription:
             "identity_source": identity_source,
             "sku_map_path": LaunchConfiguration("sku_map_path"),
             "identity_crop_dump_dir": LaunchConfiguration("identity_crop_dump_dir"),
+            "identity_station_dump_dir": LaunchConfiguration("identity_station_dump_dir"),
             "identity_backend": LaunchConfiguration("identity_backend"),
             "scripted_left_to_human": LaunchConfiguration("scripted_left_to_human"),
         }.items(),
@@ -1116,6 +1117,14 @@ def generate_launch_description() -> LaunchDescription:
                 "identity_crop_dump_dir",
                 default_value="",
                 description="Diagnostic: write each crop sent to the identity ladder here",
+            ),
+            DeclareLaunchArgument(
+                "identity_station_dump_dir",
+                default_value="",
+                description=(
+                    "Diagnostic (CMB-126 B14): write every station look's frame, crop, proposal "
+                    "numbers and verdict here (the learned duty's station_dump_dir). Off when empty"
+                ),
             ),
             DeclareLaunchArgument(
                 "tray_overview_perception",

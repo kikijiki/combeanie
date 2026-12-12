@@ -426,45 +426,68 @@ void InspectStationNode::execute(
 
   double first_look_x = placed.has_set_down ? placed.set_down_x : pad_x_m_;
   double first_look_y = placed.has_set_down ? placed.set_down_y : pad_y_m_;
+  const double pad_z = pad_surface_z_m_ + half_height;
+
+  // B12/B15: a place that reported REPLACED_NOT_RETRACKED may still be sitting on the pad with
+  // the world state elsewhere. Re-announce the placed pose (the perception hint) and wait for the
+  // pad gate *before* moving the camera or taking a look. If the gate still fails, retry the
+  // place once. This decision is independent of the look: the earlier flow only reached it after
+  // station_look, so a failed confirm leg or a look timeout could abort without retrying.
+  const auto announce_and_gate = [&](const TurnCycle & cycle, std::string & detail) {
+      const double x = cycle.has_set_down ? cycle.set_down_x : pad_x_m_;
+      const double y = cycle.has_set_down ? cycle.set_down_y : pad_y_m_;
+      publish_station_target(
+        goal.source_object_id, x, y, origin_x, origin_y, half_height);
+      return confirm_pad_world_state(goal.source_object_id, x, y, pad_z, detail);
+    };
+  if (placed.outcome == TurnReplace::Result::OUTCOME_REPLACED_NOT_RETRACKED) {
+    std::string place_gate_detail;
+    bool place_on_pad = announce_and_gate(placed, place_gate_detail);
+    std::uint32_t place_retries = 0U;
+    while (!place_on_pad &&
+      inspect_station::place_retry_allowed(
+        true, true, placed.object_held, placed.reservation_active, place_retries,
+        max_place_retries_))
+    {
+      ++place_retries;
+      RCLCPP_WARN(
+        node_->get_logger(),
+        "place ended replaced_not_retracked and the world state did not put the product on the "
+        "pad; retrying the place once (%u/%u) before aborting", place_retries,
+        max_place_retries_);
+      placed = run_turn_cycle(
+        goal.source_object_id, goal.anchor_lane_id, 0.0,
+        TurnReplace::Goal::SURFACE_INSPECTION_STATION);
+      if (placed.stopped_by_cancel || stop_requested()) {
+        stop_aborted("inspection canceled while retrying the place");
+        return;
+      }
+      if (placed.unavailable) {
+        stop_aborted(placed.detail);
+        return;
+      }
+      if (!good_station_cycle(placed)) {
+        stop_aborted(
+          placed.reservation_active ?
+          "the place retry left an active reservation (stranded): " + placed.detail :
+          "the place retry did not finish cleanly (outcome " +
+          std::to_string(static_cast<unsigned>(placed.outcome)) + "): " + placed.detail);
+        return;
+      }
+      first_look_x = placed.has_set_down ? placed.set_down_x : pad_x_m_;
+      first_look_y = placed.has_set_down ? placed.set_down_y : pad_y_m_;
+      place_on_pad = announce_and_gate(placed, place_gate_detail);
+    }
+    if (!place_on_pad) {
+      stop_aborted(
+        "the place left the product off the pad after " +
+        std::to_string(place_retries) + " place retry(ies): " + place_gate_detail);
+      return;
+    }
+  }
+
   LookResult look_result = station_look(
     goal.source_object_id, first_look_x, first_look_y, origin_x, origin_y, half_height);
-  std::uint32_t place_retries = 0U;
-  while (look_result.aborted && look_result.pad_gate_failed &&
-    inspect_station::place_retry_allowed(
-      placed.outcome == TurnReplace::Result::OUTCOME_REPLACED_NOT_RETRACKED,
-      look_result.pad_gate_failed, placed.object_held, placed.reservation_active,
-      place_retries, max_place_retries_))
-  {
-    ++place_retries;
-    RCLCPP_WARN(
-      node_->get_logger(),
-      "place ended replaced_not_retracked and the world state did not put the product on the "
-      "pad; retrying the place once (%u/%u) before aborting", place_retries,
-      max_place_retries_);
-    placed = run_turn_cycle(
-      goal.source_object_id, goal.anchor_lane_id, 0.0,
-      TurnReplace::Goal::SURFACE_INSPECTION_STATION);
-    if (placed.stopped_by_cancel || stop_requested()) {
-      stop_aborted("inspection canceled while retrying the place");
-      return;
-    }
-    if (placed.unavailable) {
-      stop_aborted(placed.detail);
-      return;
-    }
-    if (!good_station_cycle(placed)) {
-      stop_aborted(
-        placed.reservation_active ?
-        "the place retry left an active reservation (stranded): " + placed.detail :
-        "the place retry did not finish cleanly (outcome " +
-        std::to_string(static_cast<unsigned>(placed.outcome)) + "): " + placed.detail);
-      return;
-    }
-    first_look_x = placed.has_set_down ? placed.set_down_x : pad_x_m_;
-    first_look_y = placed.has_set_down ? placed.set_down_y : pad_y_m_;
-    look_result = station_look(
-      goal.source_object_id, first_look_x, first_look_y, origin_x, origin_y, half_height);
-  }
   if (look_result.aborted) {
     stop_aborted(look_result.detail);
     return;

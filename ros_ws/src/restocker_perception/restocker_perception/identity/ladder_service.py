@@ -210,8 +210,13 @@ class IdentifyObjectService:
             ]
             state.looks.append(engine.observe(look_crops, barcode_images))
             budget = engine.config.max_relooks if max_relooks < 0 else max_relooks
+            # A caller that sends its own non-negative max_relooks is the station cycle (the tray
+            # path sends -1): its names must read the flavour word, CMB-126's rule.
             result = engine.decide_escalating(
-                state, look_crops, relooks_left=budget - (len(state.looks) - 1)
+                state,
+                look_crops,
+                relooks_left=budget - (len(state.looks) - 1),
+                require_flavour=max_relooks >= 0,
             )
         except Exception as error:  # noqa: BLE001 - a failing model must not take the node down
             _LOG.exception("identity ladder failed")

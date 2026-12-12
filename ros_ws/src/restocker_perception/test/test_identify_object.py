@@ -14,16 +14,17 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from restocker_perception.identity.ladder_service import (  # noqa: E402,I100,I101
-    STATUS_CODES,
-    IdentifyObjectService,
-)
 from ladder_support import (  # noqa: E402,I100
     MELON,
     MINT,
+    PINEAPPLE,
     crop,
     engine,
     make_registry,
+)
+from restocker_perception.identity.ladder_service import (  # noqa: E402,I100,I101
+    STATUS_CODES,
+    IdentifyObjectService,
 )
 
 
@@ -74,9 +75,7 @@ def test_a_per_request_budget_of_eight_survives_eight_station_looks(registry):
     # the sidecar's shipped 3 relooks (4 looks); the station sends its own budget instead.
     svc = service(registry, {1: ["Fennlo", "Sparkling"]})
     replies = [svc.identify("station", [crop(1, 1)], max_relooks=7) for _ in range(8)]
-    assert [reply["status"] for reply in replies[:7]] == [
-        STATUS_CODES["not_identified_yet"]
-    ] * 7
+    assert [reply["status"] for reply in replies[:7]] == [STATUS_CODES["not_identified_yet"]] * 7
     assert replies[7]["status"] == STATUS_CODES["needs_human"]
     assert [reply["look_index"] for reply in replies] == list(range(8))
     # The budget is spent with the eighth look, so the key is popped for the next product.
@@ -123,8 +122,8 @@ def test_a_failing_engine_answers_unknown_and_stays_up(registry):
 def test_the_service_loads_from_files_and_reports_the_config_it_ran_with(registry, tmp_path):
     import json  # noqa: PLC0415
 
-    import numpy as np  # noqa: PLC0415
     from ladder_support import ScriptedOcr  # noqa: PLC0415
+    import numpy as np  # noqa: PLC0415
     from restocker_perception.identity.benchmark import save_whitener  # noqa: PLC0415
     from restocker_perception.identity.ladder import LadderConfig  # noqa: PLC0415
     from restocker_perception.registry import FakeEmbeddingBackend, Whitener  # noqa: PLC0415
@@ -149,3 +148,47 @@ def test_the_service_loads_from_files_and_reports_the_config_it_ran_with(registr
         str(registry.root), str(tmp_path / "nope.npz"), "", backend, ScriptedOcr({})
     )
     assert not missing.available and "unavailable" in missing.unavailable_reason
+
+
+# --- a station look is one face, one ladder state (CMB-126 B14) -------------------------------
+#
+# The campaign's nine station looks shared one state and every one answered "not yet", while the
+# same stance named GEN-004 on a single look. A face's misread (a token that contradicts the
+# product) poisoned the pooled state for the rest of the sweep; the duty now resets per station
+# look. The tray path keeps its accumulating state and its calibrated policy.
+
+
+def test_a_later_station_face_names_only_because_a_station_look_resets(registry):
+    # Face 1 reads another product's word ("Mint" on a Talanova can): it contradicts the target for
+    # any pooled state. Face 2 reads the brand and the flavour, which the station's flavour rule
+    # accepts. Pooled, face 2 cannot name; reset, it can.
+    svc = service(registry, {1: ["Mint"], 2: ["Talanova", "Pineapple"]})
+    bad = svc.identify("station", [crop(1, 1)], reset=True, max_relooks=9)
+    assert bad["status"] == STATUS_CODES["not_identified_yet"]
+    pooled = svc.identify("station", [crop(1, 2)], reset=False, max_relooks=9)
+    assert pooled["status"] == STATUS_CODES["not_identified_yet"]
+    assert pooled["sku"] == ""
+    on_its_own_face = svc.identify("station", [crop(1, 2)], reset=True, max_relooks=9)
+    assert on_its_own_face["status"] == STATUS_CODES["identified"]
+    assert on_its_own_face["sku"] == PINEAPPLE
+
+
+def test_the_reset_keeps_the_sweep_budget_but_scores_the_face_alone(registry):
+    # The request still carries the whole sweep's budget (max_relooks), and each look reports
+    # look_index 0 because its state is fresh: a name is one face's evidence.
+    svc = service(registry, {1: ["Talanova", "Pineapple"]})
+    reply = svc.identify("station", [crop(1, 1)], reset=True, max_relooks=9)
+    assert reply["status"] == STATUS_CODES["identified"] and reply["look_index"] == 0
+
+
+def test_the_tray_request_keeps_its_pooled_state_and_calibrated_policy(registry):
+    # max_relooks -1 is the tray path: no flavour requirement, and the state accumulates.
+    svc = service(registry, {1: ["Talanova", "Soda"], 2: ["Pineapple"]})
+    brand_and_kind = svc.identify("tray", [crop(1, 1)], reset=True, max_relooks=-1)
+    assert brand_and_kind["status"] == STATUS_CODES["identified"]  # named without the flavour
+    assert brand_and_kind["sku"] == PINEAPPLE
+    # A station request on the same read does not name (the flavour rule).
+    station = service(registry, {1: ["Talanova", "Soda"]}).identify(
+        "station", [crop(2, 1)], reset=True, max_relooks=9
+    )
+    assert station["status"] == STATUS_CODES["not_identified_yet"]

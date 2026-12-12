@@ -638,54 +638,37 @@ WHOLE_LABEL_REPLY = {
 }
 
 
-def test_a_partial_label_read_is_not_a_station_name():
-    # The exact reply of the GEN-008 look: brand and kind read, the flavour missing.
-    gated, refusal = station.gate_named_reply(dict(GEN007_REPLY))
-    assert refusal and "partial label read" in refusal
-    assert gated["status"] == 1 and not gated["has_sku"] and gated["sku"] == ""
-    assert gated["rung"] == ""
-    # The turn guidance survives, so the cycle looks at another face instead of giving up.
-    assert gated["has_turn"] and gated["suggested_turn_deg"] == 45.0
-    assert gated["look_index"] == 0
-    # And the observation the world state would see carries no SKU at all.
-    fields = mapping.identity_from_reply(
-        _proposal(kind="disc", cls="small_bottle", radius=0.034, height=0.2, centre=(-1.1, -0.8)),
-        gated,
-        SKU_MAP,
-    )
-    assert fields["identity_state"] == mapping.IDENTITY_NOT_ASSESSED
-    assert not fields["has_sku"] and fields["sku"] == ""
-    assert "partial label read" in fields["identity_reason"]
+def test_a_partial_label_read_is_audited_not_demoted():
+    # The ladder owns the discrimination rule (the flavour word); this gate only records what the
+    # read covered. A back panel that reads "Talanova Lemon" (2 of 3 words) carries the flavour and
+    # is a correct name the ladder may make (CMB-126 B14), so the reply is never demoted here.
+    kept, note = station.gate_named_reply(dict(GEN007_REPLY))
+    assert kept == GEN007_REPLY
+    assert kept["status"] == 0 and kept["sku"]
+    assert "partial label read" in note and "daltara" in note
 
 
-def test_a_whole_label_read_is_a_station_name():
-    gated, refusal = station.gate_named_reply(dict(WHOLE_LABEL_REPLY))
-    assert refusal == "" and gated == WHOLE_LABEL_REPLY
-    fields = mapping.identity_from_reply(
-        _proposal(kind="disc", cls="can", radius=0.033, height=0.122), gated, SKU_MAP
-    )
-    assert fields["identity_state"] == mapping.IDENTITY_IDENTIFIED
-    assert fields["sku"] == "GEN-001"
+def test_a_whole_label_read_needs_no_note():
+    kept, note = station.gate_named_reply(dict(WHOLE_LABEL_REPLY))
+    assert note == "" and kept == WHOLE_LABEL_REPLY
 
 
 def test_a_barcode_name_stands_and_other_statuses_pass_through():
     barcode = {**GEN007_REPLY, "rung": "barcode", "text_best_score": 0.0}
-    gated, refusal = station.gate_named_reply(dict(barcode))
-    assert refusal == "" and gated["has_sku"]
+    kept, note = station.gate_named_reply(dict(barcode))
+    assert note == "" and kept["has_sku"]
     for status in (1, 2, 3):
         reply = {**GEN007_REPLY, "status": status, "has_sku": False, "sku": ""}
-        gated, refusal = station.gate_named_reply(dict(reply))
-        assert refusal == "" and gated["status"] == status
+        kept, note = station.gate_named_reply(dict(reply))
+        assert note == "" and kept["status"] == status
     assert station.gate_named_reply(None) == (None, "")
 
 
-def test_the_gate_needs_a_whole_label_not_a_better_margin():
-    # A margin above the ladder's own floor does not make a partial read a name: the twin shares
-    # every word the reader did read.
+def test_the_audit_names_a_partial_read_not_a_better_margin():
+    # A bigger margin does not make the read whole: the note still records the partial label.
     reply = {**GEN007_REPLY, "text_margin": 0.9}
-    gated, refusal = station.gate_named_reply(dict(reply))
-    assert refusal and gated["status"] == 1
-    # A score just shy of the whole label is still a partial read.
+    kept, note = station.gate_named_reply(dict(reply))
+    assert kept == reply and "partial label read" in note
     shy = {**GEN007_REPLY, "text_best_score": 0.999}
     assert station.gate_named_reply(dict(shy))[1]
 
@@ -788,18 +771,18 @@ def test_the_stale_tray_verdict_cannot_answer_a_station_look():
     assert pending_fields["identity_state"] == mapping.IDENTITY_NOT_ASSESSED
 
 
-def test_a_gated_partial_read_is_still_the_station_looks_answer():
-    # The whole-label gate demotes the name, and the demoted verdict is marked: the station
-    # turns on a real answer rather than consuming a hint or timing out.
-    gated, refusal = station.gate_named_reply(dict(GEN007_REPLY))
-    assert refusal
+def test_a_named_partial_read_is_the_station_looks_answer():
+    # A name the ladder made on a partial read (brand+flavour, the back panel) is the look's own
+    # answer and is marked as such; it reaches the station as a name, not a hint or a timeout.
+    kept, note = station.gate_named_reply(dict(WHOLE_LABEL_REPLY))
+    assert note == ""
     fields = station.mark_station_verdict(
         mapping.identity_from_reply(
-            _proposal(kind="disc", cls="small_bottle", radius=0.034, height=0.2), gated, SKU_MAP
+            _proposal(kind="disc", cls="can", radius=0.033, height=0.122), kept, SKU_MAP
         )
     )
     assert station.is_station_verdict(fields["identity_evidence_kinds"])
-    assert fields["identity_state"] == mapping.IDENTITY_NOT_ASSESSED and not fields["has_sku"]
+    assert fields["identity_state"] == mapping.IDENTITY_IDENTIFIED and fields["has_sku"]
 
 
 def test_the_station_target_announces_a_hint_and_cancels_its_claim():
@@ -817,6 +800,11 @@ def test_the_station_target_announces_a_hint_and_cancels_its_claim():
     assert "_announce_placed(" not in body
     final = body.split("if message.is_final", 1)[1]
     assert "settle_move(" in final
+    # CMB-126 B14: a station look starts a fresh ladder state per face; the tray target does not.
+    station_serve = source[source.index("def _serve_station(") : source.index("def _request(")]
+    assert "force_reset=True" in station_serve
+    tray_serve = source[source.index("def _serve_target(") : source.index("def _serve_station(")]
+    assert "force_reset" not in tray_serve
 
 
 def test_a_station_target_for_a_can_announces_the_pad_z_not_the_tray_z():

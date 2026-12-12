@@ -271,17 +271,14 @@ class LearnedTrayPerception(Node):
         """One station look at the pad: claim the handle there and serve it (CMB-126)."""
         if message.is_final:
             self._station_target = None
-            moved = (
-                math.hypot(
-                    message.placed.x - message.origin.x, message.placed.y - message.origin.y
-                )
-                > 0.01
+            # The look's handle has left the pad: retire it, not just end its search. A reference
+            # left at the pad makes the next product set down there ambiguous with a product that
+            # has gone (CMB-126 attempt 15: 004_01 shadowed 004_04's look).
+            retired = self._assigner.retire(message.source_object_id)
+            self.get_logger().info(
+                f"station confirm target cancelled; handle {message.source_object_id} retired"
+                f"{'' if retired else ' (not in the manifest)'}"
             )
-            self._assigner.settle_move(
-                message.source_object_id,
-                (message.placed.x, message.placed.y) if moved else None,
-            )
-            self.get_logger().info("station confirm target cancelled")
             return
         target = station.target_from_message(
             message,

@@ -799,7 +799,8 @@ def test_the_station_target_announces_a_hint_and_cancels_its_claim():
     assert "_announce_station_hint(" in body
     assert "_announce_placed(" not in body
     final = body.split("if message.is_final", 1)[1]
-    assert "settle_move(" in final
+    # A finalized station target retires the handle (settle_move would leave it at the pad).
+    assert "retire(" in final and "settle_move(" not in final
     # CMB-126 B14: a station look starts a fresh ladder state per face; the tray target does not.
     station_serve = source[source.index("def _serve_station(") : source.index("def _request(")]
     assert "force_reset=True" in station_serve
@@ -831,3 +832,52 @@ def test_a_station_target_for_a_can_announces_the_pad_z_not_the_tray_z():
         )
         assert fallback.pose.pose.position.z == pytest.approx(0.811, abs=0.001)
     assert station.announced_centre_z(math.nan, math.nan, 0.570, 0.750) == pytest.approx(0.750)
+
+
+# --- a finalized station target frees the pad (CMB-126 attempt 15) ---------------------------
+#
+# When a station look's target is finalized its handle has left the pad. Ending its search with
+# settle_move left the handle's reference at the pad, so the next product set down there was
+# shadowed: 004_04's only candidate was the departed 004_01 and the second front never got a look.
+
+
+def test_a_finalized_station_target_frees_the_pad_for_the_next_product():
+    pad = (-1.100, -0.800)
+    old, new = "sim:a", "sim:c"
+    assigner = HandleAssigner(_manifest())
+    assert assigner.expect_at(old, pad, 0.05)
+    assert [o.source_object_id for o in assigner.assign([pad])] == [old]
+
+    # The old behaviour reproduces the residual: settle_move keeps the reference at the pad, so
+    # the next product's announcement cannot claim it.
+    shadowed = HandleAssigner(_manifest())
+    assert shadowed.expect_at(old, pad, 0.05)
+    shadowed.assign([pad])
+    shadowed.settle_move(old, pad)
+    assert shadowed.expect_at(new, pad, 0.05)
+    assert [o.source_object_id for o in shadowed.assign([pad])] == [old]  # 004_04 gets no look
+
+    # Retiring the handle frees the pad: the new product is the one claimed.
+    assert assigner.retire(old)
+    assert assigner.retired() == {old}
+    assert assigner.expect_at(new, pad, 0.05)
+    out = assigner.assign([pad])
+    assert [o.source_object_id for o in out] == [new]
+
+
+def test_a_retired_handle_claims_nothing_until_announced_again():
+    pad = (-1.100, -0.800)
+    assigner = HandleAssigner(_manifest())
+    assert assigner.expect_at("sim:a", pad, 0.05)
+    assigner.assign([pad])
+    # Idempotent, and it releases the search/placement state.
+    assert assigner.retire("sim:a") and assigner.retire("sim:a")
+    assert assigner.moving() == {}
+    # A stale proposal at the pad is nobody's: the departed handle does not claim it.
+    assert assigner.assign([pad]) == [None]
+    # An announcement naming the handle again re-arms it (an aborted look left it on the pad).
+    assert assigner.expect_at("sim:a", pad, 0.05)
+    assert assigner.retired() == set()
+    assert [o.source_object_id for o in assigner.assign([pad])] == ["sim:a"]
+    # An unknown handle is refused by the same protection as the claim paths.
+    assert not assigner.retire("sim:nope")

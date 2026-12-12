@@ -84,11 +84,16 @@ class HandleAssigner:
         # source_object_id -> where it is announced to be (staged products), searched instead of
         # the place it stood.
         self._moving_at: dict[str, tuple[float, float]] = {}
+        # Handles that left their place (a station look's finalize): they claim nothing until a
+        # later announcement re-arms them, so they cannot shadow a product that takes their place.
+        self._retired: set[str] = set()
 
     def expect_move(self, source_object_id: str, radius_m: float) -> bool:
         """Let the instance be found again within ``radius_m`` of its reference."""
         if not any(inst.obj.source_object_id == source_object_id for inst in self._instances):
             return False
+        # A new announcement re-arms a retired handle: the caller is naming it again.
+        self._retired.discard(source_object_id)
         self._moving[source_object_id] = float(radius_m)
         return True
 
@@ -117,12 +122,33 @@ class HandleAssigner:
             if inst.obj.source_object_id == source_object_id:
                 inst.reference = (float(centre[0]), float(centre[1]))
 
+    def retire(self, source_object_id: str) -> bool:
+        """
+        Retire a handle: drop its placement state and let it claim no proposal until re-armed.
+
+        A finalized station look's handle has left the pad. ``settle_move`` alone ends the search
+        but leaves the handle's reference where the product stood, so the next product set down at
+        the pad point is shadowed by a product that has gone (CMB-126 attempt 15: 004_01 was the
+        only candidate for 004_04's look). Idempotent; ``expect_move``/``expect_at`` re-arm it.
+        """
+        self._moving.pop(source_object_id, None)
+        self._moving_at.pop(source_object_id, None)
+        known = any(inst.obj.source_object_id == source_object_id for inst in self._instances)
+        if known:
+            self._retired.add(source_object_id)
+        return known
+
     def moving(self) -> dict[str, float]:
         return dict(self._moving)
+
+    def retired(self) -> set[str]:
+        return set(self._retired)
 
     def _claim_moved(self, centres, proposed: list[int | None]) -> None:
         """Give each announced product the unclaimed proposal nearest to where it stood."""
         for source_id, radius in list(self._moving.items()):
+            if source_id in self._retired:
+                continue
             index = next(
                 (
                     i
@@ -141,6 +167,7 @@ class HandleAssigner:
                 and math.hypot(cx - ref[0], cy - ref[1]) <= radius
                 and all(
                     other is self._instances[index]
+                    or other.obj.source_object_id in self._retired
                     or math.hypot(cx - other.reference[0], cy - other.reference[1])
                     > self.association_radius_m
                     for other in self._instances
@@ -159,6 +186,7 @@ class HandleAssigner:
             distances = sorted(
                 (math.hypot(cx - inst.reference[0], cy - inst.reference[1]), index)
                 for index, inst in enumerate(self._instances)
+                if inst.obj.source_object_id not in self._retired
             )
             if not distances or distances[0][0] > self.association_radius_m:
                 self.refusals["outside"] += 1

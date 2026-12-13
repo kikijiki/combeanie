@@ -1,54 +1,115 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="980" height="640" viewBox="0 0 980 640" role="img" aria-labelledby="title">
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="700" viewBox="0 0 1200 700" role="img" aria-labelledby="title">
   <title id="title">Workcell and robot plan layout</title>
   <rect width="100%" height="100%" fill="#fbfcfd"/>
-  <text x="24.00" y="22.00" fill="#1a1f24" font-size="16" font-weight="700" text-anchor="start" font-family="IBM Plex Sans, Segoe UI, sans-serif">Combined plan: robot behind the shelf</text>
-  <text x="24.00" y="42.00" fill="#5a6570" font-size="11" font-weight="500" text-anchor="start" font-family="IBM Plex Sans, Segoe UI, sans-serif">World frame. rail_base at origin; shelf from baseline workcell_pose. Arm works from rear.</text>
-  <line x1="40.00" y1="660.00" x2="40.00" y2="30.00" stroke="#eef1f3" stroke-width="1"/>
-  <line x1="190.00" y1="660.00" x2="190.00" y2="30.00" stroke="#eef1f3" stroke-width="1"/>
-  <line x1="340.00" y1="660.00" x2="340.00" y2="30.00" stroke="#eef1f3" stroke-width="1"/>
-  <line x1="490.00" y1="660.00" x2="490.00" y2="30.00" stroke="#eef1f3" stroke-width="1"/>
-  <line x1="640.00" y1="660.00" x2="640.00" y2="30.00" stroke="#eef1f3" stroke-width="1"/>
-  <line x1="790.00" y1="660.00" x2="790.00" y2="30.00" stroke="#eef1f3" stroke-width="1"/>
-  <line x1="940.00" y1="660.00" x2="940.00" y2="30.00" stroke="#eef1f3" stroke-width="1"/>
-  <line x1="130.00" y1="525.00" x2="850.00" y2="525.00" stroke="#eef1f3" stroke-width="1"/>
-  <line x1="130.00" y1="450.00" x2="850.00" y2="450.00" stroke="#eef1f3" stroke-width="1"/>
-  <line x1="130.00" y1="375.00" x2="850.00" y2="375.00" stroke="#eef1f3" stroke-width="1"/>
-  <line x1="130.00" y1="300.00" x2="850.00" y2="300.00" stroke="#eef1f3" stroke-width="1"/>
-  <line x1="130.00" y1="225.00" x2="850.00" y2="225.00" stroke="#eef1f3" stroke-width="1"/>
-  <line x1="130.00" y1="150.00" x2="850.00" y2="150.00" stroke="#eef1f3" stroke-width="1"/>
-  <rect x="190.00" y="282.00" width="600.00" height="36.00" rx="0.00" fill="#e8eaed" stroke="#2c3640" stroke-width="1.8" opacity="1.0"/>
-  <rect x="452.50" y="265.50" width="75.00" height="69.00" rx="0.00" fill="#d7ebe6" stroke="#1f6b5c" stroke-width="1.8" opacity="1.0"/>
-  <text x="490.00" y="286.00" fill="#1f6b5c" font-size="11" font-weight="700" text-anchor="middle" font-family="IBM Plex Sans, Segoe UI, sans-serif">carriage</text>
-  <text x="490.00" y="318.00" fill="#1f6b5c" font-size="11" font-weight="700" text-anchor="middle" font-family="IBM Plex Sans, Segoe UI, sans-serif">rail_base</text>
-  <line x1="490.00" y1="300.00" x2="490.00" y2="254.62" stroke="#1f6b5c" stroke-width="3.0"/>
-  <line x1="490.00" y1="254.62" x2="512.50" y2="217.50" stroke="#1f6b5c" stroke-width="2.2"/>
-  <circle cx="490.00" cy="258.00" r="5.00" fill="#1f6b5c" stroke="#2c3640" stroke-width="1.2"/>
-  <rect x="310.00" y="82.50" width="360.00" height="135.00" rx="0.00" fill="#eef2f4" stroke="#2c3640" stroke-width="1.8" opacity="1.0"/>
-  <rect x="308.12" y="82.50" width="3.75" height="135.00" rx="0.00" fill="#c8d2d9" stroke="#2c3640" stroke-width="0.8" opacity="1.0"/>
-  <rect x="368.12" y="82.50" width="3.75" height="135.00" rx="0.00" fill="#c8d2d9" stroke="#2c3640" stroke-width="0.8" opacity="1.0"/>
-  <rect x="428.12" y="82.50" width="3.75" height="135.00" rx="0.00" fill="#c8d2d9" stroke="#2c3640" stroke-width="0.8" opacity="1.0"/>
-  <rect x="488.12" y="82.50" width="3.75" height="135.00" rx="0.00" fill="#c8d2d9" stroke="#2c3640" stroke-width="0.8" opacity="1.0"/>
-  <rect x="548.12" y="82.50" width="3.75" height="135.00" rx="0.00" fill="#c8d2d9" stroke="#2c3640" stroke-width="0.8" opacity="1.0"/>
-  <rect x="608.12" y="82.50" width="3.75" height="135.00" rx="0.00" fill="#c8d2d9" stroke="#2c3640" stroke-width="0.8" opacity="1.0"/>
-  <rect x="668.12" y="82.50" width="3.75" height="135.00" rx="0.00" fill="#c8d2d9" stroke="#2c3640" stroke-width="0.8" opacity="1.0"/>
-  <rect x="310.00" y="82.50" width="360.00" height="9.00" rx="0.00" fill="#2d343c" stroke="#2c3640" stroke-width="1.6" opacity="1.0"/>
-  <text x="490.00" y="154.00" fill="#1a1f24" font-size="12" font-weight="700" text-anchor="middle" font-family="IBM Plex Sans, Segoe UI, sans-serif">shelf (6 lanes)</text>
-  <rect x="385.00" y="378.75" width="210.00" height="82.50" rx="0.00" fill="#dfe5ea" stroke="#1f6b5c" stroke-width="1.8" opacity="1.0"/>
-  <text x="490.00" y="424.00" fill="#1f6b5c" font-size="12" font-weight="700" text-anchor="middle" font-family="IBM Plex Sans, Segoe UI, sans-serif">stock_tray</text>
-  <circle cx="325.00" cy="420.00" r="22.50" fill="#c5ddd7" stroke="#1f6b5c" stroke-width="1.8"/>
-  <text x="325.00" y="389.50" fill="#1f6b5c" font-size="11" font-weight="700" text-anchor="middle" font-family="IBM Plex Sans, Segoe UI, sans-serif">inspection station</text>
-  <rect x="241.00" y="393.00" width="54.00" height="54.00" rx="0.00" fill="#dfe5ea" stroke="#2c3640" stroke-width="1.8" opacity="1.0"/>
-  <text x="268.00" y="461.00" fill="#1a1f24" font-size="11" font-weight="700" text-anchor="middle" font-family="IBM Plex Sans, Segoe UI, sans-serif">discard box</text>
-  <circle cx="490.00" cy="495.00" r="7.00" fill="#1f6b5c" stroke="#2c3640" stroke-width="1.2"/>
-  <text x="502.00" y="499.00" fill="#1f6b5c" font-size="11" font-weight="700" text-anchor="start" font-family="IBM Plex Sans, Segoe UI, sans-serif">overhead_camera</text>
-  <circle cx="490.00" cy="300.00" r="3.50" fill="#1f6b5c" stroke="#1f6b5c" stroke-width="1"/>
-  <line x1="490.00" y1="300.00" x2="300.00" y2="270.00" stroke="#1f6b5c" stroke-width="1.2"/>
-  <text x="304.00" y="274.00" fill="#1f6b5c" font-size="12" font-weight="700" text-anchor="start" font-family="IBM Plex Sans, Segoe UI, sans-serif">world / rail_base</text>
-  <circle cx="490.00" cy="217.50" r="3.50" fill="#1f6b5c" stroke="#1f6b5c" stroke-width="1"/>
-  <line x1="490.00" y1="217.50" x2="504.00" y2="207.50" stroke="#1f6b5c" stroke-width="1.2"/>
-  <text x="508.00" y="211.50" fill="#1f6b5c" font-size="12" font-weight="700" text-anchor="start" font-family="IBM Plex Sans, Segoe UI, sans-serif">shelf</text>
-  <text x="24.00" y="580.00" fill="#5a6570" font-size="11" font-weight="500" text-anchor="start" font-family="IBM Plex Sans, Segoe UI, sans-serif">workcell_pose = [0.0, 0.55, 0.75, ...] m · robot between tray and shelf rear</text>
-  <text x="24.00" y="596.00" fill="#5a6570" font-size="11" font-weight="500" text-anchor="start" font-family="IBM Plex Sans, Segoe UI, sans-serif">station pad Ø0.30 m at world (-1.10, -0.80, 0.75) m · discard box 0.36×0.36 m at (-1.48, -0.80) m</text>
-  <text x="24.00" y="612.00" fill="#5a6570" font-size="11" font-weight="500" text-anchor="start" font-family="IBM Plex Sans, Segoe UI, sans-serif">+Y toward customer (front retainer) · arm inserts from rear (−Y side of shelf depth)</text>
+  <text x="48.00" y="46.00" fill="#1a1f24" font-size="25" font-weight="700" text-anchor="start" font-family="IBM Plex Sans, Segoe UI, sans-serif">Combined plan: robot behind the shelf</text>
+  <text x="48.00" y="70.00" fill="#5a6570" font-size="12.5" font-weight="500" text-anchor="start" font-family="IBM Plex Sans, Segoe UI, sans-serif">World frame · rail_base at the origin · shelf at workcell_pose (0.00, 0.55, 0.75) m</text>
+  <line x1="48.00" y1="88.00" x2="1152.00" y2="88.00" stroke="#d4e4df" stroke-width="1.0"/>
+  <rect x="40.00" y="106.00" width="770.00" height="560.00" rx="14.00" fill="#f6faf9" stroke="#d4e4df" stroke-width="1.2" opacity="1.0"/>
+  <text x="62.00" y="134.00" fill="#1f6b5c" font-size="10.5" font-weight="700" text-anchor="start" font-family="IBM Plex Sans, Segoe UI, sans-serif">PLAN VIEW</text>
+  <rect x="830.00" y="106.00" width="330.00" height="560.00" rx="14.00" fill="#f6faf9" stroke="#d4e4df" stroke-width="1.2" opacity="1.0"/>
+  <text x="852.00" y="134.00" fill="#1f6b5c" font-size="10.5" font-weight="700" text-anchor="start" font-family="IBM Plex Sans, Segoe UI, sans-serif">KEY DIMENSIONS</text>
+  <line x1="145.00" y1="636.00" x2="145.00" y2="181.00" stroke="#e8f0ee" stroke-width="0.9"/>
+  <line x1="285.00" y1="636.00" x2="285.00" y2="181.00" stroke="#e8f0ee" stroke-width="0.9"/>
+  <line x1="425.00" y1="636.00" x2="425.00" y2="181.00" stroke="#e8f0ee" stroke-width="0.9"/>
+  <line x1="565.00" y1="636.00" x2="565.00" y2="181.00" stroke="#e8f0ee" stroke-width="0.9"/>
+  <line x1="705.00" y1="636.00" x2="705.00" y2="181.00" stroke="#e8f0ee" stroke-width="0.9"/>
+  <line x1="117.00" y1="622.00" x2="733.00" y2="622.00" stroke="#e8f0ee" stroke-width="0.9"/>
+  <line x1="117.00" y1="552.00" x2="733.00" y2="552.00" stroke="#e8f0ee" stroke-width="0.9"/>
+  <line x1="117.00" y1="482.00" x2="733.00" y2="482.00" stroke="#e8f0ee" stroke-width="0.9"/>
+  <line x1="117.00" y1="412.00" x2="733.00" y2="412.00" stroke="#e8f0ee" stroke-width="0.9"/>
+  <line x1="117.00" y1="342.00" x2="733.00" y2="342.00" stroke="#e8f0ee" stroke-width="0.9"/>
+  <line x1="117.00" y1="272.00" x2="733.00" y2="272.00" stroke="#e8f0ee" stroke-width="0.9"/>
+  <line x1="117.00" y1="202.00" x2="733.00" y2="202.00" stroke="#e8f0ee" stroke-width="0.9"/>
+  <circle cx="425.00" cy="412.00" r="182.00" fill="none" stroke="#9ecbc2" stroke-width="1.2" stroke-dasharray="6 4"/>
+  <rect x="145.00" y="395.20" width="560.00" height="33.60" rx="5.00" fill="#e8eaed" stroke="#9fb3ba" stroke-width="1.2" opacity="1.0"/>
+  <line x1="156.20" y1="412.00" x2="693.80" y2="412.00" stroke="#b7c6cb" stroke-width="1.0" stroke-dasharray="5 4"/>
+  <rect x="180.02" y="404.75" width="36.36" height="14.50" rx="7.25" fill="#e8eaed" stroke="none" stroke-width="0.9" opacity="0.94"/>
+  <text x="198.20" y="415.68" fill="#5a6570" font-size="10.5" font-weight="600" text-anchor="middle" font-family="IBM Plex Sans, Segoe UI, sans-serif">rail</text>
+  <rect x="257.00" y="209.00" width="336.00" height="126.00" rx="4.00" fill="#eef2f4" stroke="#1f6b5c" stroke-width="1.6" opacity="1.0"/>
+  <rect x="255.25" y="209.00" width="3.50" height="126.00" rx="0.00" fill="#c8d2d9" stroke="#2c3640" stroke-width="0.75" opacity="1.0"/>
+  <rect x="311.25" y="209.00" width="3.50" height="126.00" rx="0.00" fill="#c8d2d9" stroke="#2c3640" stroke-width="0.75" opacity="1.0"/>
+  <rect x="367.25" y="209.00" width="3.50" height="126.00" rx="0.00" fill="#c8d2d9" stroke="#2c3640" stroke-width="0.75" opacity="1.0"/>
+  <rect x="423.25" y="209.00" width="3.50" height="126.00" rx="0.00" fill="#c8d2d9" stroke="#2c3640" stroke-width="0.75" opacity="1.0"/>
+  <rect x="479.25" y="209.00" width="3.50" height="126.00" rx="0.00" fill="#c8d2d9" stroke="#2c3640" stroke-width="0.75" opacity="1.0"/>
+  <rect x="535.25" y="209.00" width="3.50" height="126.00" rx="0.00" fill="#c8d2d9" stroke="#2c3640" stroke-width="0.75" opacity="1.0"/>
+  <rect x="591.25" y="209.00" width="3.50" height="126.00" rx="0.00" fill="#c8d2d9" stroke="#2c3640" stroke-width="0.75" opacity="1.0"/>
+  <rect x="257.00" y="209.00" width="336.00" height="8.40" rx="0.00" fill="#2d343c" stroke="#2c3640" stroke-width="1.6" opacity="1.0"/>
+  <text x="285.00" y="231.40" fill="#1f6b5c" font-size="10.5" font-weight="700" text-anchor="middle" font-family="IBM Plex Sans, Segoe UI, sans-serif">L01</text>
+  <text x="341.00" y="231.40" fill="#1f6b5c" font-size="10.5" font-weight="700" text-anchor="middle" font-family="IBM Plex Sans, Segoe UI, sans-serif">L02</text>
+  <text x="397.00" y="231.40" fill="#1f6b5c" font-size="10.5" font-weight="700" text-anchor="middle" font-family="IBM Plex Sans, Segoe UI, sans-serif">L03</text>
+  <text x="453.00" y="231.40" fill="#1f6b5c" font-size="10.5" font-weight="700" text-anchor="middle" font-family="IBM Plex Sans, Segoe UI, sans-serif">L04</text>
+  <text x="509.00" y="231.40" fill="#1f6b5c" font-size="10.5" font-weight="700" text-anchor="middle" font-family="IBM Plex Sans, Segoe UI, sans-serif">L05</text>
+  <text x="565.00" y="231.40" fill="#1f6b5c" font-size="10.5" font-weight="700" text-anchor="middle" font-family="IBM Plex Sans, Segoe UI, sans-serif">L06</text>
+  <rect x="360.77" y="282.50" width="128.46" height="21.00" rx="10.50" fill="#ffffff" stroke="#c7dad4" stroke-width="0.9" opacity="0.94"/>
+  <text x="425.00" y="296.85" fill="#1a1f24" font-size="11" font-weight="700" text-anchor="middle" font-family="IBM Plex Sans, Segoe UI, sans-serif">shelf · six lanes</text>
+  <text x="425.00" y="197.00" fill="#5a6570" font-size="10.5" font-weight="600" text-anchor="middle" font-family="IBM Plex Sans, Segoe UI, sans-serif">customer face</text>
+  <rect x="327.00" y="485.50" width="196.00" height="77.00" rx="5.00" fill="#dfe5ea" stroke="#1f6b5c" stroke-width="1.6" opacity="1.0"/>
+  <text x="425.00" y="528.00" fill="#1f6b5c" font-size="11.5" font-weight="700" text-anchor="middle" font-family="IBM Plex Sans, Segoe UI, sans-serif">stock tray</text>
+  <circle cx="271.00" cy="524.00" r="21.00" fill="#c5ddd7" stroke="#1f6b5c" stroke-width="1.6"/>
+  <circle cx="271.00" cy="503.00" r="3.20" fill="#1f6b5c" stroke="#ffffff" stroke-width="1.2"/>
+  <line x1="271.00" y1="503.00" x2="261.00" y2="469.00" stroke="#1f6b5c" stroke-width="1.15"/>
+  <line x1="261.00" y1="469.00" x2="251.00" y2="469.00" stroke="#1f6b5c" stroke-width="1.15"/>
+  <text x="246.00" y="473.00" fill="#1f6b5c" font-size="10.5" font-weight="700" text-anchor="end" font-family="IBM Plex Sans, Segoe UI, sans-serif">inspection pad</text>
+  <rect x="192.60" y="498.80" width="50.40" height="50.40" rx="4.00" fill="#dfe5ea" stroke="#2c3640" stroke-width="1.6" opacity="1.0"/>
+  <text x="217.80" y="567.20" fill="#1a1f24" font-size="10.5" font-weight="700" text-anchor="middle" font-family="IBM Plex Sans, Segoe UI, sans-serif">discard box</text>
+  <circle cx="425.00" cy="594.00" r="6.50" fill="#1f6b5c" stroke="#ffffff" stroke-width="1.5"/>
+  <text x="425.00" y="616.00" fill="#1f6b5c" font-size="10.5" font-weight="700" text-anchor="middle" font-family="IBM Plex Sans, Segoe UI, sans-serif">overhead camera</text>
+  <rect x="390.00" y="379.80" width="70.00" height="64.40" rx="5.00" fill="#d7ebe6" stroke="#1f6b5c" stroke-width="1.5" opacity="1.0"/>
+  <line x1="425.00" y1="412.00" x2="467.00" y2="381.20" stroke="#7f959e" stroke-width="14.0" stroke-linecap="round"/>
+  <line x1="425.00" y1="412.00" x2="467.00" y2="381.20" stroke="#eef3f5" stroke-width="11" stroke-linecap="round"/>
+  <line x1="467.00" y1="381.20" x2="439.00" y2="353.20" stroke="#7f959e" stroke-width="12.0" stroke-linecap="round"/>
+  <line x1="467.00" y1="381.20" x2="439.00" y2="353.20" stroke="#eef3f5" stroke-width="9" stroke-linecap="round"/>
+  <line x1="439.00" y1="353.20" x2="432.00" y2="346.20" stroke="#6f8089" stroke-width="10.0" stroke-linecap="round"/>
+  <line x1="439.00" y1="353.20" x2="432.00" y2="346.20" stroke="#cfd8dc" stroke-width="7" stroke-linecap="round"/>
+  <line x1="427.00" y1="346.20" x2="424.00" y2="339.20" stroke="#e8a33d" stroke-width="2.6" stroke-linecap="round"/>
+  <line x1="435.00" y1="344.20" x2="432.00" y2="337.20" stroke="#e8a33d" stroke-width="2.6" stroke-linecap="round"/>
+  <circle cx="425.00" cy="412.00" r="7.00" fill="#d7ebe6" stroke="#1f6b5c" stroke-width="2.0"/>
+  <circle cx="425.00" cy="412.00" r="2.94" fill="#ffffff" stroke="#1f6b5c" stroke-width="1.2"/>
+  <circle cx="467.00" cy="381.20" r="5.20" fill="#d7ebe6" stroke="#1f6b5c" stroke-width="2.0"/>
+  <circle cx="467.00" cy="381.20" r="2.18" fill="#ffffff" stroke="#1f6b5c" stroke-width="1.2"/>
+  <circle cx="439.00" cy="353.20" r="5.20" fill="#d7ebe6" stroke="#1f6b5c" stroke-width="2.0"/>
+  <circle cx="439.00" cy="353.20" r="2.18" fill="#ffffff" stroke="#1f6b5c" stroke-width="1.2"/>
+  <circle cx="425.00" cy="412.00" r="3.20" fill="#1f6b5c" stroke="#ffffff" stroke-width="1.2"/>
+  <line x1="425.00" y1="412.00" x2="363.00" y2="368.00" stroke="#1f6b5c" stroke-width="1.15"/>
+  <line x1="363.00" y1="368.00" x2="353.00" y2="368.00" stroke="#1f6b5c" stroke-width="1.15"/>
+  <text x="348.00" y="372.00" fill="#1f6b5c" font-size="10.5" font-weight="700" text-anchor="end" font-family="IBM Plex Sans, Segoe UI, sans-serif">rail_base / world origin</text>
+  <circle cx="454.40" cy="438.60" r="3.20" fill="#1f6b5c" stroke="#ffffff" stroke-width="1.2"/>
+  <line x1="454.40" y1="438.60" x2="492.40" y2="464.60" stroke="#1f6b5c" stroke-width="1.15"/>
+  <line x1="492.40" y1="464.60" x2="502.40" y2="464.60" stroke="#1f6b5c" stroke-width="1.15"/>
+  <text x="507.40" y="468.60" fill="#1f6b5c" font-size="10.5" font-weight="700" text-anchor="start" font-family="IBM Plex Sans, Segoe UI, sans-serif">carriage</text>
+  <line x1="732.00" y1="626.00" x2="756.00" y2="626.00" stroke="#5a6570" stroke-width="1.2"/>
+  <polygon points="756.00,626.00 748.63,629.12 748.63,622.88" fill="#5a6570" stroke="#5a6570" stroke-width="1"/>
+  <line x1="732.00" y1="626.00" x2="732.00" y2="602.00" stroke="#5a6570" stroke-width="1.2"/>
+  <polygon points="732.00,602.00 735.12,609.37 728.88,609.37" fill="#5a6570" stroke="#5a6570" stroke-width="1"/>
+  <text x="762.00" y="629.50" fill="#5a6570" font-size="10" font-weight="700" text-anchor="start" font-family="IBM Plex Sans, Segoe UI, sans-serif">+X</text>
+  <text x="732.00" y="595.00" fill="#5a6570" font-size="10" font-weight="700" text-anchor="middle" font-family="IBM Plex Sans, Segoe UI, sans-serif">+Y</text>
+  <rect x="862.00" y="156.00" width="12.00" height="12.00" rx="3.00" fill="#e8eaed" stroke="#9fb3ba" stroke-width="0.8" opacity="1.0"/>
+  <text x="884.00" y="166.00" fill="#1a1f24" font-size="11" font-weight="600" text-anchor="start" font-family="IBM Plex Sans, Segoe UI, sans-serif">Rail span</text>
+  <text x="1126.00" y="166.00" fill="#5a6570" font-size="11" font-weight="500" text-anchor="end" font-family="IBM Plex Sans, Segoe UI, sans-serif">4.00 m</text>
+  <rect x="862.00" y="188.00" width="12.00" height="12.00" rx="3.00" fill="#eef2f4" stroke="#9fb3ba" stroke-width="0.8" opacity="1.0"/>
+  <text x="884.00" y="198.00" fill="#1a1f24" font-size="11" font-weight="600" text-anchor="start" font-family="IBM Plex Sans, Segoe UI, sans-serif">Shelf</text>
+  <text x="1126.00" y="198.00" fill="#5a6570" font-size="11" font-weight="500" text-anchor="end" font-family="IBM Plex Sans, Segoe UI, sans-serif">2.40 × 0.90 m</text>
+  <rect x="862.00" y="220.00" width="12.00" height="12.00" rx="3.00" fill="#dfe5ea" stroke="#9fb3ba" stroke-width="0.8" opacity="1.0"/>
+  <text x="884.00" y="230.00" fill="#1a1f24" font-size="11" font-weight="600" text-anchor="start" font-family="IBM Plex Sans, Segoe UI, sans-serif">Stock tray</text>
+  <text x="1126.00" y="230.00" fill="#5a6570" font-size="11" font-weight="500" text-anchor="end" font-family="IBM Plex Sans, Segoe UI, sans-serif">1.40 × 0.55 m</text>
+  <rect x="862.00" y="252.00" width="12.00" height="12.00" rx="3.00" fill="#c5ddd7" stroke="#9fb3ba" stroke-width="0.8" opacity="1.0"/>
+  <text x="884.00" y="262.00" fill="#1a1f24" font-size="11" font-weight="600" text-anchor="start" font-family="IBM Plex Sans, Segoe UI, sans-serif">Inspection pad</text>
+  <text x="1126.00" y="262.00" fill="#5a6570" font-size="11" font-weight="500" text-anchor="end" font-family="IBM Plex Sans, Segoe UI, sans-serif">Ø 0.30 m</text>
+  <rect x="862.00" y="284.00" width="12.00" height="12.00" rx="3.00" fill="#dfe5ea" stroke="#9fb3ba" stroke-width="0.8" opacity="1.0"/>
+  <text x="884.00" y="294.00" fill="#1a1f24" font-size="11" font-weight="600" text-anchor="start" font-family="IBM Plex Sans, Segoe UI, sans-serif">Discard box</text>
+  <text x="1126.00" y="294.00" fill="#5a6570" font-size="11" font-weight="500" text-anchor="end" font-family="IBM Plex Sans, Segoe UI, sans-serif">0.36 × 0.36 m</text>
+  <rect x="862.00" y="316.00" width="12.00" height="12.00" rx="3.00" fill="#1f6b5c" stroke="#9fb3ba" stroke-width="0.8" opacity="1.0"/>
+  <text x="884.00" y="326.00" fill="#1a1f24" font-size="11" font-weight="600" text-anchor="start" font-family="IBM Plex Sans, Segoe UI, sans-serif">Camera mast</text>
+  <text x="1126.00" y="326.00" fill="#5a6570" font-size="11" font-weight="500" text-anchor="end" font-family="IBM Plex Sans, Segoe UI, sans-serif">y = −1.30 m</text>
+  <rect x="862.00" y="348.00" width="12.00" height="12.00" rx="3.00" fill="#d7ebe6" stroke="#9fb3ba" stroke-width="0.8" opacity="1.0"/>
+  <text x="884.00" y="358.00" fill="#1a1f24" font-size="11" font-weight="600" text-anchor="start" font-family="IBM Plex Sans, Segoe UI, sans-serif">UR10e reach</text>
+  <text x="1126.00" y="358.00" fill="#5a6570" font-size="11" font-weight="500" text-anchor="end" font-family="IBM Plex Sans, Segoe UI, sans-serif">R = 1.30 m</text>
+  <line x1="862.00" y1="404.00" x2="1126.00" y2="404.00" stroke="#d4e4df" stroke-width="1.0"/>
+  <text x="862.00" y="432.00" fill="#1f6b5c" font-size="10.5" font-weight="700" text-anchor="start" font-family="IBM Plex Sans, Segoe UI, sans-serif">FRAME</text>
+  <text x="862.00" y="458.00" fill="#5a6570" font-size="10.5" font-weight="500" text-anchor="start" font-family="IBM Plex Sans, Segoe UI, sans-serif">rail_base at the world origin</text>
+  <text x="862.00" y="479.00" fill="#5a6570" font-size="10.5" font-weight="500" text-anchor="start" font-family="IBM Plex Sans, Segoe UI, sans-serif">shelf at (0.00, 0.55, 0.75) m</text>
+  <text x="862.00" y="500.00" fill="#5a6570" font-size="10.5" font-weight="500" text-anchor="start" font-family="IBM Plex Sans, Segoe UI, sans-serif">+Y points toward the customer</text>
+  <text x="862.00" y="521.00" fill="#5a6570" font-size="10.5" font-weight="500" text-anchor="start" font-family="IBM Plex Sans, Segoe UI, sans-serif">the arm works from the rear (−Y)</text>
+  <text x="862.00" y="542.00" fill="#5a6570" font-size="10.5" font-weight="500" text-anchor="start" font-family="IBM Plex Sans, Segoe UI, sans-serif">dashed circle: 1.30 m reach</text>
 </svg>

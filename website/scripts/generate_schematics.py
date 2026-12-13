@@ -36,6 +36,7 @@ FILL_SHELF = "#eef2f4"
 FILL_TRAY = "#dfe5ea"
 FILL_RETAINER = "#2d343c"
 FILL_PRODUCT = "#c5ddd7"
+ORANGE = "#e8a33d"
 ACCENT = TEAL
 
 
@@ -157,11 +158,13 @@ class Svg:
         stroke: str = LINE,
         sw: float = 1.6,
         dash: str | None = None,
+        cap: str = "butt",
     ) -> None:
         dash_attr = f' stroke-dasharray="{dash}"' if dash else ""
+        cap_attr = f' stroke-linecap="{cap}"' if cap != "butt" else ""
         self.add(
             f'<line x1="{x1:.2f}" y1="{y1:.2f}" x2="{x2:.2f}" y2="{y2:.2f}" '
-            f'stroke="{stroke}" stroke-width="{sw}"{dash_attr}/>'
+            f'stroke="{stroke}" stroke-width="{sw}"{cap_attr}{dash_attr}/>'
         )
 
     def circle(
@@ -216,11 +219,20 @@ class Svg:
         *,
         dx: float = 10,
         dy: float = -8,
-        size: float = 12,
+        size: float = 11.5,
+        color: str = TEAL,
+        anchor: str | None = None,
     ) -> None:
-        self.circle(x, y, 3.5, fill=ACCENT, stroke=TEAL, sw=1)
-        self.line(x, y, x + dx, y + dy, stroke=ACCENT, sw=1.2)
-        self.text(x + dx + 4, y + dy + 4, name, size=size, fill=TEAL, weight="700")
+        end_x = x + dx
+        end_y = y + dy
+        if anchor is None:
+            anchor = "end" if dx < 0 else "start"
+        shelf = -10.0 if anchor == "end" else 10.0
+        text_x = end_x + shelf + (-5.0 if anchor == "end" else 5.0)
+        self.circle(x, y, 3.2, fill=color, stroke="#ffffff", sw=1.2)
+        self.line(x, y, end_x, end_y, stroke=color, sw=1.15)
+        self.line(end_x, end_y, end_x + shelf, end_y, stroke=color, sw=1.15)
+        self.text(text_x, end_y + 4, name, size=size, fill=color, weight="700", anchor=anchor)
 
     def arrow(
         self,
@@ -293,6 +305,185 @@ def write_svg(path: Path, svg: Svg) -> None:
     print(f"wrote {path}")
 
 
+def header(svg: Svg, title: str, subtitle: str) -> None:
+    """Shared schematic header: crisp title, subtitle, and thin divider."""
+    svg.text(48, 46, title, size=25, fill=INK, weight="700")
+    svg.note(subtitle, 48, 70, size=12.5)
+    svg.line(48, 88, svg.width - 48, 88, stroke="#d4e4df", sw=1.0)
+
+
+def card(svg: Svg, x: float, y: float, w: float, h: float, title: str) -> None:
+    """A quiet panel that keeps one view and its annotations together."""
+    svg.rect(x, y, w, h, fill="#f6faf9", stroke="#d4e4df", sw=1.2, rx=14)
+    svg.text(x + 22, y + 28, title.upper(), size=10.5, fill=TEAL, weight="700")
+
+
+def badge_text(
+    svg: Svg,
+    cx: float,
+    cy: float,
+    text: str,
+    *,
+    fill: str = "#ffffff",
+    stroke: str = "#d4e4df",
+    text_fill: str = INK,
+    size: float = 11.0,
+    weight: str = "700",
+    pad_x: float = 10.0,
+    pad_y: float = 5.0,
+) -> None:
+    """Centered label with a subtle rounded pill so underlying lines never strike through it."""
+    est_w = len(text) * size * 0.58 + pad_x * 2
+    est_h = size + pad_y * 2
+    svg.rect(
+        cx - est_w / 2,
+        cy - est_h / 2,
+        est_w,
+        est_h,
+        fill=fill,
+        stroke=stroke,
+        sw=0.9,
+        rx=est_h / 2,
+        opacity=0.94,
+    )
+    svg.text(cx, cy + size * 0.35, text, size=size, fill=text_fill, weight=weight, anchor="middle")
+
+
+def robot_joint(svg: Svg, cx: float, cy: float, r: float = 10.5) -> None:
+    """A layered mechanical revolute joint."""
+    svg.circle(cx, cy, r, fill=TEAL_SOFT, stroke=TEAL, sw=2.0)
+    svg.circle(cx, cy, r * 0.42, fill="#ffffff", stroke=TEAL, sw=1.2)
+
+
+def link(
+    svg: Svg,
+    x1: float,
+    y1: float,
+    x2: float,
+    y2: float,
+    *,
+    width: float,
+    fill: str = "#eef3f5",
+    edge: str = "#9fb3ba",
+) -> None:
+    """A robot link: a rounded body with a crisp edge."""
+    svg.line(x1, y1, x2, y2, stroke=edge, sw=width + 3.0, cap="round")
+    svg.line(x1, y1, x2, y2, stroke=fill, sw=width, cap="round")
+
+
+def oriented_rect(
+    svg: Svg,
+    ox: float,
+    oy: float,
+    ux: float,
+    uy: float,
+    px: float,
+    py: float,
+    u0: float,
+    u1: float,
+    p0: float,
+    p1: float,
+    *,
+    fill: str,
+    stroke: str,
+    sw: float = 1.2,
+) -> None:
+    """Draw a rectangle in an arbitrary 2D orthonormal frame (u, p) rooted at (ox, oy)."""
+    pts = [
+        (ox + ux * u0 + px * p0, oy + uy * u0 + py * p0),
+        (ox + ux * u1 + px * p0, oy + uy * u1 + py * p0),
+        (ox + ux * u1 + px * p1, oy + uy * u1 + py * p1),
+        (ox + ux * u0 + px * p1, oy + uy * u0 + py * p1),
+    ]
+    svg.poly(pts, fill=fill, stroke=stroke, sw=sw)
+
+
+def dim_h(
+    svg: Svg,
+    x1: float,
+    x2: float,
+    y: float,
+    text: str,
+    *,
+    text_y: float | None = None,
+    color: str = MUTED,
+    size: float = 10.5,
+) -> None:
+    left, right = min(x1, x2), max(x1, x2)
+    svg.line(left, y, right, y, stroke=color, sw=1.0)
+    svg.line(left, y - 5, left, y + 5, stroke=color, sw=1.0)
+    svg.line(right, y - 5, right, y + 5, stroke=color, sw=1.0)
+    svg.poly(
+        [(left, y), (left + 7.5, y - 3.2), (left + 7.5, y + 3.2)], fill=color, stroke=color, sw=0.8
+    )
+    svg.poly(
+        [(right, y), (right - 7.5, y - 3.2), (right - 7.5, y + 3.2)],
+        fill=color,
+        stroke=color,
+        sw=0.8,
+    )
+    svg.text(
+        (left + right) / 2,
+        (text_y if text_y is not None else y - 7),
+        text,
+        size=size,
+        fill=color,
+        weight="600",
+        anchor="middle",
+    )
+
+
+def dim_v(
+    svg: Svg,
+    x: float,
+    y1: float,
+    y2: float,
+    text: str,
+    *,
+    text_x: float | None = None,
+    color: str = MUTED,
+    size: float = 10.5,
+    anchor: str = "start",
+) -> None:
+    top, bottom = min(y1, y2), max(y1, y2)
+    svg.line(x, top, x, bottom, stroke=color, sw=1.0)
+    svg.line(x - 5, top, x + 5, top, stroke=color, sw=1.0)
+    svg.line(x - 5, bottom, x + 5, bottom, stroke=color, sw=1.0)
+    svg.poly(
+        [(x, top), (x - 3.2, top + 7.5), (x + 3.2, top + 7.5)], fill=color, stroke=color, sw=0.8
+    )
+    svg.poly(
+        [(x, bottom), (x - 3.2, bottom - 7.5), (x + 3.2, bottom - 7.5)],
+        fill=color,
+        stroke=color,
+        sw=0.8,
+    )
+    svg.text(
+        (text_x if text_x is not None else x + 8),
+        (top + bottom) / 2 + 4,
+        text,
+        size=size,
+        fill=color,
+        weight="600",
+        anchor=anchor,
+    )
+
+
+def axis_triad(
+    svg: Svg,
+    x: float,
+    y: float,
+    horizontal: str,
+    vertical: str,
+    *,
+    length: float = 28.0,
+) -> None:
+    svg.arrow(x, y, x + length, y, stroke=MUTED, sw=1.2)
+    svg.arrow(x, y, x, y - length, stroke=MUTED, sw=1.2)
+    svg.text(x + length + 6, y + 3.5, horizontal, size=10, fill=MUTED, weight="700")
+    svg.text(x, y - length - 7, vertical, size=10, fill=MUTED, weight="700", anchor="middle")
+
+
 def robot_side_and_front(geom: dict, gripper: dict, urdf_dir: Path, out: Path) -> None:
     rail = (urdf_dir / "rail.xacro").read_text(encoding="utf-8")
     rail_box = parse_first_box(rail, "rail_base")
@@ -310,156 +501,341 @@ def robot_side_and_front(geom: dict, gripper: dict, urdf_dir: Path, out: Path) -
     body = gripper["body"]["size_xyz_m"]
     finger = gripper["finger"]["size_xyz_m"]
 
-    s = 170.0
-    svg = Svg(980, 560, "Robot orthographic schematic")
-    svg.caption("Rail-mounted Universal Robots UR10e")
-    svg.note(
-        "UR10e dimensions from ur_description 3.5.1; rail and gripper dimensions remain "
-        "project-owned.",
-        24,
-        42,
+    # One consistent 3D bent pose (x, y, z) in metres, projected onto both views at 1:1 scale.
+    # Link lengths match UR10e nominal kinematics: |upper|=0.6127 m, |forearm|=0.5715 m.
+    shoulder_3d = (0.00, 0.00, z_shoulder)
+    elbow_3d = (0.26, 0.46, z_shoulder + 0.31)
+    wrist_3d = (-0.08, 0.70, z_shoulder + 0.7017)
+    wrist_link_vec = (0.00, 0.115, 0.125)  # |wrist_to_tool0| = 0.170 m
+    tool_3d = (
+        wrist_3d[0] + wrist_link_vec[0],
+        wrist_3d[1] + wrist_link_vec[1],
+        wrist_3d[2] + wrist_link_vec[2],
+    )
+    w_len = math.hypot(wrist_link_vec[0], wrist_link_vec[1], wrist_link_vec[2])
+    t_dir = (wrist_link_vec[0] / w_len, wrist_link_vec[1] / w_len, wrist_link_vec[2] / w_len)
+    grasp_3d = (
+        tool_3d[0] + t_dir[0] * grasp[2],
+        tool_3d[1] + t_dir[1] * grasp[2],
+        tool_3d[2] + t_dir[2] * grasp[2],
     )
 
-    # Side view: a bent pose keeps the two UR link spans legible.
-    ox, oy = 70.0, 490.0
+    svg = Svg(1200, 760, "Robot orthographic schematic")
+    header(
+        svg,
+        "Rail-mounted Universal Robots UR10e",
+        "Two orthographic views of the same 3D bent pose (1:1 scale). "
+        "UR10e links from ur_description 3.5.1; rail and gripper are project-owned.",
+    )
+
+    card(svg, 40, 106, 540, 616, "Side view (YZ)")
+    card(svg, 620, 106, 540, 616, "Front view (XZ)")
+
+    # Shared isotropic scale and floor datum so joints align horizontally across both panels.
+    scale = 235.0
+    floor_y = 562.0
+
+    # ---------------------------------------------------------------- side view (YZ)
+    side_ox = 188.0
 
     def sy(y_m: float) -> float:
-        return ox + y_m * s
+        return side_ox + y_m * scale
 
     def sz(z_m: float) -> float:
-        return oy - z_m * s
+        return floor_y - z_m * scale
 
-    svg.text(ox - 20, 72, "Side (YZ)", size=14, fill=MUTED)
-    rail_y, rail_z = rail_box[1], rail_box[2]
-    svg.rect(sy(-rail_y / 2), sz(rail_z), rail_y * s, rail_z * s, fill=FILL_RAIL)
+    # Subtle height reference grid lines
+    for z_ref in (0.5, 1.0):
+        svg.line(64, sz(z_ref), 556, sz(z_ref), stroke="#e8f0ee", sw=0.9)
+    svg.line(64, sz(0), 556, sz(0), stroke="#b7c6cb", sw=1.2, dash="5 4")
+
+    # Rail, carriage, and UR base pedestal (bottom to top)
+    svg.rect(
+        sy(-rail_box[1] / 2),
+        sz(rail_box[2]),
+        rail_box[1] * scale,
+        rail_box[2] * scale,
+        fill=FILL_RAIL,
+        stroke="#9fb3ba",
+        sw=1.3,
+        rx=3,
+    )
     svg.rect(
         sy(-carriage_box[1] / 2),
         sz(z_carriage + carriage_box[2]),
-        carriage_box[1] * s,
-        carriage_box[2] * s,
+        carriage_box[1] * scale,
+        carriage_box[2] * scale,
         fill=TEAL_SOFT,
         stroke=TEAL,
-    )
-    svg.rect(sy(-0.095), sz(z_shoulder), 0.19 * s, shoulder_height * s, fill=FILL_ARM, rx=8)
-
-    shoulder = (0.0, z_shoulder)
-    elbow = (0.56, z_shoulder + 0.25)
-    wrist = (0.76, z_shoulder + 0.785)
-    tool = (0.88, wrist[1] + 0.03)
-    grasp_point = (tool[0] + grasp[2], tool[1])
-    svg.line(
-        sy(*shoulder[:1]), sz(shoulder[1]), sy(elbow[0]), sz(elbow[1]), stroke=FILL_ARM, sw=34
-    )
-    svg.line(sy(elbow[0]), sz(elbow[1]), sy(wrist[0]), sz(wrist[1]), stroke=FILL_ARM, sw=29)
-    svg.line(sy(wrist[0]), sz(wrist[1]), sy(tool[0]), sz(tool[1]), stroke=FILL_ARM, sw=22)
-    for y_m, z_m in (shoulder, elbow, wrist):
-        svg.circle(sy(y_m), sz(z_m), 12, fill=TEAL_SOFT, stroke=TEAL, sw=2)
-    svg.rect(sy(tool[0]), sz(tool[1] + body[1] / 2), body[2] * s, body[1] * s, fill=FILL_RAIL)
-    svg.line(
-        sy(tool[0] + body[2]),
-        sz(tool[1] + 0.035),
-        sy(grasp_point[0]),
-        sz(tool[1] + 0.035),
-        stroke=TEAL,
-        sw=5,
-    )
-    svg.line(
-        sy(tool[0] + body[2]),
-        sz(tool[1] - 0.035),
-        sy(grasp_point[0]),
-        sz(tool[1] - 0.035),
-        stroke=TEAL,
-        sw=5,
-    )
-
-    svg.label(sy(0), sz(0), "rail_base", dx=18, dy=14)
-    svg.label(sy(tool[0]), sz(tool[1]), "tool0", dx=18, dy=-8)
-    svg.label(sy(grasp_point[0]), sz(grasp_point[1]), "grasp_center", dx=10, dy=-18)
-    svg.note(f"rail {rail_box[0]:.1f} m long (into page)", ox, oy + 28)
-    svg.note(f"UR10e upper arm {upper_length:.4f} m · forearm {forearm_length:.5f} m", ox, oy + 44)
-
-    svg.line(sy(-0.35), sz(0), sy(0.45), sz(0), stroke=MUTED, sw=1, dash="4 3")
-    svg.line(sy(0), sz(0), sy(0), sz(1.45), stroke=MUTED, sw=1, dash="4 3")
-    svg.text(sy(0.46), sz(0) + 4, "+Y", size=11, fill=MUTED)
-    svg.text(sy(0) - 18, sz(1.48), "+Z", size=11, fill=MUTED)
-
-    fx, fy = 540.0, 500.0
-
-    def sx(x_m: float) -> float:
-        return fx + x_m * s * 0.55
-
-    def szf(z_m: float) -> float:
-        return fy - z_m * s
-
-    svg.text(fx - 40, 72, "Front (XZ)", size=14, fill=MUTED)
-    svg.rect(
-        sx(-rail_box[0] / 2),
-        szf(rail_box[2]),
-        rail_box[0] * s * 0.55,
-        rail_box[2] * s,
-        fill=FILL_RAIL,
+        sw=1.5,
+        rx=5,
     )
     svg.rect(
-        sx(-carriage_box[0] / 2),
-        szf(z_carriage + carriage_box[2]),
-        carriage_box[0] * s * 0.55,
-        carriage_box[2] * s,
+        sy(-0.085),
+        sz(z_shoulder),
+        0.17 * scale,
+        shoulder_height * scale,
+        fill=FILL_ARM,
+        stroke="#9fb3ba",
+        sw=1.2,
+        rx=6,
+    )
+
+    # Arm links: shoulder -> elbow -> wrist -> tool0
+    link(svg, sy(shoulder_3d[1]), sz(shoulder_3d[2]), sy(elbow_3d[1]), sz(elbow_3d[2]), width=22)
+    link(svg, sy(elbow_3d[1]), sz(elbow_3d[2]), sy(wrist_3d[1]), sz(wrist_3d[2]), width=18)
+    link(svg, sy(wrist_3d[1]), sz(wrist_3d[2]), sy(tool_3d[1]), sz(tool_3d[2]), width=14)
+
+    # Connected parallel-jaw gripper in Side (YZ): palm bolted flush at tool0, fingers flush on palm
+    sy_tool, sz_tool = sy(tool_3d[1]), sz(tool_3d[2])
+    uy_px = sy(tool_3d[1] + t_dir[1]) - sy_tool
+    uz_px = sz(tool_3d[2] + t_dir[2]) - sz_tool
+    u_norm = math.hypot(uy_px, uz_px)
+    ux_s, uy_s = uy_px / u_norm, uz_px / u_norm
+    px_s, py_s = -uy_s, ux_s
+
+    body_len_px = body[2] * scale
+    body_half_w_px = (body[1] / 2) * scale
+    finger_len_px = finger[2] * scale
+    finger_t_px = finger[1] * scale
+    jaw_offset_px = 0.036 * scale
+
+    # Tool flange collar at tool0
+    oriented_rect(
+        svg,
+        sy_tool,
+        sz_tool,
+        ux_s,
+        uy_s,
+        px_s,
+        py_s,
+        -4.0,
+        2.0,
+        -9.0,
+        9.0,
+        fill="#b7c6cb",
+        stroke=LINE,
+        sw=1.0,
+    )
+    # Gripper palm body (0 .. body_len along tool axis)
+    oriented_rect(
+        svg,
+        sy_tool,
+        sz_tool,
+        ux_s,
+        uy_s,
+        px_s,
+        py_s,
+        0.0,
+        body_len_px,
+        -body_half_w_px,
+        body_half_w_px,
+        fill="#cfd8dc",
+        stroke="#6f8089",
+        sw=1.3,
+    )
+    # Two orange parallel fingers attached flush to the front face of the palm (body_len .. body_len+finger_len)
+    for sign in (-1.0, 1.0):
+        c_p = sign * jaw_offset_px
+        oriented_rect(
+            svg,
+            sy_tool,
+            sz_tool,
+            ux_s,
+            uy_s,
+            px_s,
+            py_s,
+            body_len_px,
+            body_len_px + finger_len_px,
+            c_p - finger_t_px / 2,
+            c_p + finger_t_px / 2,
+            fill=ORANGE,
+            stroke="#b07222",
+            sw=1.1,
+        )
+
+    # Joints drawn on top of links
+    for pt in (shoulder_3d, elbow_3d, wrist_3d):
+        robot_joint(svg, sy(pt[1]), sz(pt[2]), r=10.5)
+
+    # Side callouts (zero line crossings)
+    svg.label(sy(0), sz(0), "rail_base", dx=-44, dy=26, size=11)
+    svg.label(
+        sy(carriage_box[1] / 2),
+        sz(z_carriage + carriage_box[2] / 2),
+        "carriage",
+        dx=34,
+        dy=0,
+        size=11,
+    )
+    svg.label(sy(tool_3d[1]), sz(tool_3d[2]), "tool0", dx=-42, dy=-44, size=11)
+    svg.label(sy(grasp_3d[1]), sz(grasp_3d[2]), "grasp_center", dx=32, dy=18, size=11, color=TEAL)
+    svg.circle(sy(grasp_3d[1]), sz(grasp_3d[2]), 3.5, fill=ORANGE, stroke="#ffffff", sw=1.2)
+
+    axis_triad(svg, 514, 560, "+Y", "+Z", length=26)
+
+    # Footer notes inside left card
+    svg.line(62, 622, 558, 622, stroke="#d4e4df", sw=1.0)
+    svg.text(
+        64,
+        646,
+        f"Upper arm {upper_length:.4f} m  ·  forearm {forearm_length:.5f} m",
+        size=11,
+        fill=MUTED,
+        weight="500",
+    )
+    svg.text(
+        64,
+        668,
+        f"Shoulder axis z = {z_shoulder:.3f} m  ·  tool0 z = {tool_3d[2]:.3f} m",
+        size=11,
+        fill=MUTED,
+        weight="500",
+    )
+    svg.text(
+        64,
+        690,
+        f"grasp_center = tool0 + ({grasp[0]:.2f}, {grasp[1]:.2f}, {grasp[2]:.2f}) m",
+        size=11,
+        fill=MUTED,
+        weight="500",
+    )
+
+    # ---------------------------------------------------------------- front view (XZ)
+    front_ox = 890.0
+
+    def fx(x_m: float) -> float:
+        return front_ox + x_m * scale
+
+    def fz(z_m: float) -> float:
+        return floor_y - z_m * scale
+
+    for z_ref in (0.5, 1.0):
+        svg.line(644, fz(z_ref), 1136, fz(z_ref), stroke="#e8f0ee", sw=0.9)
+    svg.line(644, fz(0), 1136, fz(0), stroke="#b7c6cb", sw=1.2, dash="5 4")
+
+    # Broken rail at true 1:1 scale so robot and gripper keep exact proportions
+    rail_vis_half = 0.86
+    rx_left, rx_right = fx(-rail_vis_half), fx(rail_vis_half)
+    ry_top, ry_bot = fz(rail_box[2]), fz(0)
+    ry_mid = (ry_top + ry_bot) / 2
+    rail_poly = [
+        (rx_left + 8, ry_top),
+        (rx_right - 8, ry_top),
+        (rx_right - 2, ry_mid - 4),
+        (rx_right - 10, ry_mid + 4),
+        (rx_right - 4, ry_bot),
+        (rx_left + 4, ry_bot),
+        (rx_left + 10, ry_mid + 4),
+        (rx_left + 2, ry_mid - 4),
+    ]
+    svg.poly(rail_poly, fill=FILL_RAIL, stroke="#9fb3ba", sw=1.3)
+
+    svg.rect(
+        fx(-carriage_box[0] / 2),
+        fz(z_carriage + carriage_box[2]),
+        carriage_box[0] * scale,
+        carriage_box[2] * scale,
         fill=TEAL_SOFT,
         stroke=TEAL,
+        sw=1.5,
+        rx=5,
     )
     svg.rect(
-        sx(-0.095), szf(z_shoulder), 0.19 * s * 0.55, shoulder_height * s, fill=FILL_ARM, rx=6
-    )
-    shoulder_f = (0.0, z_shoulder)
-    elbow_f = (0.30, z_shoulder + 0.53)
-    wrist_f = (-0.10, z_shoulder + 0.93)
-    tool_f = (-0.10, wrist_f[1] + 0.16)
-    svg.line(
-        sx(shoulder_f[0]),
-        szf(shoulder_f[1]),
-        sx(elbow_f[0]),
-        szf(elbow_f[1]),
-        stroke=FILL_ARM,
-        sw=34,
-    )
-    svg.line(
-        sx(elbow_f[0]), szf(elbow_f[1]), sx(wrist_f[0]), szf(wrist_f[1]), stroke=FILL_ARM, sw=29
-    )
-    for x_m, z_m in (shoulder_f, elbow_f, wrist_f):
-        svg.circle(sx(x_m), szf(z_m), 12, fill=TEAL_SOFT, stroke=TEAL, sw=2)
-    svg.rect(
-        sx(tool_f[0] - body[0] / 2),
-        szf(tool_f[1] + body[2]),
-        body[0] * s * 0.55,
-        body[2] * s,
-        fill=FILL_RAIL,
-    )
-    open_m = gripper["finger"]["left"]["origin_xyz_m"][1]
-    svg.rect(
-        sx(tool_f[0] - open_m - finger[0] / 2),
-        szf(tool_f[1] + 0.07 + finger[2]),
-        finger[0] * s * 0.55,
-        finger[2] * s,
-        fill=TEAL_SOFT,
-        stroke=TEAL,
-    )
-    svg.rect(
-        sx(tool_f[0] + open_m - finger[0] / 2),
-        szf(tool_f[1] + 0.07 + finger[2]),
-        finger[0] * s * 0.55,
-        finger[2] * s,
-        fill=TEAL_SOFT,
-        stroke=TEAL,
+        fx(-0.085),
+        fz(z_shoulder),
+        0.17 * scale,
+        shoulder_height * scale,
+        fill=FILL_ARM,
+        stroke="#9fb3ba",
+        sw=1.2,
+        rx=6,
     )
 
-    svg.label(sx(0), szf(0), "rail_base", dx=14, dy=16)
-    svg.label(sx(tool_f[0]), szf(tool_f[1]), "tool0", dx=16, dy=-4)
-    svg.label(sx(tool_f[0]), szf(tool_f[1] + grasp[2]), "grasp_center", dx=18, dy=-16)
-    svg.note(f"rail span {rail_box[0]:.1f} m · carriage {carriage_box[0]:.2f} m", fx - 40, fy + 28)
-    svg.note(
-        f"grasp_center at tool0 + ({grasp[0]:.2f}, {grasp[1]:.2f}, {grasp[2]:.2f}) m",
-        fx - 40,
-        fy + 44,
+    # All three arm links connected: shoulder -> elbow -> wrist -> tool0!
+    link(svg, fx(shoulder_3d[0]), fz(shoulder_3d[2]), fx(elbow_3d[0]), fz(elbow_3d[2]), width=22)
+    link(svg, fx(elbow_3d[0]), fz(elbow_3d[2]), fx(wrist_3d[0]), fz(wrist_3d[2]), width=18)
+    link(svg, fx(wrist_3d[0]), fz(wrist_3d[2]), fx(tool_3d[0]), fz(tool_3d[2]), width=14)
+
+    # Connected parallel-jaw gripper in Front (XZ): flange -> palm -> fingers
+    fx_tool, fz_tool = fx(tool_3d[0]), fz(tool_3d[2])
+    body_w_f = body[0] * scale
+    body_h_f = (body[2] * t_dir[2]) * scale
+    finger_h_f = (finger[2] * t_dir[2]) * scale
+    finger_w_f = finger[1] * scale
+    jaw_x_off = 0.044 * scale
+
+    # Tool flange collar at tool0
+    svg.rect(fx_tool - 9, fz_tool - 2, 18, 6, fill="#b7c6cb", stroke=LINE, sw=1.0, rx=1.5)
+    # Gripper palm sitting flush on tool0
+    svg.rect(
+        fx_tool - body_w_f / 2,
+        fz_tool - body_h_f,
+        body_w_f,
+        body_h_f,
+        fill="#cfd8dc",
+        stroke="#6f8089",
+        sw=1.3,
+        rx=3,
+    )
+    # Two orange fingers sitting flush on top of gripper palm
+    for sign in (-1.0, 1.0):
+        svg.rect(
+            fx_tool + sign * jaw_x_off - finger_w_f / 2,
+            fz_tool - body_h_f - finger_h_f,
+            finger_w_f,
+            finger_h_f,
+            fill=ORANGE,
+            stroke="#b07222",
+            sw=1.1,
+            rx=1.5,
+        )
+
+    # Joints drawn on top of links
+    for pt in (shoulder_3d, elbow_3d, wrist_3d):
+        robot_joint(svg, fx(pt[0]), fz(pt[2]), r=10.5)
+
+    # Front callouts
+    svg.label(fx(0), fz(0), "rail_base", dx=-52, dy=26, size=11)
+    svg.label(
+        fx(carriage_box[0] / 2),
+        fz(z_carriage + carriage_box[2] / 2),
+        "carriage",
+        dx=38,
+        dy=0,
+        size=11,
+    )
+    svg.label(fx(tool_3d[0]), fz(tool_3d[2]), "tool0", dx=-56, dy=6, size=11)
+    svg.label(fx(grasp_3d[0]), fz(grasp_3d[2]), "grasp_center", dx=46, dy=-30, size=11, color=TEAL)
+    svg.circle(fx(grasp_3d[0]), fz(grasp_3d[2]), 3.5, fill=ORANGE, stroke="#ffffff", sw=1.2)
+
+    axis_triad(svg, 1106, 560, "+X", "+Z", length=26)
+
+    # Footer notes inside right card
+    svg.line(642, 622, 1138, 622, stroke="#d4e4df", sw=1.0)
+    svg.text(
+        644,
+        646,
+        f"Rail span {rail_box[0]:.2f} m (broken to fit 1:1 scale)  ·  carriage {carriage_box[0]:.2f} m",
+        size=11,
+        fill=MUTED,
+        weight="500",
+    )
+    svg.text(
+        644,
+        668,
+        f"Gripper body {body[0]:.2f} × {body[1]:.2f} × {body[2]:.2f} m  ·  fingers {finger[2]:.2f} m",
+        size=11,
+        fill=MUTED,
+        weight="500",
+    )
+    svg.text(
+        644,
+        690,
+        f"grasp_center = tool0 + {grasp[2]:.2f} m along the tool axis",
+        size=11,
+        fill=MUTED,
+        weight="500",
     )
 
     _ = geom
@@ -485,212 +861,367 @@ def workcell_top_and_side(
     width = shelf["width_m"]
     depth = shelf["depth_m"]
     retainer_d = shelf["front_retainer_depth_m"]
-    retainer_h = shelf["front_retainer_height_m"]
-    incline = math.radians(shelf["lane_incline_deg"])
-    divider_h = shelf["divider_height_m"]
     divider_t = shelf["divider_thickness_m"]
-    dividers = shelf["divider_x_m"]
+    divider_h = shelf["divider_height_m"]
+    support_t = shelf["support_thickness_m"]
+    wz = workcell_pose[2]
 
-    large = next(g for g in catalog["geometries"] if g["geometry_key"] == "bottle.large.standard")
-    bottle_r = large["shape"]["radius_m"]
-    bottle_h = large["shape"]["height_m"]
-
-    svg = Svg(1000, 820, "Workcell top and side schematic")
-    svg.caption("Workcell schematic (shelf frame)")
-    svg.note(
-        "From workcell_geometry.yaml and workcell.xacro. Shelf origin is the rear insertion "
-        "datum.",
-        24,
-        42,
+    svg = Svg(1200, 760, "Workcell top and side schematic")
+    header(
+        svg,
+        "Workcell: plan and front elevation",
+        f"Shelf frame for the plan; world heights for the elevation · "
+        f"workcell_pose = ({workcell_pose[0]:.2f}, {workcell_pose[1]:.2f}, {wz:.2f}) m",
     )
 
-    # --- Top view: X right, Y down-page (customer at bottom). Include tray/camera at -Y. ---
-    s = 145.0
-    # Place y=0 so tray (y≈-1.35) and camera (y≈-1.85) sit below the title band.
-    ox, oy = 500.0, 360.0
+    card(svg, 40, 106, 700, 616, "Top view (shelf frame)")
+    card(svg, 760, 106, 400, 616, "Front elevation (XZ, world z)")
+
+    # ---------------------------------------------------------------- top view
+    s = 148.0
+    ox, oy = 420.0, 362.0
 
     def tx(x_m: float) -> float:
         return ox + x_m * s
 
     def ty(y_m: float) -> float:
-        return oy + y_m * s
+        return oy - y_m * s
 
-    svg.text(40, 72, "Top view", size=14, fill=MUTED)
+    # Subtle 0.5 m grid kept strictly inside the plot bounds
+    for g in range(-3, 4):
+        gx = tx(g * 0.5)
+        if 70 <= gx <= 716:
+            svg.line(gx, ty(-2.05), gx, ty(1.22), stroke="#e8f0ee", sw=0.9)
+    for g in range(-4, 3):
+        gy = ty(g * 0.5)
+        if 150 <= gy <= 690:
+            svg.line(tx(-1.85), gy, tx(1.50), gy, stroke="#e8f0ee", sw=0.9)
 
-    # Overhead camera (behind tray)
-    svg.circle(tx(cam[0]), ty(cam[1]), 7, fill=ACCENT)
-    svg.text(tx(cam[0]) + 12, ty(cam[1]) + 4, "overhead_camera", size=11, fill=TEAL, weight="700")
-    svg.line(tx(cam[0]), ty(cam[1]), tx(cam[0]), ty(cam[1] + 0.45), stroke=ACCENT, sw=1.4)
+    # Shelf + dividers + front retainer
+    svg.rect(
+        tx(-width / 2),
+        ty(depth),
+        width * s,
+        depth * s,
+        fill=FILL_SHELF,
+        stroke=TEAL,
+        sw=1.6,
+        rx=4,
+    )
+    for x in shelf["divider_x_m"].values():
+        svg.rect(
+            tx(x - divider_t / 2),
+            ty(depth),
+            divider_t * s,
+            depth * s,
+            fill="#c8d2d9",
+            stroke=LINE,
+            sw=0.75,
+        )
+    svg.rect(
+        tx(-width / 2),
+        ty(depth),
+        width * s,
+        retainer_d * s,
+        fill=FILL_RETAINER,
+    )
+    for name, lane in lanes.items():
+        svg.text(
+            tx(lane["center_x_m"]),
+            ty(depth - 0.20),
+            name.replace("lane_", "L"),
+            size=10.5,
+            fill=TEAL,
+            weight="700",
+            anchor="middle",
+        )
+    badge_text(
+        svg, tx(0), ty(0.28), "shelf", fill="#ffffff", stroke="#c7dad4", text_fill=INK, size=11
+    )
+
+    # True rail line in shelf frame: y_world = 0 -> y_shelf = -workcell_pose[1] (-0.55 m)
+    rail_y_shelf = -workcell_pose[1]
+    rail_y_str = f"−{abs(rail_y_shelf):.2f} m" if rail_y_shelf < 0 else f"{rail_y_shelf:.2f} m"
+    svg.line(
+        tx(-1.68),
+        ty(rail_y_shelf),
+        tx(1.28),
+        ty(rail_y_shelf),
+        stroke="#9fb3ba",
+        sw=1.2,
+        dash="6 5",
+    )
+    badge_text(
+        svg,
+        tx(-1.26),
+        ty(rail_y_shelf),
+        f"rail line (y = {rail_y_str})",
+        fill="#f6faf9",
+        stroke="#d4e4df",
+        text_fill=MUTED,
+        size=9.5,
+        weight="600",
+        pad_x=7,
+        pad_y=3,
+    )
 
     # Stock tray
     tc = tray["center_xyz_m"]
     tw, td = tray["width_m"], tray["depth_m"]
     svg.rect(
         tx(tc[0] - tw / 2),
-        ty(tc[1] - td / 2),
+        ty(tc[1] + td / 2),
         tw * s,
         td * s,
         fill=FILL_TRAY,
         stroke=TEAL,
-        sw=1.8,
+        sw=1.6,
+        rx=5,
     )
     svg.text(
-        tx(tc[0]), ty(tc[1]) + 4, "stock_tray", size=12, fill=TEAL, weight="700", anchor="middle"
+        tx(tc[0]), ty(tc[1]) + 4, "stock tray", size=11.5, fill=TEAL, weight="700", anchor="middle"
     )
 
-    # Inspection station and discard box (CMB-126): fixed furniture left of the tray. The pad is
-    # a disc; the box is open at the top and sits on the pad's -x axis.
+    # Inspection station pad and discard box
     sc = station["pad_center_xyz_m"]
     pad_d = station["pad_size_xyz_m"][0]
-    svg.circle(tx(sc[0]), ty(sc[1]), pad_d / 2 * s, fill=FILL_PRODUCT, stroke=TEAL, sw=1.8)
-    svg.text(
-        tx(sc[0]),
-        ty(sc[1]) - pad_d / 2 * s - 8,
-        "station",
-        size=11,
-        fill=TEAL,
-        weight="700",
-        anchor="middle",
-    )
+    svg.circle(tx(sc[0]), ty(sc[1]), pad_d / 2 * s, fill=FILL_PRODUCT, stroke=TEAL, sw=1.6)
+    svg.label(tx(sc[0]), ty(sc[1]) - pad_d / 2 * s, "inspection pad", dx=-12, dy=-36, size=10.5)
+
     bc = box["rim_center_xyz_m"]
     box_w, box_d = box["outer_size_xyz_m"][0], box["outer_size_xyz_m"][1]
     svg.rect(
         tx(bc[0] - box_w / 2),
-        ty(bc[1] - box_d / 2),
+        ty(bc[1] + box_d / 2),
         box_w * s,
         box_d * s,
         fill=FILL_TRAY,
         stroke=LINE,
-        sw=1.8,
+        sw=1.6,
+        rx=4,
     )
     svg.text(
         tx(bc[0]),
-        ty(bc[1]) + box_d / 2 * s + 14,
-        "discard",
-        size=11,
+        ty(bc[1] - box_d / 2) + 18,
+        "discard box",
+        size=10.5,
         fill=INK,
         weight="700",
         anchor="middle",
     )
 
-    # Shelf footprint
-    svg.rect(tx(-width / 2), ty(0), width * s, depth * s, fill=FILL_SHELF)
-    for _name, x in dividers.items():
-        svg.rect(
-            tx(x - divider_t / 2),
-            ty(0),
-            divider_t * s,
-            depth * s,
-            fill="#c8d2d9",
-            stroke=LINE,
-            sw=1,
-        )
-    svg.rect(
-        tx(-width / 2),
-        ty(depth - retainer_d),
-        width * s,
-        retainer_d * s,
-        fill=FILL_RETAINER,
-        stroke=LINE,
+    # Overhead camera mast
+    svg.circle(tx(cam[0]), ty(cam[1]), 6.5, fill=TEAL, stroke="#ffffff", sw=1.5)
+    svg.text(
+        tx(cam[0]),
+        ty(cam[1]) + 22,
+        "overhead camera",
+        size=10.5,
+        fill=TEAL,
+        weight="700",
+        anchor="middle",
     )
-    for name, lane in lanes.items():
+
+    # Dimensions (non-overlapping!)
+    dim_h(svg, tx(-width / 2), tx(width / 2), ty(1.12), f"{width:.2f} m", text_y=ty(1.12) - 8)
+    dim_v(svg, tx(1.34), ty(depth), ty(0), f"{depth:.2f} m", text_x=tx(1.34) + 8)
+    # Place stock tray 1.40 m width dim ABOVE the tray in the open aisle so it never touches the camera
+    dim_h(
+        svg,
+        tx(tc[0] - tw / 2),
+        tx(tc[0] + tw / 2),
+        ty(tc[1] + td / 2 + 0.16),
+        f"{tw:.2f} m",
+        text_y=ty(tc[1] + td / 2 + 0.16) - 8,
+    )
+    dim_v(
+        svg,
+        tx(tc[0] + tw / 2 + 0.12),
+        ty(tc[1] + td / 2),
+        ty(tc[1] - td / 2),
+        f"{td:.2f} m",
+        text_x=tx(tc[0] + tw / 2 + 0.12) + 8,
+    )
+
+    axis_triad(svg, 672, 680, "+X", "+Y", length=24)
+
+    # ---------------------------------------------------------------- front elevation (XZ)
+    xs = 94.0
+    zs = 235.0
+    ex = 1002.0
+    floor_y = 516.0
+
+    def ex_(x_m: float) -> float:
+        return ex + x_m * xs
+
+    def ez(z_m: float) -> float:
+        return floor_y - z_m * zs
+
+    # Ground line, hatching, and world-Z ruler
+    ruler_x = 816.0
+    svg.line(ruler_x, ez(0), 1138, ez(0), stroke=LINE, sw=1.8)
+    for i in range(13):
+        hx = ruler_x + 12 + i * 25
+        svg.line(hx, ez(0), hx - 7, ez(-0.055), stroke="#b7c6cb", sw=0.9)
+    svg.line(ruler_x, ez(0), ruler_x, ez(1.25), stroke="#9fb3ba", sw=1.0)
+    for z_m in (0.0, 0.25, 0.50, 0.75, 1.00, 1.25):
+        svg.line(ruler_x - 4, ez(z_m), ruler_x + 4, ez(z_m), stroke="#9fb3ba", sw=1.0)
         svg.text(
-            tx(lane["center_x_m"]),
-            ty(depth / 2) + 4,
-            name.replace("lane_", "L"),
-            size=11,
-            fill=TEAL,
-            weight="700",
-            anchor="middle",
+            ruler_x - 8,
+            ez(z_m) + 3.5,
+            f"{z_m:.2f}",
+            size=9.5,
+            fill=MUTED,
+            weight="500",
+            anchor="end",
         )
+    svg.text(ruler_x - 8, ez(1.32), "z (m)", size=9.5, fill=MUTED, weight="600", anchor="end")
+    svg.text(1138, ez(0) + 24, "floor", size=10, fill=MUTED, weight="600", anchor="end")
 
-    svg.label(tx(0), ty(0), "shelf origin", dx=14, dy=-14)
-    note_y = ty(depth) + 22
-    svg.note(
-        f"shelf {width:.1f} m × {depth:.1f} m · 6 lanes · retainer {retainer_d:.2f} m deep",
-        40,
-        note_y,
-    )
-    svg.note(
-        f"tray {tw:.2f}×{td:.2f} m at shelf ({tc[0]:.2f}, {tc[1]:.2f}, {tc[2]:.2f}) m",
-        40,
-        note_y + 16,
-    )
-    svg.note(
-        f"overhead_camera mount at shelf ({cam[0]:.2f}, {cam[1]:.2f}, {cam[2]:.2f}) m",
-        40,
-        note_y + 32,
-    )
-    svg.note(
-        f"inspection station pad Ø{pad_d:.2f} m at shelf ({sc[0]:.2f}, {sc[1]:.2f}, {sc[2]:.2f}) m",
-        40,
-        note_y + 48,
-    )
-    svg.note(
-        f"discard box {box_w:.2f}×{box_d:.2f} m, rim at shelf ({bc[0]:.2f}, {bc[1]:.2f}, {bc[2]:.2f}) m",
-        40,
-        note_y + 64,
-    )
-    svg.note(
-        f"+Y toward customer / front retainer · wrist camera offset from tool0 {wrist_off} m",
-        40,
-        note_y + 80,
-    )
-
-    # --- Side view: Y right, Z up (compact inset under notes) ---
-    ss = 180.0
-    bx, by = 80.0, 740.0
-
-    def sx(y_m: float) -> float:
-        return bx + y_m * ss
-
-    def sz(z_m: float) -> float:
-        return by - z_m * ss
-
-    svg.text(bx, note_y + 116, "Side view (lane incline)", size=14, fill=MUTED)
-    bed_datum = depth - retainer_d
-    rear_z = bed_datum * math.tan(incline)
-    svg.line(sx(0), sz(rear_z), sx(bed_datum), sz(0), stroke=LINE, sw=2.2)
-    svg.line(sx(0), sz(-0.05), sx(depth), sz(-0.05), stroke=MUTED, sw=1, dash="4 3")
+    # Background (y_world = +0.55..+1.45): shelf slab (z = 0.71..0.75) and dividers (z = 0.75..1.17)
+    shelf_top_z = wz
+    shelf_bot_z = wz - support_t
+    div_top_z = wz + divider_h
     svg.rect(
-        sx(depth - retainer_d),
-        sz(retainer_h),
-        retainer_d * ss,
-        retainer_h * ss,
-        fill=FILL_RETAINER,
+        ex_(-width / 2),
+        ez(div_top_z),
+        width * xs,
+        divider_h * zs,
+        fill="#f2f6f7",
+        stroke="#b7c6cb",
+        sw=1.0,
+        opacity=0.85,
+    )
+    for x in shelf["divider_x_m"].values():
+        svg.line(ex_(x), ez(shelf_top_z), ex_(x), ez(div_top_z), stroke="#9fb3ba", sw=1.1)
+    svg.rect(
+        ex_(-width / 2),
+        ez(shelf_top_z),
+        width * xs,
+        support_t * zs,
+        fill=FILL_SHELF,
+        stroke=TEAL,
+        sw=1.2,
+        rx=2,
+    )
+    svg.text(ex_(0), ez(div_top_z) - 10, "shelf", size=11, fill=INK, weight="700", anchor="middle")
+
+    # Foreground (y_world = -0.80): pedestal + pad, discard box, and stock tray at TRUE x & z
+    pad_x = sc[0]
+    pad_w = station["pad_size_xyz_m"][0]
+    pad_t = station["pad_size_xyz_m"][2]
+    ped_w = station["pedestal_size_xyz_m"][0]
+    ped_h = station["pedestal_size_xyz_m"][2]
+    pad_top_z = wz + sc[2]
+    pad_bot_z = pad_top_z - pad_t
+
+    # Pedestal (z = 0.00..0.71) flush under pad (z = 0.71..0.75)
+    svg.rect(
+        ex_(pad_x - ped_w / 2),
+        ez(ped_h),
+        ped_w * xs,
+        ped_h * zs,
+        fill="#dce4e8",
+        stroke="#8d9fa8",
+        sw=1.1,
+        rx=2,
     )
     svg.rect(
-        sx(0),
-        sz(divider_h),
-        depth * ss,
-        divider_h * ss,
-        fill="none",
-        stroke=MUTED,
-        sw=1,
-        dash="3 3",
-    )
-    lean = (bottle_h - retainer_h) * math.tan(incline)
-    base_y = bed_datum - bottle_r
-    svg.rect(
-        sx(base_y - bottle_r),
-        sz(bottle_h * math.cos(incline)),
-        2 * bottle_r * ss,
-        bottle_h * math.cos(incline) * ss,
+        ex_(pad_x - pad_w / 2),
+        ez(pad_top_z),
+        pad_w * xs,
+        pad_t * zs,
         fill=FILL_PRODUCT,
         stroke=TEAL,
+        sw=1.4,
+        rx=2,
     )
-    svg.note(
-        f"incline {shelf['lane_incline_deg']:.1f}° · retainer {retainer_h:.2f} m · "
-        f"large bottle {bottle_h:.3f} m leans {lean:.3f} m past rail face",
-        bx,
-        by + 42,
+
+    # Discard box at TRUE x = -1.48 (-1.66..-1.30), z = 0.00..0.18
+    box_x = bc[0]
+    box_h = box["outer_size_xyz_m"][2]
+    box_wall = box["wall_thickness_m"]
+    box_floor = box_h - box["inner_depth_m"]
+    box_top_z = wz + bc[2]
+    box_bot_z = box_top_z - box_h
+    svg.rect(
+        ex_(box_x - box_w / 2),
+        ez(box_bot_z + box_floor),
+        box_w * xs,
+        box_floor * zs,
+        fill="#cfd8dc",
+        stroke=LINE,
+        sw=1.1,
     )
-    svg.note(
-        f"rear bed rise {rear_z:.3f} m · workcell_pose world {workcell_pose[:3]}",
-        bx,
-        by + 58,
+    svg.rect(
+        ex_(box_x - box_w / 2),
+        ez(box_top_z),
+        box_wall * xs,
+        box_h * zs,
+        fill="#cfd8dc",
+        stroke=LINE,
+        sw=1.1,
     )
-    svg.label(sx(bed_datum), sz(0), "shelf z=0 at retainer face", dx=12, dy=16)
+    svg.rect(
+        ex_(box_x + box_w / 2 - box_wall),
+        ez(box_top_z),
+        box_wall * xs,
+        box_h * zs,
+        fill="#cfd8dc",
+        stroke=LINE,
+        sw=1.1,
+    )
+
+    # Stock tray at TRUE x = 0 (-0.70..+0.70), z = 0.53..0.57
+    tray_t = tray["thickness_m"]
+    tray_top_z = wz + tc[2] + tray_t / 2
+    svg.rect(
+        ex_(tc[0] - tw / 2),
+        ez(tray_top_z),
+        tw * xs,
+        tray_t * zs,
+        fill=FILL_TRAY,
+        stroke=TEAL,
+        sw=1.4,
+        rx=2,
+    )
+
+    # Elevation labels (placed cleanly in open whitespace)
+    svg.label(
+        ex_(pad_x + pad_w / 2), ez(pad_bot_z + pad_t / 2), "inspection pad", dx=18, dy=18, size=10
+    )
+    svg.text(
+        ex_(tc[0]),
+        ez(tray_top_z - tray_t) + 18,
+        "stock tray",
+        size=10.5,
+        fill=TEAL,
+        weight="700",
+        anchor="middle",
+    )
+    svg.text(
+        ex_(box_x), ez(0) + 24, "discard box", size=10, fill=INK, weight="700", anchor="middle"
+    )
+
+    axis_triad(svg, 1086, 492, "+X", "+Z", length=22)
+
+    # Properly two-column aligned height table
+    svg.line(784, 560, 1136, 560, stroke="#d4e4df", sw=1.0)
+    svg.text(784, 582, "WORLD HEIGHTS", size=10, fill=TEAL, weight="700")
+    height_rows = [
+        ("Shelf + pad top", f"{shelf_top_z:.2f} m"),
+        ("Divider top", f"{div_top_z:.2f} m"),
+        ("Stock tray top", f"{tray_top_z:.2f} m"),
+        ("Discard box rim", f"{box_top_z:.2f} m"),
+        ("Wrist cam / tool0", f"({wrist_off[0]:.2f}, {wrist_off[1]:.2f}, {wrist_off[2]:.2f}) m"),
+    ]
+    hy = 606
+    for label_txt, val_txt in height_rows:
+        svg.text(784, hy, label_txt, size=10.5, fill=INK, weight="600")
+        svg.text(1136, hy, val_txt, size=10.5, fill=MUTED, weight="500", anchor="end")
+        hy += 22
+
+    _ = catalog
     write_svg(out / "workcell-top-side.svg", svg)
 
 
@@ -710,75 +1241,87 @@ def combined_layout(
     rail_box = parse_first_box(rail, "rail_base")
     carriage_box = parse_first_box(rail, "carriage")
 
-    # World frame: rail_base at origin; shelf at workcell_pose
     sx0, sy0, sz0 = workcell_pose[0], workcell_pose[1], workcell_pose[2]
     width = shelf["width_m"]
     depth = shelf["depth_m"]
     tc = tray["center_xyz_m"]
 
-    svg = Svg(980, 640, "Workcell and robot plan layout")
-    svg.caption("Combined plan: robot behind the shelf")
-    svg.note(
-        "World frame. rail_base at origin; shelf from baseline workcell_pose. Arm works from "
-        "rear.",
-        24,
-        42,
+    svg = Svg(1200, 700, "Workcell and robot plan layout")
+    header(
+        svg,
+        "Combined plan: robot behind the shelf",
+        f"World frame · rail_base at the origin · shelf at workcell_pose ({sx0:.2f}, {sy0:.2f}, {sz0:.2f}) m",
     )
 
-    s = 150.0
-    ox, oy = 490.0, 300.0
+    card(svg, 40, 106, 770, 560, "Plan view")
+    card(svg, 830, 106, 330, 560, "Key dimensions")
+
+    s = 140.0
+    ox, oy = 425.0, 412.0
 
     def wx(x_m: float) -> float:
         return ox + x_m * s
 
     def wy(y_m: float) -> float:
-        # Page +Y down; world +Y up-page would flip; keep world +Y down-page toward customer
         return oy - y_m * s
 
-    # Floor grid hint
+    # 1. Very light world grid clipped inside the plot region
+    for g in range(-2, 3):
+        svg.line(wx(g), wy(-1.60), wx(g), wy(1.65), stroke="#e8f0ee", sw=0.9)
     for g in range(-3, 4):
-        svg.line(wx(g), wy(-2.4), wx(g), wy(1.8), stroke="#eef1f3", sw=1)
-    for g in range(-3, 3):
-        svg.line(wx(-2.4), wy(g * 0.5), wx(2.4), wy(g * 0.5), stroke="#eef1f3", sw=1)
+        svg.line(wx(-2.2), wy(g * 0.5), wx(2.2), wy(g * 0.5), stroke="#e8f0ee", sw=0.9)
 
-    # Rail
+    # 2. Dashed 1.30 m reach envelope circle
+    svg.add(
+        f'<circle cx="{wx(0):.2f}" cy="{wy(0):.2f}" r="{1.30 * s:.2f}" '
+        f'fill="none" stroke="#9ecbc2" stroke-width="1.2" stroke-dasharray="6 4"/>'
+    )
+
+    # 3. Floor/workcell furniture: rail, shelf, stock tray, inspection pad, discard box, camera
     svg.rect(
         wx(-rail_box[0] / 2),
         wy(rail_box[1] / 2),
         rail_box[0] * s,
         rail_box[1] * s,
         fill=FILL_RAIL,
-        stroke=LINE,
-        sw=1.8,
+        stroke="#9fb3ba",
+        sw=1.2,
+        rx=5,
     )
-    svg.rect(
-        wx(-carriage_box[0] / 2),
-        wy(carriage_box[1] / 2),
-        carriage_box[0] * s,
-        carriage_box[1] * s,
-        fill=TEAL_SOFT,
-        stroke=TEAL,
-        sw=1.8,
+    svg.line(
+        wx(-rail_box[0] / 2 + 0.08),
+        wy(0),
+        wx(rail_box[0] / 2 - 0.08),
+        wy(0),
+        stroke="#b7c6cb",
+        sw=1.0,
+        dash="5 4",
     )
-    svg.text(wx(0), wy(0) - 14, "carriage", size=11, fill=TEAL, weight="700", anchor="middle")
-    svg.text(wx(0), wy(0) + 18, "rail_base", size=11, fill=TEAL, weight="700", anchor="middle")
+    badge_text(
+        svg,
+        wx(-1.62),
+        wy(0),
+        "rail",
+        fill=FILL_RAIL,
+        stroke="none",
+        text_fill=MUTED,
+        size=10.5,
+        weight="600",
+        pad_x=6,
+        pad_y=2,
+    )
 
-    # Arm reach sketch toward shelf (+Y): schematic links, not a joint solution
-    svg.line(wx(0), wy(0), wx(0), wy(sy0 * 0.55), stroke=ACCENT, sw=3.0)
-    svg.line(wx(0), wy(sy0 * 0.55), wx(0.15), wy(sy0), stroke=ACCENT, sw=2.2)
-    svg.circle(wx(0), wy(0.28), 5, fill=ACCENT)
-
-    # Shelf in world
+    # Shelf, dividers, and front retainer
     svg.rect(
         wx(sx0 - width / 2),
         wy(sy0 + depth),
         width * s,
         depth * s,
         fill=FILL_SHELF,
-        stroke=LINE,
-        sw=1.8,
+        stroke=TEAL,
+        sw=1.6,
+        rx=4,
     )
-    # Dividers
     for x in shelf["divider_x_m"].values():
         svg.rect(
             wx(sx0 + x - shelf["divider_thickness_m"] / 2),
@@ -787,9 +1330,8 @@ def combined_layout(
             depth * s,
             fill="#c8d2d9",
             stroke=LINE,
-            sw=0.8,
+            sw=0.75,
         )
-    # Front retainer
     svg.rect(
         wx(sx0 - width / 2),
         wy(sy0 + depth),
@@ -797,17 +1339,37 @@ def combined_layout(
         shelf["front_retainer_depth_m"] * s,
         fill=FILL_RETAINER,
     )
+    for name, lane in geom["lanes"].items():
+        svg.text(
+            wx(lane["center_x_m"]),
+            wy(sy0 + depth - 0.16),
+            name.replace("lane_", "L"),
+            size=10.5,
+            fill=TEAL,
+            weight="700",
+            anchor="middle",
+        )
+    badge_text(
+        svg,
+        wx(sx0),
+        wy(sy0 + 0.30),
+        "shelf · six lanes",
+        fill="#ffffff",
+        stroke="#c7dad4",
+        text_fill=INK,
+        size=11,
+    )
     svg.text(
         wx(sx0),
-        wy(sy0 + depth / 2) + 4,
-        "shelf (6 lanes)",
-        size=12,
-        fill=INK,
-        weight="700",
+        wy(sy0 + depth) - 12,
+        "customer face",
+        size=10.5,
+        fill=MUTED,
+        weight="600",
         anchor="middle",
     )
 
-    # Stock tray world
+    # Stock tray
     tray_wx = sx0 + tc[0]
     tray_wy = sy0 + tc[1]
     svg.rect(
@@ -817,33 +1379,29 @@ def combined_layout(
         tray["depth_m"] * s,
         fill=FILL_TRAY,
         stroke=TEAL,
-        sw=1.8,
+        sw=1.6,
+        rx=5,
     )
     svg.text(
         wx(tray_wx),
         wy(tray_wy) + 4,
-        "stock_tray",
-        size=12,
+        "stock tray",
+        size=11.5,
         fill=TEAL,
         weight="700",
         anchor="middle",
     )
 
-    # Inspection station and discard box world (CMB-126)
+    # Inspection pad and discard box
     sc = station["pad_center_xyz_m"]
+    pad_r = station["pad_size_xyz_m"][0] / 2
     station_wx = sx0 + sc[0]
     station_wy = sy0 + sc[1]
-    pad_r = station["pad_size_xyz_m"][0] / 2
-    svg.circle(wx(station_wx), wy(station_wy), pad_r * s, fill=FILL_PRODUCT, stroke=TEAL, sw=1.8)
-    svg.text(
-        wx(station_wx),
-        wy(station_wy) - pad_r * s - 8,
-        "inspection station",
-        size=11,
-        fill=TEAL,
-        weight="700",
-        anchor="middle",
+    svg.circle(wx(station_wx), wy(station_wy), pad_r * s, fill=FILL_PRODUCT, stroke=TEAL, sw=1.6)
+    svg.label(
+        wx(station_wx), wy(station_wy) - pad_r * s, "inspection pad", dx=-10, dy=-34, size=10.5
     )
+
     bc = box["rim_center_xyz_m"]
     box_wx = sx0 + bc[0]
     box_wy = sy0 + bc[1]
@@ -855,44 +1413,128 @@ def combined_layout(
         box_d * s,
         fill=FILL_TRAY,
         stroke=LINE,
-        sw=1.8,
+        sw=1.6,
+        rx=4,
     )
     svg.text(
         wx(box_wx),
-        wy(box_wy) + box_d / 2 * s + 14,
+        wy(box_wy - box_d / 2) + 18,
         "discard box",
-        size=11,
+        size=10.5,
         fill=INK,
         weight="700",
         anchor="middle",
     )
 
-    # Overhead camera world
+    # Overhead camera
     cam_wx = sx0 + cam[0]
     cam_wy = sy0 + cam[1]
-    svg.circle(wx(cam_wx), wy(cam_wy), 7, fill=ACCENT)
-    svg.text(wx(cam_wx) + 12, wy(cam_wy) + 4, "overhead_camera", size=11, fill=TEAL, weight="700")
+    svg.circle(wx(cam_wx), wy(cam_wy), 6.5, fill=TEAL, stroke="#ffffff", sw=1.5)
+    svg.text(
+        wx(cam_wx),
+        wy(cam_wy) + 22,
+        "overhead camera",
+        size=10.5,
+        fill=TEAL,
+        weight="700",
+        anchor="middle",
+    )
 
-    svg.label(wx(0), wy(0), "world / rail_base", dx=-190, dy=-30)
-    svg.label(wx(sx0), wy(sy0), "shelf", dx=14, dy=-10)
+    # 4. Carriage ON TOP OF rail
+    svg.rect(
+        wx(-carriage_box[0] / 2),
+        wy(carriage_box[1] / 2),
+        carriage_box[0] * s,
+        carriage_box[1] * s,
+        fill=TEAL_SOFT,
+        stroke=TEAL,
+        sw=1.5,
+        rx=5,
+    )
 
-    svg.note(
-        f"workcell_pose = [{sx0}, {sy0}, {sz0}, ...] m · robot between tray and shelf rear",
-        24,
-        580,
+    # 5. Articulated arm ON TOP OF carriage (proper top-down z-order!)
+    arm_pts = [(0.0, 0.0), (0.30, 0.22), (0.10, 0.42), (0.05, 0.47)]
+    link(
+        svg,
+        wx(arm_pts[0][0]),
+        wy(arm_pts[0][1]),
+        wx(arm_pts[1][0]),
+        wy(arm_pts[1][1]),
+        width=11,
+        fill="#eef3f5",
+        edge="#7f959e",
     )
-    svg.note(
-        f"station pad Ø{pad_r * 2:.2f} m at world ({station_wx:.2f}, {station_wy:.2f}, "
-        f"{sz0 + sc[2]:.2f}) m · discard box {box_w:.2f}×{box_d:.2f} m at "
-        f"({box_wx:.2f}, {box_wy:.2f}) m",
-        24,
-        596,
+    link(
+        svg,
+        wx(arm_pts[1][0]),
+        wy(arm_pts[1][1]),
+        wx(arm_pts[2][0]),
+        wy(arm_pts[2][1]),
+        width=9,
+        fill="#eef3f5",
+        edge="#7f959e",
     )
-    svg.note(
-        "+Y toward customer (front retainer) · arm inserts from rear (−Y side of shelf depth)",
-        24,
-        612,
+    link(
+        svg,
+        wx(arm_pts[2][0]),
+        wy(arm_pts[2][1]),
+        wx(arm_pts[3][0]),
+        wy(arm_pts[3][1]),
+        width=7,
+        fill="#cfd8dc",
+        edge="#6f8089",
     )
+    # Small top-down orange jaws at tool tip
+    gx_tip, gy_tip = wx(arm_pts[3][0]), wy(arm_pts[3][1])
+    svg.line(gx_tip - 5, gy_tip, gx_tip - 8, gy_tip - 7, stroke=ORANGE, sw=2.6, cap="round")
+    svg.line(gx_tip + 3, gy_tip - 2, gx_tip, gy_tip - 9, stroke=ORANGE, sw=2.6, cap="round")
+    for idx, (ax_m, ay_m) in enumerate(arm_pts[:3]):
+        robot_joint(svg, wx(ax_m), wy(ay_m), r=(7.0 if idx == 0 else 5.2))
+
+    # 6. Callouts (on top of everything, zero crossings)
+    svg.label(wx(0), wy(0), "rail_base / world origin", dx=-62, dy=-44, size=10.5)
+    svg.label(
+        wx(carriage_box[0] / 2 - 0.04),
+        wy(-carriage_box[1] / 2 + 0.04),
+        "carriage",
+        dx=38,
+        dy=26,
+        size=10.5,
+    )
+
+    axis_triad(svg, 732, 626, "+X", "+Y", length=24)
+
+    # Right-hand dimension panel
+    cam_y_str = f"y = −{abs(cam_wy):.2f} m" if cam_wy < 0 else f"y = {cam_wy:.2f} m"
+    rows = [
+        (FILL_RAIL, "Rail span", f"{rail_box[0]:.2f} m"),
+        (FILL_SHELF, "Shelf", f"{width:.2f} × {depth:.2f} m"),
+        (FILL_TRAY, "Stock tray", f"{tray['width_m']:.2f} × {tray['depth_m']:.2f} m"),
+        (FILL_PRODUCT, "Inspection pad", f"Ø {pad_r * 2:.2f} m"),
+        (FILL_TRAY, "Discard box", f"{box_w:.2f} × {box_d:.2f} m"),
+        (TEAL, "Camera mast", cam_y_str),
+        (TEAL_SOFT, "UR10e reach", "R = 1.30 m"),
+    ]
+    y = 166
+    for fill, label_txt, value in rows:
+        svg.rect(862, y - 10, 12, 12, fill=fill, stroke="#9fb3ba", sw=0.8, rx=3)
+        svg.text(884, y, label_txt, size=11, fill=INK, weight="600")
+        svg.text(1126, y, value, size=11, fill=MUTED, weight="500", anchor="end")
+        y += 32
+
+    svg.line(862, 404, 1126, 404, stroke="#d4e4df", sw=1.0)
+    svg.text(862, 432, "FRAME", size=10.5, fill=TEAL, weight="700")
+    for i, line_txt in enumerate(
+        (
+            "rail_base at the world origin",
+            f"shelf at ({sx0:.2f}, {sy0:.2f}, {sz0:.2f}) m",
+            "+Y points toward the customer",
+            "the arm works from the rear (−Y)",
+            "dashed circle: 1.30 m reach",
+        )
+    ):
+        svg.text(862, 458 + i * 21, line_txt, size=10.5, fill=MUTED, weight="500")
+
     write_svg(out / "layout-plan.svg", svg)
 
 
@@ -915,16 +1557,20 @@ def lane_cross_section(geom: dict, catalog: dict, out: Path) -> None:
     bed_datum = depth - retainer_d
     rear_z = bed_datum * math.tan(incline)
 
-    svg = Svg(900, 420, "Lane cross-section schematic")
-    svg.caption("Lane cross-section: incline, retainer, settled product")
-    svg.note(
-        "Numbers from workcell_geometry.yaml and product_collision_catalog.yaml (large bottle).",
-        24,
-        42,
+    svg = Svg(1200, 650, "Lane cross-section schematic")
+    header(
+        svg,
+        "Lane cross-section: incline, retainer, settled product",
+        "Dimensions from workcell_geometry.yaml and product_collision_catalog.yaml · settled large bottle",
     )
 
-    s = 320.0
-    ox, oy = 60.0, 360.0
+    # Equal-height cards!
+    card(svg, 40, 106, 780, 514, "Section (1:1 scale)")
+    card(svg, 840, 106, 320, 514, "Dimensions")
+
+    # Isotropic 1:1 scale so angles, rollers, and bottle corners are geometrically exact
+    s = 630.0
+    ox, oy = 148.0, 524.0
 
     def sx(y_m: float) -> float:
         return ox + y_m * s
@@ -932,85 +1578,194 @@ def lane_cross_section(geom: dict, catalog: dict, out: Path) -> None:
     def sz(z_m: float) -> float:
         return oy - z_m * s
 
-    # Support slab under surface
-    # Surface points
     y0, z0 = 0.0, rear_z
     y1, z1 = bed_datum, 0.0
-    # Thicken downward along approximate normal
+    # Upward normal to bed: (sin(incline), cos(incline)); downward normal into slab: (-sin, -cos)
     nx = math.sin(incline)
     nz = math.cos(incline)
+
+    # Horizontal z = 0 datum line from rear to retainer face (anchors 0.059 m rise and 4.0° angle)
+    svg.line(sx(0) - 24, sz(0), sx(bed_datum), sz(0), stroke="#b7c6cb", sw=1.0, dash="4 4")
+
+    # Support slab (true perpendicular rectangle, flush with retainer face)
     svg.poly(
         [
             (sx(y0), sz(z0)),
             (sx(y1), sz(z1)),
-            (sx(y1 + support * nx), sz(z1 - support * nz)),
-            (sx(y0 + support * nx), sz(z0 - support * nz)),
+            (sx(y1 - support * nx), sz(z1 - support * nz)),
+            (sx(y0 - support * nx), sz(z0 - support * nz)),
         ],
         fill=FILL_SHELF,
         stroke=LINE,
-        sw=1.6,
+        sw=1.3,
     )
-    # Rollers (visual)
+
+    # Rollers (true circles tangent to top surface)
+    roller_centers: list[tuple[float, float]] = []
     count = int(depth / roller_pitch)
     for i in range(count):
         yd = (i + 0.5) * roller_pitch
-        if yd > bed_datum:
+        if yd > bed_datum - roller_r:
             break
-        zs = (bed_datum - yd) * math.tan(incline)
-        cx = sx(yd - roller_r * math.sin(incline))
-        cy = sz(zs - roller_r * math.cos(incline))
-        svg.circle(cx, cy, roller_r * s, fill="#9aa6b0", stroke=LINE, sw=1)
+        z_surface = (bed_datum - yd) * math.tan(incline)
+        cx = sx(yd - roller_r * nx)
+        cy = sz(z_surface - roller_r * nz)
+        roller_centers.append((cx, cy))
+        svg.circle(cx, cy, roller_r * s, fill="#cfd8dc", stroke="#7f919b", sw=0.9)
 
     # Front retainer
     svg.rect(
-        sx(depth - retainer_d),
+        sx(bed_datum),
         sz(retainer_h),
         retainer_d * s,
         retainer_h * s,
         fill=FILL_RETAINER,
+        stroke=LINE,
+        sw=1.2,
+        rx=2,
     )
-    # Divider ghost height
-    svg.line(sx(0), sz(divider_h), sx(depth), sz(divider_h), stroke=MUTED, sw=1, dash="4 3")
-    svg.note(f"divider height {divider_h:.2f} m", sx(0.05), sz(divider_h) - 8)
 
-    # Product resting against the retainer, tilted with the bed, drawn as a parallelogram.
+    # Divider height reference line
+    svg.line(sx(0.0), sz(divider_h), sx(depth), sz(divider_h), stroke=MUTED, sw=1.0, dash="6 5")
+    svg.text(
+        sx(0.02),
+        sz(divider_h) - 8,
+        f"divider height {divider_h:.2f} m",
+        size=10.5,
+        fill=MUTED,
+        weight="600",
+    )
+
+    # Settled large bottle, tilted with the bed and resting against the retainer
     contact_y = bed_datum
-    # Bottle center behind the retainer face by the projected radius.
     base_center_y = contact_y - bottle_r * math.cos(incline)
     base_center_z = bottle_r * math.sin(incline)
-    hh = bottle_h
-    # Bed rises toward -y: the unit along the surface toward the front has dy>0, dz<0.
     along_y = math.cos(incline)
     along_z = -math.sin(incline)
-    # Normal up from the bed.
-    n_y = math.sin(incline)
-    n_z = math.cos(incline)
-    # Base corners at ±r along the surface, height along the normal.
     corners = []
     for a in (-bottle_r, bottle_r):
-        for b in (0.0, hh):
-            yy = base_center_y + a * along_y + b * n_y
-            zz = base_center_z + a * along_z + b * n_z
+        for b in (0.0, bottle_h):
+            yy = base_center_y + a * along_y + b * nx
+            zz = base_center_z + a * along_z + b * nz
             corners.append((sx(yy), sz(zz)))
     ordered = [corners[0], corners[1], corners[3], corners[2]]
-    svg.poly(ordered, fill=FILL_PRODUCT, stroke=TEAL, sw=1.8)
+    svg.poly(ordered, fill=FILL_PRODUCT, stroke=TEAL, sw=2.0)
 
-    svg.label(sx(contact_y), sz(0), "retainer face (z=0)", dx=-20, dy=22)
+    # Label band on the bottle
+    band = []
+    for b in (0.10, 0.19):
+        for a in (-bottle_r * 0.90, bottle_r * 0.90):
+            yy = base_center_y + a * along_y + b * nx
+            zz = base_center_z + a * along_z + b * nz
+            band.append((sx(yy), sz(zz)))
+    svg.poly([band[0], band[2], band[3], band[1]], fill="#f7fcfb", stroke="none")
+
+    # Clean 4.0° angle arc at rear lip between horizontal reference and bed surface
+    ref_len = 138.0
+    rx0, rz0 = sx(y0), sz(z0)
+    svg.line(rx0, rz0, rx0 + ref_len, rz0, stroke=MUTED, sw=0.9, dash="4 3")
+    arc_r = 122.0
+    svg.add(
+        f'<path d="M {rx0 + arc_r:.2f} {rz0:.2f} A {arc_r:.2f} {arc_r:.2f} 0 0 1 '
+        f'{rx0 + arc_r * math.cos(incline):.2f} {rz0 + arc_r * math.sin(incline):.2f}" '
+        f'fill="none" stroke="{TEAL}" stroke-width="1.3"/>'
+    )
+    svg.text(rx0 + arc_r + 8, rz0 + 2, f"{incline_deg:.1f}°", size=10.5, fill=TEAL, weight="700")
+
+    # Dimensions (normalized arrowheads, zero overlap!)
+    dim_h(svg, sx(0), sx(depth), 196, f"{depth:.2f} m", text_y=188)
+    dim_v(svg, sx(0) - 22, sz(rear_z), sz(0), f"{rear_z:.3f} m", text_x=sx(0) - 30, anchor="end")
+    dim_v(
+        svg,
+        sx(depth) + 18,
+        sz(retainer_h),
+        sz(0),
+        f"{retainer_h:.2f} m",
+        text_x=sx(depth) + 26,
+        anchor="start",
+    )
+    bottle_top_z = base_center_z + bottle_h * nz
+    svg.line(
+        sx(0.64),
+        sz(bottle_top_z),
+        sx(base_center_y - bottle_r * along_y + bottle_h * nx),
+        sz(bottle_top_z),
+        stroke="#c4d3d8",
+        sw=0.9,
+        dash="3 3",
+    )
+    dim_v(
+        svg,
+        sx(0.64),
+        sz(bottle_top_z),
+        sz(base_center_z),
+        f"{bottle_h:.3f} m",
+        text_x=sx(0.64) - 8,
+        anchor="end",
+    )
+
+    # Callouts (placed cleanly in open space, zero crossings!)
+    bottle_anchor_y = base_center_y - bottle_r * along_y + bottle_h * 0.88 * nx
+    bottle_anchor_z = base_center_z - bottle_r * along_z + bottle_h * 0.88 * nz
     svg.label(
-        sx(base_center_y), sz(base_center_z + hh * n_z * 0.55), "large bottle", dx=-100, dy=-8
+        sx(bottle_anchor_y),
+        sz(bottle_anchor_z),
+        "large bottle",
+        dx=-44,
+        dy=-36,
+        size=11,
     )
-    svg.note(
-        f"incline {incline_deg:.1f}° · rear rise {rear_z:.3f} m · lean past rail {(lean):.3f} m "
-        f"(height {bottle_h:.3f} m − retainer {retainer_h:.2f} m) × tan(incline)",
-        24,
-        400,
+    svg.label(
+        sx(bed_datum + retainer_d / 2),
+        sz(retainer_h),
+        "retainer",
+        dx=22,
+        dy=-34,
+        size=10.5,
     )
-    svg.note(
-        f"rollers radius {roller_r:.3f} m pitch {roller_pitch:.2f} m (visual); collision is the "
-        "inclined plane",
-        24,
-        416,
+    svg.label(
+        sx(contact_y),
+        sz(0),
+        "retainer face (z = 0)",
+        dx=-36,
+        dy=56,
+        size=10.5,
     )
+    mid_roller = roller_centers[5]
+    svg.label(
+        mid_roller[0],
+        mid_roller[1],
+        "rollers",
+        dx=-26,
+        dy=62,
+        size=10.5,
+    )
+
+    # Right-hand Dimensions panel
+    rows = [
+        (FILL_SHELF, "Lane depth", f"{depth:.2f} m"),
+        (FILL_PRODUCT, "Incline", f"{incline_deg:.1f}°"),
+        (FILL_ARM, "Rear rise", f"{rear_z:.3f} m"),
+        (FILL_RETAINER, "Retainer", f"{retainer_d:.2f} × {retainer_h:.2f} m"),
+        (FILL_PRODUCT, "Large bottle", f"Ø {bottle_r * 2:.3f} × {bottle_h:.3f} m"),
+        (FILL_PRODUCT, "Lean past rail", f"{lean:.3f} m"),
+        (FILL_TRAY, "Rollers", f"Ø {roller_r * 2:.3f} m · pitch {roller_pitch:.3f} m"),
+        (FILL_SHELF, "Divider height", f"{divider_h:.2f} m"),
+    ]
+    y = 166
+    for fill, label_txt, value in rows:
+        svg.rect(864, y - 10, 12, 12, fill=fill, stroke="#9fb3ba", sw=0.8, rx=3)
+        svg.text(886, y, label_txt, size=10.5, fill=INK, weight="600")
+        svg.text(1136, y, value, size=10.5, fill=MUTED, weight="500", anchor="end")
+        y += 32
+
+    svg.line(864, 444, 1136, 444, stroke="#d4e4df", sw=1.0)
+    svg.text(864, 470, "NOTES", size=10, fill=TEAL, weight="700")
+    svg.text(864, 494, "The rollers are visual.", size=10, fill=MUTED, weight="500")
+    svg.text(
+        864, 514, "The collision surface is the inclined plane.", size=10, fill=MUTED, weight="500"
+    )
+
     write_svg(out / "lane-cross-section.svg", svg)
 
 

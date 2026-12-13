@@ -26,10 +26,12 @@ _The simulated workcell: a UR10e arm on a rail between the stock tray (left) and
   contents from the arm's wrist camera: `just demo sensor:=true` runs it on a three-product
   fixture. The default demo scene stocks several products per class, which the camera identity
   path cannot tell apart yet, so it runs on simulator ground truth and says so when it starts.
-- **Turn a product to read its label (optional, off by default).** With the identity channel on, the
-  arm can pick a tray product whose label faces away, set it down turned (at most 45 degrees, or 60
-  at a free spot of the tray when staging is on) and let the camera look again. A product that is
-  still not named is left to a human and never picked.
+- **Turn a product to read its label (on by default).** With the identity channel on, a tray front
+  the survey cannot name is placed on the fixed inspection station, turned one 45-degree step at a
+  time with the gripper, and looked at again from the 36-degree confirm view. A named product is
+  routed to its lane; a full turn with no name is dropped in the discard box, so it stops blocking
+  its column. An unmatched product is never placed in a lane. `inspect_station:=false` restores the
+  old leave-it-for-a-human path; the tray survey's own in-place turn remains optional.
 - **Ask for one transfer.** The `RestockProduct` ROS action moves one product; the autonomous loop
   is built on top of it.
 - **Replay scenarios exactly.** Seeded product layouts are byte-for-byte reproducible, so a

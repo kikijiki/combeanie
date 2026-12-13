@@ -88,8 +88,9 @@ const config: Config = {
     navbar: {
       title: 'combeanie',
       logo: {
-        alt: 'combeanie logo',
+        alt: 'combeanie logo: a robot arm wearing a blue beanie',
         src: 'img/logo.svg',
+        srcDark: 'img/logo-dark.svg',
       },
       items: [
         {

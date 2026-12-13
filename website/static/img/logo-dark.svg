@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <!-- floor shadow -->
+  <ellipse cx="32" cy="58.5" rx="22" ry="3.5" fill="#123f37"/>
+
+  <!-- rail-mounted base -->
+  <path d="M18 46h28v7.5c0 3.6-6.3 6.5-14 6.5s-14-2.9-14-6.5V46Z"
+        fill="#e8edf0" stroke="#d7ebe6" stroke-width="2.4" stroke-linejoin="round"/>
+
+  <!-- beanie on the shoulder cap -->
+  <path d="M20 46c0-9.8 5.4-14.5 12-14.5S44 36.2 44 46H20Z" fill="#2f7ec4"/>
+  <path d="M20 46c0-9.8 5.4-14.5 12-14.5S44 36.2 44 46" stroke="#d7ebe6" stroke-width="2.4"
+        stroke-linejoin="round"/>
+  <rect x="18.5" y="43.5" width="27" height="5.5" rx="2.75" fill="#d7ebe6"/>
+  <circle cx="32" cy="30.5" r="4.2" fill="#e8a33d"/>
+  <circle cx="32" cy="30.5" r="4.2" stroke="#d7ebe6" stroke-width="1.6"/>
+
+  <!-- lower arm, attached at the shoulder beside the hat -->
+  <circle cx="45" cy="44.5" r="4.2" fill="#e8edf0" stroke="#d7ebe6" stroke-width="2.2"/>
+  <path d="M45 44.5 49.5 30.5" stroke="#dfe8ec" stroke-width="7.6" stroke-linecap="round"/>
+  <path d="M45 44.5 49.5 30.5" stroke="#d7ebe6" stroke-width="2.4" stroke-linecap="round"
+        opacity=".55"/>
+
+  <!-- elbow -->
+  <circle cx="49.5" cy="30.5" r="5.2" fill="#e8edf0" stroke="#d7ebe6" stroke-width="2.4"/>
+
+  <!-- forearm -->
+  <path d="M49.5 30.5 38.5 17.5" stroke="#dfe8ec" stroke-width="7.6" stroke-linecap="round"/>
+  <path d="M49.5 30.5 38.5 17.5" stroke="#d7ebe6" stroke-width="2.4" stroke-linecap="round"
+        opacity=".55"/>
+
+  <!-- wrist and gripper -->
+  <circle cx="38.5" cy="17.5" r="5.2" fill="#e8edf0" stroke="#d7ebe6" stroke-width="2.4"/>
+  <path d="M35.5 13.3 32.5 7.2M41.5 13.3l3-6.1" stroke="#e8a33d" stroke-width="3.8"
+        stroke-linecap="round"/>
+</svg>

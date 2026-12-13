@@ -72,8 +72,9 @@ export default function CompositionDiagram(): React.ReactElement {
         ))}
       </div>
       <div className={styles.legend}>
-        Enabled by default: wrist perception · lane survey · depth obstacles.
-        Opt-in: coordinated tray survey / campaign · turn-and-replace and staging · overhead object perception · reasoner.
+        Enabled by default: wrist perception · lane survey · depth obstacles · inspection station
+        (with turn-and-replace and viewpoint). Opt-in: coordinated tray survey / campaign · tray
+        turn staging · overhead object perception · reasoner.
       </div>
     </div>
   );

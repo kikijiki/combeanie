@@ -609,8 +609,8 @@ def test_a_look_refused_from_one_view_is_not_retried_until_the_arm_moves():
 #
 # A GEN-008 bottle (unregistered, the registered GEN-007's look-alike) was named GEN-007 from the
 # brand and kind band alone: the flavour that separates the twins was not read and, being no
-# registered product's word, contradicted nothing. The station now accepts a text name only when
-# the look read the named product's whole label.
+# registered product's word, contradicted nothing. The ladder now accepts a station text name only
+# when the look read the named product's flavour word; the gate below audits, never demotes.
 
 GEN007_REPLY = {
     "status": 0,

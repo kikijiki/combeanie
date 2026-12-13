@@ -57,8 +57,10 @@ issuing another behavior. Timeout and late-result reconciliation are limitations
 With `identity_source:=learned` the close view asks the identity ladder to name the candidate.
 `wanted_skus` limits the survey to SKUs a lane needs: a candidate named as another SKU is refuted
 (`SKU_NOT_WANTED`; its identity stays on the world state) and one the ladder cannot name after its
-looks is refuted as `IDENTITY_UNRESOLVED`, which is not a failure: the product is left to a human
-and is never picked. A close view that ends "not yet" is followed by up to `max_relooks` looks from
+looks is refuted as `IDENTITY_UNRESOLVED`, which is not a failure: by default the campaign diverts
+the front to the inspection station, which either names it or discards it (see
+[Inspection station](./inspection-station)). With `inspect_station:=false` it is left to a human
+instead. A close view that ends "not yet" is followed by up to `max_relooks` looks from
 other azimuths. With `survey_turn_replace:=true` (off by default) and a suggested turn, the survey
 instead calls `/turn_replace_product`, at most `max_turns_per_product` times for one product and
 within `turn_budget_s`, and looks again at the product's new pose, which it treats as the same
@@ -69,8 +71,10 @@ exceeds 45 degrees, or whose in-place spot is refused, is carried to a free spot
 (clear of other products and outside every feed lane, with an aisle margin of 4 cm for the
 fingers; scenario-declared tray boxes count as obstacles), turned up to 60 degrees and set down, at
 most twice per product; a staged product that is not named afterwards is put back into its slot.
-A product with another ahead of it in its feed column is not picked, so a front that cannot be
-named blocks the products behind it; the result counts these as `unresolved_blocked_candidates`.
+A product with another ahead of it in its feed column is not picked, so a front that stays
+unnamed and is not diverted to the station blocks the products behind it; the result counts these
+as `unresolved_blocked_candidates`. On the default path the station removes the blocker: it routes
+a named product or discards an exhausted one, letting the column proceed.
 
 The shipped camera backend is classical (`ColourDepthBackend`), not a neural net. Any learned
 pose or detection backend sits behind the same message contracts.

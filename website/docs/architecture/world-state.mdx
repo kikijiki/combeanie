@@ -88,13 +88,20 @@ transfers finish under their original policy while new selections see the new in
 | `/world_state/reserve_task`         | Opaque reservation capability (`anchor_only` for a turn-and-replace: the lane anchors the reservation and holds nothing against the product) |
 | `/world_state/validate_reservation` | Revalidate reserved stage                                 |
 | `/world_state/commit_attachment`    | Semantic attach under token                               |
-| `/world_state/commit_detachment`    | Semantic place (needs post-release lane evidence)         |
+| `/world_state/commit_detachment`    | Semantic place or DISCARD (a place needs post-release lane evidence) |
 | `/world_state/release_reservation`  | Release capability                                        |
 | `/world_state/set_lane_policy`      | Revision-fenced runtime lane intent, persisted atomically |
 
 Mutation replies carry opaque tokens that must never be logged or snapshotted. An orphaned
 reservation permanently inhibits coordinator admission until the operator clears the cause;
 there is no force-release shortcut.
+
+`commit_detachment` carries a disposition. A `DISCARD` (CMB-126) marks the object `Removed`, drops
+any lane membership without crediting one, and records it: a product dropped in the inspection
+station's discard box has left the shop, refuses further observations and cannot be reserved
+again. A release without membership (the turn-and-replace put-back) leaves the product tracked and
+free. The station's discard still releases its anchor reservation as a clean free end, so the cell
+is not stranded.
 
 ## Attachment time and clock authority
 

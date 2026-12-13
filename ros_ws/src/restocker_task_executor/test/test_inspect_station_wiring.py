@@ -5,7 +5,7 @@
 """Static wiring contract for the CMB-126 campaign divert (no ROS, no build).
 
 The divert must exist only behind the launch/parameter switch: the campaign reads
-``inspect_station`` (default false), calls the InspectOnStation action server from the
+``inspect_station`` (default true), calls the InspectOnStation action server from the
 IDENTITY_UNRESOLVED refutation branch, and the baseline launch both starts the server and passes
 the switch. This pins the wiring that a pure ledger test cannot see.
 """
@@ -75,9 +75,9 @@ INSPECT_ACTION = "restocker_interfaces/action/inspect_on_station.hpp"
 UNRESOLVED_BRANCH = "SurveyTray::Result::REFUTATION_IDENTITY_UNRESOLVED"
 
 
-def test_campaign_reads_the_switch_default_off() -> None:
+def test_campaign_reads_the_switch_default_on() -> None:
     source = CAMPAIGN.read_text(encoding="utf-8")
-    assert 'parameter<bool>("inspect_station", false)' in source
+    assert 'parameter<bool>("inspect_station", true)' in source
     assert "inspect_station_client_" in source
     assert INSPECT_ACTION in source
 
@@ -98,12 +98,12 @@ def test_campaign_diverts_before_the_human_mark() -> None:
     assert "OUTCOME_ABORTED" in window
 
 
-def test_launch_argument_defaults_off_and_starts_the_node() -> None:
+def test_launch_argument_defaults_on_and_starts_the_node() -> None:
     source = LAUNCH.read_text(encoding="utf-8")
     declaration = 'DeclareLaunchArgument(\n                "inspect_station"'
     assert declaration in source
     argument = source.index(declaration)
-    assert 'default_value="false"' in source[argument : argument + 300]
+    assert 'default_value="true"' in source[argument : argument + 300]
     assert 'executable="inspect_station_node"' in source
     assert '"inspect_station": ParameterValue(' in source
     assert "inspect_station_node," in source
@@ -226,9 +226,7 @@ def test_node_finalizes_the_station_target() -> None:
     assert "cancel_station_target(context.source_object_id);" in source
     refresh = source.index("void InspectStationNode::run_refresh")
     window = source[
-        refresh : source.index(
-            "double InspectStationNode::product_half_height_m", refresh
-        )
+        refresh : source.index("double InspectStationNode::product_half_height_m", refresh)
     ]
     assert "cancel_station_target(context.source_object_id);" in window
     # The cancel carries is_final=true so perception's is_final path clears the claim/settle_move.
@@ -266,7 +264,7 @@ def test_campaign_refresh_waits_for_the_station_look_verdict() -> None:
     assert "tray_stock_observation_ns" not in window
     assert "station_look" in window
     # B10: the deadline covers a loaded look, and a late verdict is reported, not silently stale.
-    assert "station_refresh_timeout_sec\", 120.0" in source
+    assert 'station_refresh_timeout_sec", 120.0' in source
     assert "arrived after the" in window
     assert "no fresh station_look verdict within" in window
 
@@ -376,9 +374,9 @@ def test_coordinator_selection_carries_the_station_source_region() -> None:
 
 
 if __name__ == "__main__":
-    test_campaign_reads_the_switch_default_off()
+    test_campaign_reads_the_switch_default_on()
     test_campaign_diverts_before_the_human_mark()
-    test_launch_argument_defaults_off_and_starts_the_node()
+    test_launch_argument_defaults_on_and_starts_the_node()
     test_node_uses_the_ledger_outcome_mapping()
     test_node_commands_a_confirm_viewpoint_before_every_look()
     test_node_confirm_geometry_is_the_030_m_36_degree_pose()

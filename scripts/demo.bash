@@ -14,13 +14,16 @@
 #     off, so exactly one producer owns each topic. The sensor-driven path cannot run this scene
 #     yet, because its identity assigner names a product by its class and so cannot tell several
 #     SKUs of one class apart at tray and lane range. Nothing about identity is simulated: the
-#     ground-truth producer reports each product's declared SKU, which is what that path is.
+#     ground-truth producer reports each product's declared SKU, which is what that path is. The
+#     inspection station is on by default and can rescue a front the class-only assigner cannot
+#     name, but no sensor-driven showcase acceptance exists yet, so the showcase stays ground truth.
 #   learned (`learned:=true`, CMB-ADR-0023): the showcase scene on the sensor-driven path with the
 #     learned identity pipeline: depth proposals named by the identity ladder in a sidecar
 #     (`just identity-setup` builds its environment once; this mode refuses to start without it),
 #     lane stock and inventory running beside the wrist lane survey. Products the ladder cannot
-#     name are left to a human and stay on the tray, so a lane can end short. It becomes the
-#     default showcase only after its held-out acceptance round passes.
+#     name are diverted to the inspection station (on by default) and routed or discarded within
+#     its per-run budget; a lane can still end short. It becomes the default showcase only after
+#     its held-out acceptance round passes.
 #   gt (`gt:=true`): the dense plain-coloured fixture, thirteen transfers, same ground-truth path.
 #   sensor (`sensor:=true`): the shipped sensor-driven path -- no evidence pins at all, so this
 #     runs exactly what `baseline.launch.py` runs: wrist lane survey and wrist tray confirm own the
@@ -172,7 +175,8 @@ if [[ "$ground_truth" == "true" ]]; then
     printf -- '-- labelled cans and bottles, five SKUs: a stocked shelf and a packed back room.\n'
     printf -- '-- Ground truth is pinned onto the ingest topics and the wrist tray duties are off,\n'
     printf -- '-- so each ingest topic has exactly one producer. The sensor-driven path cannot name\n'
-    printf -- '-- several SKUs of one class yet, so this scene does not run on it. --\n'
+    printf -- '-- several SKUs of one class yet; the station can rescue a front, but this scene has no\n'
+    printf -- '-- sensor-driven acceptance, so it runs on ground truth. --\n'
     printf -- '-- The sensor-driven path: just demo sensor:=true. Dense plain fixture: gt:=true. --\n'
   else
     scenario_args=(
@@ -198,7 +202,8 @@ elif [[ "$mode" == "learned" ]]; then
   printf -- '-- LEARNED IDENTITY MODE (learned:=true; identity_source:=learned, no evidence pins) --\n'
   printf -- '-- the showcase on the sensor-driven path: depth proposals named by the identity ladder\n'
   printf -- '-- (sidecar: just identity-setup), lane stock and inventory beside the wrist lane survey.\n'
-  printf -- '-- Products the ladder cannot name stay on the tray (left to a human); a lane can end short. --\n'
+  printf -- '-- Unnameable fronts go to the inspection station (on by default) and are routed or discarded;\n'
+  printf -- '-- the per-run station budget can still leave a lane short. --\n'
 else
   # The shipped configuration: no evidence pins. baseline.launch.py's own defaults are the
   # sensor-driven configuration (ground truth demoted to /perception/ground_truth/*, wrist lane

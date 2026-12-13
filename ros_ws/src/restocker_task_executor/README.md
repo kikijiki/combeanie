@@ -290,8 +290,35 @@ For one named tray product it picks the product with the generated side grasp an
 0.08 m toward the robot (the grasp's retract direction), turns it about its own vertical axis by at most 45 degrees
 in straight legs of at most 15 degrees, sets it down, releases it, retreats, and leaves it for the ordinary
 observation path to re-track. It exists so that a label facing away from the camera can be shown to the identity
-ladder. It is not wired into the autonomous campaign or the learned duty and shares the motion backend with the
-coordinator and the survey, so start it with `task_coordinator:=false turn_replace:=true`.
+ladder. Its default client is the inspection station (CMB-126), which starts it; it can also be run alone with
+`inspect_station:=false task_coordinator:=false turn_replace:=true`. It shares the motion backend with the
+coordinator and the survey, so only one of them commands motion at a time.
+
+### Inspection station (CMB-126)
+
+`inspect_station_node` serves `/inspect_on_station` (`InspectOnStation.action`) and is started by
+`baseline.launch.py` with `inspect_station` **on by default** (the campaign receives the same switch). The campaign
+diverts a tray result only on `REFUTATION_IDENTITY_UNRESOLVED`, with a source object id and an anchor lane for the
+product's class; other refutations keep their existing paths. The node then:
+
+1. places the product on the fixed pad and gates on world state (pad position, support height, free, stable) before
+   any look;
+2. commands a 0.30 m (0.38 m for products above 0.211 m) confirm viewpoint at 36 degrees, waits for arrival and a
+   settle, and asks the identity ladder for a fresh look;
+3. on a match, refreshes the observation, waits for a fresh station verdict and sends the pinned transfer into the
+   named lane;
+4. otherwise turns one fixed 45-degree step (set down, release, retreat, look again), one direction, at most eight
+   steps / 360 degrees;
+5. on exhaustion, picks the product up and releases it in the fixed discard box (`DISCARDED`, `scrapped=true`,
+   removed from stock). A returned or displaced product gets a free release instead; a product that never reached
+   the pad is retried once. An unmatched product is never placed in a lane, and the station is never storage.
+
+Each station look is a fresh ladder request with `reset=True` and a non-negative `max_relooks` (the whole sweep
+budget). The non-negative budget is also the station marker: a text name must read the named product's flavour word
+(`brand, flavour, kind`), so an unregistered look-alike cannot be named from shared brand/kind words. The station is
+also a client of `/survey_viewpoint`; the launch starts that server and `turn_replace_node` when the station is on.
+The per-run budget is `max_station_inspections` (2). Set `inspect_station:=false` to restore the previous behaviour:
+the station stays passive and an unresolved front is left for a human.
 
 The parts, each with its own tests:
 
@@ -330,9 +357,10 @@ assigner searches near the old position) and tells the world state where the arm
 only a reservation anchor: `ReserveTask.anchor_only` holds neither the lane's SKU, depth nor evidence against the
 product, and a placement still has to pass the live lane policy.
 
-Everything above is **off by default**: the launch arguments `turn_replace`, `survey_turn_replace` and `survey_staging`
-all default to `false` (the node parameters `turn_replace_action` default to empty, `staging_enabled` to `false`, and
-the launch passes `max_turns_per_product` 3 only with `survey_turn_replace:=true`). With `survey_staging:=true` (and
+The tray survey's own turn and staging are **off by default**: `survey_turn_replace` and `survey_staging` default to
+`false` (the node parameters `turn_replace_action` default to empty, `staging_enabled` to `false`, and the launch
+passes `max_turns_per_product` 3 only with `survey_turn_replace:=true`). The turn server itself starts with the
+inspection station, which is on by default; `turn_replace` remains its standalone switch. With `survey_staging:=true` (and
 `survey_turn_replace:=true`) a product whose suggested turn exceeds 45 degrees, or whose in-place spot is refused, is
 carried to a free spot of the tray, turned up to 60 degrees there and set down, at most twice per product; a staged
 product that is not confirmed afterwards is put back into the slot it stood in.

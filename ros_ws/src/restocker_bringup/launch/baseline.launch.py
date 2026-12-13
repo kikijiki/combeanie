@@ -635,7 +635,7 @@ def generate_launch_description() -> LaunchDescription:
                     value_type=int,
                 ),
                 # CMB-126: with the station server running, an unresolved refutation is diverted
-                # to it before the run-long human mark. Off by default.
+                # to it before the run-long human mark. On by default with the station.
                 "inspect_station": ParameterValue(inspect_station, value_type=bool),
                 "inspect_station_action_name": "/inspect_on_station",
                 "station_refresh_topic": "/inspect_station/refresh_look",
@@ -975,12 +975,13 @@ def generate_launch_description() -> LaunchDescription:
             ),
             DeclareLaunchArgument(
                 "inspect_station",
-                default_value="false",
+                default_value="true",
                 description=(
                     "CMB-126: start the inspection-station cycle (/inspect_on_station) and let "
                     "the campaign divert an identity-unresolved refutation to it before the "
-                    "run-long human mark. Starts the turn-and-replace server beside it. Off by "
-                    "default: with it off, the campaign behaves exactly as before"
+                    "run-long human mark. Starts the turn-and-replace server beside it. On by "
+                    "default: an unnameable front is inspected on the station and either named "
+                    "or discarded instead of being left for a human"
                 ),
             ),
             DeclareLaunchArgument(

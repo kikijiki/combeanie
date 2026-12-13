@@ -17,11 +17,15 @@ Quick index of the operator-visible ROS surface. Full architecture lives under
 | `/survey_tray` (`SurveyTray`) | Coordinated overview/confirmation; reports acquisition, refutations, feed blockers and motion evidence |
 | `/survey_viewpoint` (`SurveyViewpoint`) | Aim wrist optical frame via motion port |
 | `/survey_lane` (`SurveyLane`) | Aim + acquire lane observation |
-| `/turn_replace_product` (`TurnReplaceProduct`) | Optional (off by default): pick one tray product, set it down turned by at most 45 degrees (60 when `staged`), release; typed outcomes say whether it moved, was put back, was displaced or is still held |
+| `/turn_replace_product` (`TurnReplaceProduct`) | Pick one tray product, set it down turned by at most 45 degrees (60 when `staged`), release; typed outcomes say whether it moved, was put back, was displaced or is still held. The inspection station starts it by default; direct use is optional |
+| `/inspect_on_station` (`InspectOnStation`) | Default (`inspect_station:=true`): place an unresolved tray front on the fixed pad, take fresh confirm looks, turn it 45° steps, return `MATCH`, `EXHAUSTED`, `DISCARDED` or `ABORTED` |
 
 `SurveyTray` also takes the identity and turn inputs (`wanted_skus`, `max_relooks`,
 `max_turns_per_product`, `turn_budget_s`, `anchor_lane_id`) and reports `REFUTATION_IDENTITY_UNRESOLVED`
 and `REFUTATION_SKU_NOT_WANTED`, `close_views`, `turn_cycles` and `unresolved_blocked_candidates`.
+With the default `inspect_station:=true`, the campaign diverts an `IDENTITY_UNRESOLVED` front to
+`/inspect_on_station` before adding the run-long human mark; see
+[Inspection station](/docs/architecture/inspection-station).
 
 ## Identity services
 
@@ -52,7 +56,8 @@ retained, and the condition is operator-visible without stopping the run.
 | --- | --- |
 | `/restock_action_coordinator/status` | Admission gate (`admission_ready`) |
 | `/planning_scene_projection/status` | Projector applied / degraded + revision |
-| `/perception/tray_product_replaced` (`TrayProductReplaced`) | Published by the tray survey when it turns a product (with `survey_turn_replace`): where the product stood and where it was set down, so the identity duty keeps naming it |
+| `/perception/tray_product_replaced` (`TrayProductReplaced`) | Published when the tray survey turns a product (with `survey_turn_replace`) or the station requests a pad look: where the product stood and where it was set down, so the identity duty keeps naming it |
+| `/perception/station_confirm_target` (`TrayProductReplaced`) | The station's one-look request: handle, pad point, claim radius, sweep budget and `is_final`; the duty answers on `/perception/object_observations` marked `station_look` |
 | `/autonomous_restock_campaign/status` | Sequence, cycle, phase, mode, deficits, successful transfers, detail and the unresolved-motion marker (when enabled) |
 
 ### Restock result: motion evidence

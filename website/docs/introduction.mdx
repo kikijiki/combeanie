@@ -45,6 +45,8 @@ The default simulated cell is a rear-access refrigerated display:
 | --- | --- |
 | Gravity-fed shelf | Six lanes behind a front retainer; roller bed inclined about 4° so stock settles at the customer face |
 | Stock tray | Staging area behind the shelf where products wait to be grasped |
+| Inspection station | Fixed, always-empty pad where an unnameable tray front is turned and read (default) |
+| Discard box | Fixed open-top box that takes a product after a full turn with no name (default) |
 | Rail-mounted arm | Travels along a rail behind the shelf so one arm covers every lane |
 | Cameras | Overhead RGB-D mast (obstacle detection only) plus wrist camera (the sensor-driven default's product and lane evidence) |
 
@@ -88,12 +90,21 @@ The [frame tree](/docs/architecture/workcell-and-frames) describes frame ancestr
 
 ## The workcell
 
-Six gravity-fed lanes, a front retainer, a stock tray, and an overhead camera mast. Products
-released near a lane mouth roll forward on the roller bed and settle against the retainer.
+Six gravity-fed lanes, a front retainer, a stock tray, an inspection station with its discard box,
+and an overhead camera mast. Products released near a lane mouth roll forward on the roller bed
+and settle against the retainer. The station and box are passive furniture: the robot places an
+unnameable product on the pad, turns it with its own gripper, and either routes it or drops it in
+the box.
 
 Top and side views (shelf `z = 0` at the retainer face):
 
 ![Workcell top and side schematic](/img/schematics/workcell-top-side.svg)
+
+The station cycle in one picture: the campaign diverts an unresolved tray front, the pad look
+names it or the sweep ends in the discard box. See the
+[inspection station](/docs/architecture/inspection-station) for the contract.
+
+![Inspection station cycle](/img/schematics/inspection-station.svg)
 
 Lane cross-section: inclined bed, retainer, and a settled large bottle leaning with the bed.
 

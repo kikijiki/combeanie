@@ -193,10 +193,11 @@ public:
     if (survey_max_turns_ < 0 || survey_max_turns_ > 3 || !(survey_turn_budget_s_ >= 0.0)) {
       throw std::invalid_argument("survey_max_turns_per_product must be in [0, 3]");
     }
-    // CMB-126: the inspection-station divert at an identity-unresolved refutation. Off by default
-    // so a composition without the station node behaves exactly as before; the action is only
-    // called when the switch is on. The budget is monotone per run, like max_ncp_resurveys.
-    inspect_station_enabled_ = parameter<bool>("inspect_station", false);
+    // CMB-126: the inspection-station divert at an identity-unresolved refutation. On by default:
+    // the baseline composition starts the station node, so an unnameable front is inspected and
+    // either named or discarded instead of being left for a human. The action is only called when
+    // the switch is on. The budget is monotone per run, like max_ncp_resurveys.
+    inspect_station_enabled_ = parameter<bool>("inspect_station", true);
     inspect_station_action_name_ =
       parameter("inspect_station_action_name", std::string("/inspect_on_station"));
     station_refresh_topic_ =
@@ -2574,8 +2575,9 @@ private:
     // name exactly that product (Milestone 10 §1, Card 037). Empty = skip path, no pin.
     std::optional<std::string> confirmed_source;
     // CMB-126: a station MATCH is the fresh look immediately before its transfer. The campaign
-    // sends the pinned goal before the boundary re-measure/lane re-survey, which otherwise takes
-    // long enough for the station source to age out of the coordinator's selection horizon.
+    // runs the boundary re-measure/lane re-survey first, then requests a fresh station verdict and
+    // only then sends the pinned goal, so the station source is not aged out of the coordinator's
+    // selection horizon by that work.
     bool confirmed_from_station = false;
     {
       const bool start_of_run = !initial_shelf_survey_done_;
@@ -3453,7 +3455,7 @@ private:
   std::int64_t survey_max_turns_{0};
   double survey_turn_budget_s_{240.0};
   // CMB-126: the station divert's switch and monotone per-run budget.
-  bool inspect_station_enabled_{false};
+  bool inspect_station_enabled_{true};
   std::int64_t max_station_inspections_{2};
   std::int64_t station_inspections_charged_{0};
   std::chrono::milliseconds inspect_station_timeout_{1200000};

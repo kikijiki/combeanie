@@ -48,16 +48,25 @@ position). The showcase stocks several SKUs of every class side by side, so at t
 the camera cannot yet say which SKU a can is. Rather than fake an identity, the showcase pins
 ground truth onto the ingest topics (both wrist tray duties off, one producer per topic): the
 producer reports each product's declared SKU. Nothing else is simulated; motion, planning,
-grasping and placement are the same on every path.
+grasping and placement are the same on every path. The inspection station can rescue a tray front
+the assigner cannot name, but the showcase is still not a sensor-driven acceptance: class-only
+identity cannot name every SKU at tray and lane range.
 
 The sensor-driven path is the shipped configuration, the same defaults as a plain
 `baseline.launch.py`: the wrist lane survey and the wrist tray-confirm duty own the world state's
 ingest topics, simulator ground truth is published on `/perception/ground_truth/*` where only the
 error evaluators read it, the evidence ages are the shipped 180 s profile, and the overhead camera
-is on for **obstacle detection only** (its object pipeline is off). `just demo sensor:=true` pins
-none of it. The ground-truth paths refresh evidence continuously, so they pin a tighter profile:
-`product_observation_max_age` 2.0 s, `selection_object_max_age_ms` 2000,
-`maximum_observation_age_ms` 2000 and `lane_evidence_validity_ms` 60000.
+is on for **obstacle detection only** (its object pipeline is off). The inspection station is also
+on by default: an `IDENTITY_UNRESOLVED` front is placed on its fixed pad, turned and read, then
+routed or discarded. `just demo sensor:=true` pins none of it. The ground-truth paths refresh
+evidence continuously, so they pin a tighter profile: `product_observation_max_age` 2.0 s,
+`selection_object_max_age_ms` 2000, `maximum_observation_age_ms` 2000 and
+`lane_evidence_validity_ms` 60000.
+
+The showcase and dense fixtures pin ground truth, so every product already has a declared SKU and
+the station is not exercised there. To watch the station, use a sensor-driven or learned run with
+an unnameable front; the station cycle is described on the
+[inspection station](/docs/architecture/inspection-station) page.
 
 ## The showcase scene
 

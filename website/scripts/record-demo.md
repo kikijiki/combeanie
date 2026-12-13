@@ -7,9 +7,11 @@ workspace first with `just build`.
 ## Showcase recording: `restocking-showcase.*`
 
 Runs `baseline.launch.py` on the `just demo` scene (`bundle_scenario:=true`, `showcase_materials.yaml`,
-the dressed `restocking_showcase.sdf`) with the same ground-truth evidence pins. One 1920x1080
-camera records every frame at 6 Hz of simulated time while `showcase_director.py` cuts it from the
-robot's state: wide during surveys and idle time, a tray close-up from the +X side while the tool
+the dressed `restocking_showcase.sdf`) with the same ground-truth evidence pins. The launch still
+starts the inspection station (on by default); the showcase never diverts because ground truth
+already names every product, but the pad and discard box are part of the recorded workcell. One
+1920x1080 camera records every frame at 6 Hz of simulated time while `showcase_director.py` cuts it
+from the robot's state: wide during surveys and idle time, a tray close-up from the +X side while the tool
 goes in and takes a product, a mid shot while it is carried, and a close shot of the shelf mouth
 while it is set down. Each cut is logged with the frame count, and `showcase_edit.py` keeps every
 frame of the close-ups, thins the wide and mid shots, encodes 1280x720 at 24 fps, writes the poster

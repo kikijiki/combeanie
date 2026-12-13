@@ -19,7 +19,7 @@ const PHASES: Phase[] = [
 const SIDE_PATHS: Phase[] = [
   {id: 'veto', label: 'Closed-hand veto → typed recoverable skip', sublabel: 'STATUS_SKIPPED_RECOVERABLE · the campaign goes on with the next product', color: 'model'},
   {id: 'cancel', label: 'Refusal before motion → release as cancellation', sublabel: 'Canceled · Idle · no fault, so selection is not blocked', color: 'model'},
-  {id: 'turn', label: 'Optional, separate action: turn and replace', sublabel: 'grasp · lift · set down turned · release · retreat (off by default)', color: 'ir'},
+  {id: 'turn', label: 'Separate action: turn and replace', sublabel: 'grasp · lift · set down turned · release · retreat (started by the inspection station by default)', color: 'ir'},
 ];
 
 const COLOR_CLASS: Record<Phase['color'], string> = {

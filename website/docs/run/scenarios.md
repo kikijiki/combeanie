@@ -67,7 +67,10 @@ Full deterministic stack: simulation + MoveIt + planning-scene projector + attac
 task coordinator. With no arguments it is the **sensor-driven default**: the wrist tray duties
 own the world state's object ingest topic, the wrist lane survey owns its lane topic, ground
 truth is published on `/perception/ground_truth/*` for the evaluators, and the overhead camera is
-used for **obstacle detection only**.
+used for **obstacle detection only**. The inspection station is also on by default
+(`inspect_station:=true`): an `IDENTITY_UNRESOLVED` front is placed on the fixed pad, turned and
+read, then routed or discarded instead of being left for a human. The station furniture is
+present even when the switch is off, but the cycle is passive.
 
 ```bash
 just launch-baseline
@@ -141,7 +144,8 @@ transfers its close-confirmed candidate this way. A lane without an object is re
 | `inventory` | `false` | Inventory over the lane stock and the world state: `/perception/inventory` and `/query_inventory` (needs `lane_stock:=true` for lane readings; nothing consumes it) |
 | `tray_survey` | `false` | Coordinated tray overview/confirmation action; also enables viewpoint action |
 | `survey_viewpoint` | `false` | Wrist survey viewpoint action |
-| `turn_replace` | `false` | Turn-and-replace action server (`/turn_replace_product`). It shares the motion backend with the coordinator and the survey, so start it alone (`task_coordinator:=false`) |
+| `inspect_station` | `true` | Start the inspection-station cycle (`/inspect_on_station`) and divert an `IDENTITY_UNRESOLVED` tray front to it before the run-long human mark. Starts the turn-and-replace and viewpoint servers it composes. Set `false` for the previous behaviour |
+| `turn_replace` | `false` | Turn-and-replace action server (`/turn_replace_product`). The inspection station starts it by default; start it alone (`inspect_station:=false task_coordinator:=false`) only for a direct turn test. It shares the motion backend with the coordinator and the survey |
 | `survey_turn_replace` | `false` | The tray survey may turn a product the identity channel could not name yet and look again (at most 3 turns per product); starts the action server beside the coordinator |
 | `survey_staging` | `false` | With `survey_turn_replace`: carry a product whose turn exceeds 45 degrees, or whose in-place spot is refused, to a free spot of the tray, turn it up to 60 degrees there and set it down (at most twice per product) |
 | `autonomous_campaign` | `false` | Enable shelf/tray evidence acquisition and one-transfer cycles until idle |

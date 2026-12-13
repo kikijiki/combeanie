@@ -421,6 +421,15 @@ look k:  crops (+ barcode close-ups) -> embedding (shortlist) -> label text (obj
 - **State** is the looks, not the images (`LadderEngine.observe` returns a `LookRecord`); the
   caller keeps an `ObjectState` and calls `LadderEngine.decide_escalating` (or `decide`) after each
   look. `max_relooks` (default 3) turns the last "not yet" into "needs human".
+- **Station requests (CMB-126).** The inspection station's tray duty is the only caller that sends
+  its own non-negative `max_relooks` (the tray path sends `-1`). That marks the request as a station
+  look and turns on the **flavour-word gate** (`require_flavour=True`): a text name is accepted only
+  when the named product's second catalogue word (brand, *flavour*, kind) was read, so an
+  unregistered look-alike cannot be named from shared brand/kind words. The station sends every face
+  as its own request (`reset=True`), so one face's contradicting token cannot suppress later faces;
+  its own eight-step/360-degree sweep bound ends the cycle. The look's answer is marked
+  `station_look`; the pad-pose announcement is an identity-free `station_placed_hint` and never
+  answers a look.
 - **Escalation rung** (CMB-121, `LadderConfig.escalation`, **off by default**: with it off the
   ladder is round 3's, unchanged). When the cheap reader named nothing at a look, a heavier
   pretrained reader (Florence-2 base `<OCR_WITH_REGION>`, MIT, no fine-tuning, CPU, seconds per crop)

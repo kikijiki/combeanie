@@ -35,8 +35,10 @@ contradiction, a configuration error) still latch.
 
 `turn_replace_node` picks one named tray product with the same grasp generator and hold, lifts it,
 carries it toward the robot, turns it about its vertical axis in straight legs, sets it down and
-releases it, so a label that faces away can be shown to the identity ladder. See
-[Task execution](./task-execution#turn-and-replace).
+releases it, so a label that faces away can be shown to the identity ladder. The same executor
+composes the station's place/pick and the discard carry: the fixed pad and the open box are target
+surfaces, not lanes. See [Task execution](./task-execution#turn-and-replace) and the
+[inspection station](./inspection-station).
 
 ## Placements
 

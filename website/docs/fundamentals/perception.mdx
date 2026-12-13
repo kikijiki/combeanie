@@ -37,7 +37,10 @@ and only the confirm duty's close-range observation lands on
 confirmed or typed-refuted result; it composes `/survey_viewpoint` and adds no motion
 authority of its own. With `identity_source:=learned` a close view may end "not yet"; the survey
 can then look again from another azimuth or, with `survey_turn_replace:=true` (off by default), turn
-the product on the tray and look again. A product the ladder cannot name is never picked.
+the product on the tray and look again. On the default path the campaign instead diverts a front it
+still cannot name to the inspection station: the robot picks it, places it on the fixed pad, turns
+it 45° at a time and reads one fresh face per look, then routes it or discards it. An unmatched
+product is never placed in a lane.
 
 ```text
 wrist camera ── confirm duty (ColourDepthBackend) ─► /perception/object_observations (admitted)

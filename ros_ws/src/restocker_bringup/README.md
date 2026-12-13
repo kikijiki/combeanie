@@ -3,7 +3,9 @@
 Owns complete launch compositions and runtime profile validation. It is a composition root and may depend on runtime packages; runtime packages must never depend on it. The simulation launch delegates simulator details to `restocker_gazebo`.
 
 `baseline.launch.py` enables persistent planning-scene projection and the fail-closed manipulation
-coordinator by default. The projector publishes `/planning_scene_projection/status`;
+coordinator by default. It also starts the inspection station (`inspect_station:=true`) and diverts
+an `IDENTITY_UNRESOLVED` tray front there before the run-long human mark; `inspect_station:=false`
+restores the previous behaviour and leaves the station passive. The projector publishes `/planning_scene_projection/status`;
 planning consumers require `STATE_APPLIED` and an `applied_revision` covering their world-state
 snapshot. The coordinator publishes `/restock_action_coordinator/status` and rejects goals until a
 strict snapshot proves clean startup authority, required services are live, and `world -> shelf`

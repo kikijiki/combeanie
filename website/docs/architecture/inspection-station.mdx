@@ -1,0 +1,169 @@
+---
+id: inspection-station
+title: Inspection station
+sidebar_position: 8
+---
+
+# Inspection station
+
+A tray front can be impossible to name from the tray: the label faces away, the product is a
+look-alike whose distinguishing word is not visible, or the tray is too full to turn it. A fixed
+inspection station gives the robot somewhere to take that product and read it properly. The
+station is **on by default**; `inspect_station:=false` restores the previous
+leave-it-for-a-human behaviour.
+
+![Inspection station cycle: place, look, turn, route or discard](/img/schematics/inspection-station.svg)
+
+The station's 36° confirm view on a product it has just set down. The pad is empty apart from that
+one product; the pad-pose announcement is identity-free and cannot answer the look.
+
+![A can standing on the inspection pad, seen from the station confirm view](/img/perception/station-look.webp)
+
+## Why a fixed station
+
+The earlier attempt turned an unnameable product in place on the stocking tray. That failed for
+space, not for perception: the staging search was a grid over the stock tray, so a full tray
+answered "no staging spot"; an in-place turn could hit the tray edge or a neighbour; and an
+unnameable front permanently blocked its own feed column.
+
+A dedicated pad removes the spot search and the tray-edge and occupancy conflicts. A discard box
+removes the blocker permanently: an unnameable product does not sit in the column waiting for a
+human. Both are passive workcell furniture — no actuators, no turntable, no extra automated part.
+The robot's own gripper does the turning.
+
+## Workcell furniture
+
+Coordinates are in the shelf frame; the baseline workcell pose puts the shelf at world
+`(0, 0.55, 0.75)`, so world is shelf plus that offset.
+
+| Element | Shelf frame | World | Size |
+| --- | --- | --- | --- |
+| Inspection pad | top centre `(-1.10, -1.35, 0.00)` | `(-1.10, -0.80, 0.75)` | 0.30 m disc, 0.04 m thick |
+| Pad pedestal | bottom on the floor | `z 0.00..0.71` | 0.16 × 0.16 m |
+| Discard box | rim centre `(-1.48, -1.35, -0.57)` | `(-1.48, -0.80, 0.18)` | 0.36 × 0.36 × 0.18 m outer; 0.32 × 0.32 × 0.16 m inner |
+
+The pad lies 0.27 m from the stock tray's usable envelope and its top is 18 cm above the tray
+surface. The box is 0.38 m from the pad centre, on its `-x` axis, so the carry is one straight
+move. Both are outside the depth volume of interest, so a product on the pad or in the box cannot
+become phantom obstacle evidence.
+
+The URDF gives each surface a named collision; the planning-scene projector picks them up with
+the rest of the workcell. The station is always empty except for its one inspected product, and it
+is never used as storage.
+
+## The cycle
+
+The campaign diverts a tray result to the station only when the refutation is
+`REFUTATION_IDENTITY_UNRESOLVED`, the result carries a source object id, and the product's class
+has an anchor lane. Class mismatch, SKU mismatch and unwanted SKU keep their existing paths.
+
+The `/inspect_on_station` action (`InspectOnStation`) drives the cycle. Its node is a client of
+`/turn_replace_product` and `/survey_viewpoint`, so enabling the station also starts those
+servers; there is still one motion owner at a time.
+
+1. **Place.** The product is carried from the tray and set on the pad. Before any look the node
+   gates on world state: the product must be on the pad within the pad tolerance, at the support
+   height, free and stable. A place that never reached the pad is retried once; a look is never
+   taken without a passing pad gate.
+2. **Look.** The arm commands one confirm viewpoint at 0.30 m standoff (0.38 m for products taller
+   than 0.211 m), 36° below horizontal, and waits for the view to arrive and settle before taking
+   the look. The look is a fresh identity-ladder call for that face, not an answer read from the
+   earlier tray verdict or from the pad-pose announcement.
+3. **Name.** A name must come from that station look and pass the flavour-word gate below. On a
+   match the campaign refreshes the observation, waits for a fresh station verdict, and only then
+   sends the pinned transfer into the named lane. A match is never allowed to age out into a
+   stale-evidence transfer.
+4. **Turn.** No name means one bounded step: pick the product, turn it 45° about its vertical axis,
+   set it down, release, retreat and look again. The sweep is one direction and covers at most
+   360° in eight steps. The ledger only uses the ladder's suggested angle to choose the sweep
+   direction.
+5. **Discard.** If the full turn produces no name, the robot picks the product up and drops it in
+   the box. A discard is committed only after a clean release inside the box; a product that was
+   returned or displaced gets a free release instead. World state removes a discarded product from
+   stock and records it scrapped.
+
+An unmatched product is **never** placed in a lane. A turn that fails after the grasp puts the
+product back on the pad; a failed initial placement returns it to where it was picked up. The
+product is never left held. A product left on the pad by an aborted cycle is a fault to clear
+before the station is used again. The campaign inspects at most two products per run
+(`max_station_inspections`, monotone).
+
+## The identity gate
+
+The station's text name must read the named catalogue entry's **flavour word** — the second word
+of `brand, flavour, kind` (for example `Talanova Lemon Soda`). The ladder applies this under
+`require_flavour=True`; the station path is the only caller that sends its own non-negative look
+budget, which is how the ladder recognises it.
+
+This closes the wrong-name case: an unregistered `GEN-008` bottle was named as its registered
+look-alike `GEN-007` from the shared brand and kind words, because the flavour that separates them
+(`coconut` vs `grape`) was unread and contradicted nothing. With the gate, that look is refused and
+the station turns to another face. The `GEN-004` back-panel read (`talanova` + `lemon`) is
+accepted.
+
+Each station look starts a fresh ladder state. Pooling faces lets one face's misread — a token
+that contradicts the product — suppress later, readable faces for the rest of the sweep. The
+ordinary ladder conditions still apply: the text score and margin, at least two matched words, no
+contradicting word, and the embedding shortlist.
+
+The residual is explicit: a flavour word misread **as another flavour** could still pass, and the
+kind word is no longer required. The alternative whole-label rule refused correct names whose kind
+word is only on another panel, which the pilot measured. See
+[Registry and identity](/docs/perception/registry-and-identity) and
+[Results](/docs/perception/results#identity-ladder).
+
+## Defaults and switches
+
+| Argument | Default | Effect |
+| --- | --- | --- |
+| `inspect_station` | `true` | Start `/inspect_on_station`, divert an `IDENTITY_UNRESOLVED` front, and start the turn-and-replace and viewpoint servers it composes |
+| `inspect_station:=false` | — | Previous behaviour: the station furniture is passive and the unresolved front is left for a human |
+| `survey_turn_replace` | `false` | The tray survey's own turn remains optional; the station uses the same action server directly |
+| `max_station_inspections` | `2` | Per-run budget for station diversions |
+| `discard_if_unmatched` | action field | The campaign sets it for the divert; `false` leaves an exhausted product on the pad for a human |
+
+`identity_source` is unchanged: `class` remains the shipped default. The station is a campaign
+policy on top of whatever identity path supplies the tray verdict; it does not make the class-only
+assigner name more products by itself.
+
+`just demo` still runs the showcase on the ground-truth path, where every product already has a
+declared SKU; the station is therefore not exercised by that scene. Use a sensor-driven or learned
+run with an unnameable front to see the cycle.
+
+## Status and limits
+
+The primary pilot, on seed 948, named `GEN-004` after three station steps, refreshed the verdict,
+and placed into `lane_01` on evidence aged 69 ms: no framing refusal, no pad ghost, no wrong
+placement, no held product and no contact, with a 4/13 fill against the same-seed control's 1/13
+and the same needs-human count. Seed 951 repeated the chain mechanically but its run was rejected
+as `INVALID_LOAD`, so it is not counted as a replication. The evidence and caveats live in the
+project's CMB-126 record.
+
+Known limits:
+
+- One product at a time. The station is a single pad, and the campaign's per-run budget bounds how
+  many fronts it can rescue.
+- An unknown-class product is not diverted; only a class with an anchor lane is. This is a
+  documented limitation, not a silent fallback.
+- The box is not a lane and is not monitored for fullness. Its cavity holds roughly 8–10 cans or
+  3–4 large bottles; a full box needs an operator.
+- A discard is a separate motion path: the carry from the pad to the box and the retreat after the
+  release. The CMB-126 runs verified a clean discard (product removed, reservation released), but a
+  planning-scene or retreat refusal still ends as an abort rather than a partial commit.
+
+## This project
+
+| Piece | Path |
+| --- | --- |
+| Action | `restocker_interfaces/action/InspectOnStation.action` |
+| Node | `restocker_task_executor/src/inspect_station_node.cpp` |
+| Ledger | `restocker_task_executor/include/restocker_task_executor/inspect_station_ledger.hpp` |
+| Station look | `restocker_perception/restocker_perception/tray/station.py` |
+| Identity gate | `restocker_perception/restocker_perception/identity/ladder.py` |
+| Campaign divert | `restocker_task_executor/src/autonomous_restock_campaign_node.cpp` |
+| Geometry | `restocker_description/config/workcell_geometry.yaml` |
+| Launch wiring | `restocker_bringup/launch/baseline.launch.py` |
+
+## References
+
+- **This project:** [Task execution](./task-execution) · [Turn and replace](./task-execution#turn-and-replace) · [Registry and identity](/docs/perception/registry-and-identity) · [World state](./world-state)

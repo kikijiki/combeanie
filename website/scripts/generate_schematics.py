@@ -258,7 +258,13 @@ class Svg:
         self.text(x + w / 2, y + 20, lines[0], size=12.5, anchor="middle")
         for index, line in enumerate(lines[1:]):
             self.text(
-                x + w / 2, y + 38 + 15 * index, line, size=11, fill=MUTED, weight="500", anchor="middle"
+                x + w / 2,
+                y + 38 + 15 * index,
+                line,
+                size=11,
+                fill=MUTED,
+                weight="500",
+                anchor="middle",
             )
 
     def caption(self, text: str, y: float = 22) -> None:
@@ -471,6 +477,8 @@ def workcell_top_and_side(
     shelf = geom["shelf"]
     tray = geom["stock_tray"]
     lanes = geom["lanes"]
+    station = geom["inspection_station"]
+    box = geom["discard_box"]
     cam = parse_overhead_camera_xyz(workcell_xacro)
     wrist_off = parse_wrist_camera_xyz(sensors_xacro)
 
@@ -487,7 +495,7 @@ def workcell_top_and_side(
     bottle_r = large["shape"]["radius_m"]
     bottle_h = large["shape"]["height_m"]
 
-    svg = Svg(1000, 780, "Workcell top and side schematic")
+    svg = Svg(1000, 820, "Workcell top and side schematic")
     svg.caption("Workcell schematic (shelf frame)")
     svg.note(
         "From workcell_geometry.yaml and workcell.xacro. Shelf origin is the rear insertion "
@@ -528,6 +536,41 @@ def workcell_top_and_side(
     )
     svg.text(
         tx(tc[0]), ty(tc[1]) + 4, "stock_tray", size=12, fill=TEAL, weight="700", anchor="middle"
+    )
+
+    # Inspection station and discard box (CMB-126): fixed furniture left of the tray. The pad is
+    # a disc; the box is open at the top and sits on the pad's -x axis.
+    sc = station["pad_center_xyz_m"]
+    pad_d = station["pad_size_xyz_m"][0]
+    svg.circle(tx(sc[0]), ty(sc[1]), pad_d / 2 * s, fill=FILL_PRODUCT, stroke=TEAL, sw=1.8)
+    svg.text(
+        tx(sc[0]),
+        ty(sc[1]) - pad_d / 2 * s - 8,
+        "station",
+        size=11,
+        fill=TEAL,
+        weight="700",
+        anchor="middle",
+    )
+    bc = box["rim_center_xyz_m"]
+    box_w, box_d = box["outer_size_xyz_m"][0], box["outer_size_xyz_m"][1]
+    svg.rect(
+        tx(bc[0] - box_w / 2),
+        ty(bc[1] - box_d / 2),
+        box_w * s,
+        box_d * s,
+        fill=FILL_TRAY,
+        stroke=LINE,
+        sw=1.8,
+    )
+    svg.text(
+        tx(bc[0]),
+        ty(bc[1]) + box_d / 2 * s + 14,
+        "discard",
+        size=11,
+        fill=INK,
+        weight="700",
+        anchor="middle",
     )
 
     # Shelf footprint
@@ -579,9 +622,19 @@ def workcell_top_and_side(
         note_y + 32,
     )
     svg.note(
-        f"+Y toward customer / front retainer · wrist camera offset from tool0 {wrist_off} m",
+        f"inspection station pad Ø{pad_d:.2f} m at shelf ({sc[0]:.2f}, {sc[1]:.2f}, {sc[2]:.2f}) m",
         40,
         note_y + 48,
+    )
+    svg.note(
+        f"discard box {box_w:.2f}×{box_d:.2f} m, rim at shelf ({bc[0]:.2f}, {bc[1]:.2f}, {bc[2]:.2f}) m",
+        40,
+        note_y + 64,
+    )
+    svg.note(
+        f"+Y toward customer / front retainer · wrist camera offset from tool0 {wrist_off} m",
+        40,
+        note_y + 80,
     )
 
     # --- Side view: Y right, Z up (compact inset under notes) ---
@@ -594,7 +647,7 @@ def workcell_top_and_side(
     def sz(z_m: float) -> float:
         return by - z_m * ss
 
-    svg.text(bx, note_y + 78, "Side view (lane incline)", size=14, fill=MUTED)
+    svg.text(bx, note_y + 116, "Side view (lane incline)", size=14, fill=MUTED)
     bed_datum = depth - retainer_d
     rear_z = bed_datum * math.tan(incline)
     svg.line(sx(0), sz(rear_z), sx(bed_datum), sz(0), stroke=LINE, sw=2.2)
@@ -630,12 +683,12 @@ def workcell_top_and_side(
         f"incline {shelf['lane_incline_deg']:.1f}° · retainer {retainer_h:.2f} m · "
         f"large bottle {bottle_h:.3f} m leans {lean:.3f} m past rail face",
         bx,
-        by + 22,
+        by + 42,
     )
     svg.note(
         f"rear bed rise {rear_z:.3f} m · workcell_pose world {workcell_pose[:3]}",
         bx,
-        by + 38,
+        by + 58,
     )
     svg.label(sx(bed_datum), sz(0), "shelf z=0 at retainer face", dx=12, dy=16)
     write_svg(out / "workcell-top-side.svg", svg)
@@ -650,6 +703,8 @@ def combined_layout(
 ) -> None:
     shelf = geom["shelf"]
     tray = geom["stock_tray"]
+    station = geom["inspection_station"]
+    box = geom["discard_box"]
     cam = parse_overhead_camera_xyz(workcell_xacro)
     rail = (urdf_dir / "rail.xacro").read_text(encoding="utf-8")
     rail_box = parse_first_box(rail, "rail_base")
@@ -661,7 +716,7 @@ def combined_layout(
     depth = shelf["depth_m"]
     tc = tray["center_xyz_m"]
 
-    svg = Svg(980, 620, "Workcell and robot plan layout")
+    svg = Svg(980, 640, "Workcell and robot plan layout")
     svg.caption("Combined plan: robot behind the shelf")
     svg.note(
         "World frame. rail_base at origin; shelf from baseline workcell_pose. Arm works from "
@@ -774,13 +829,51 @@ def combined_layout(
         anchor="middle",
     )
 
+    # Inspection station and discard box world (CMB-126)
+    sc = station["pad_center_xyz_m"]
+    station_wx = sx0 + sc[0]
+    station_wy = sy0 + sc[1]
+    pad_r = station["pad_size_xyz_m"][0] / 2
+    svg.circle(wx(station_wx), wy(station_wy), pad_r * s, fill=FILL_PRODUCT, stroke=TEAL, sw=1.8)
+    svg.text(
+        wx(station_wx),
+        wy(station_wy) - pad_r * s - 8,
+        "inspection station",
+        size=11,
+        fill=TEAL,
+        weight="700",
+        anchor="middle",
+    )
+    bc = box["rim_center_xyz_m"]
+    box_wx = sx0 + bc[0]
+    box_wy = sy0 + bc[1]
+    box_w, box_d = box["outer_size_xyz_m"][0], box["outer_size_xyz_m"][1]
+    svg.rect(
+        wx(box_wx - box_w / 2),
+        wy(box_wy + box_d / 2),
+        box_w * s,
+        box_d * s,
+        fill=FILL_TRAY,
+        stroke=LINE,
+        sw=1.8,
+    )
+    svg.text(
+        wx(box_wx),
+        wy(box_wy) + box_d / 2 * s + 14,
+        "discard box",
+        size=11,
+        fill=INK,
+        weight="700",
+        anchor="middle",
+    )
+
     # Overhead camera world
     cam_wx = sx0 + cam[0]
     cam_wy = sy0 + cam[1]
     svg.circle(wx(cam_wx), wy(cam_wy), 7, fill=ACCENT)
     svg.text(wx(cam_wx) + 12, wy(cam_wy) + 4, "overhead_camera", size=11, fill=TEAL, weight="700")
 
-    svg.label(wx(0), wy(0), "world / rail_base", dx=-90, dy=18)
+    svg.label(wx(0), wy(0), "world / rail_base", dx=-190, dy=-30)
     svg.label(wx(sx0), wy(sy0), "shelf", dx=14, dy=-10)
 
     svg.note(
@@ -789,9 +882,16 @@ def combined_layout(
         580,
     )
     svg.note(
-        "+Y toward customer (front retainer) · arm inserts from rear (−Y side of shelf depth)",
+        f"station pad Ø{pad_r * 2:.2f} m at world ({station_wx:.2f}, {station_wy:.2f}, "
+        f"{sz0 + sc[2]:.2f}) m · discard box {box_w:.2f}×{box_d:.2f} m at "
+        f"({box_wx:.2f}, {box_wy:.2f}) m",
         24,
         596,
+    )
+    svg.note(
+        "+Y toward customer (front retainer) · arm inserts from rear (−Y side of shelf depth)",
+        24,
+        612,
     )
     write_svg(out / "layout-plan.svg", svg)
 
@@ -916,7 +1016,7 @@ def lane_cross_section(geom: dict, catalog: dict, out: Path) -> None:
 
 def perception_data_flow(out: Path) -> None:
     """Which perception producer publishes what, and who reads it."""
-    svg = Svg(1000, 622, "Perception data flow schematic")
+    svg = Svg(1000, 650, "Perception data flow schematic")
     svg.caption("Perception data flow")
     svg.note(
         "Solid boxes run on the default launch; dashed boxes start with a launch argument "
@@ -933,23 +1033,142 @@ def perception_data_flow(out: Path) -> None:
     svg.box(src_x, 96, src_w, 62, ["Wrist camera", "RGB-D"], fill=FILL_SHELF)
     svg.box(src_x, rows["obs"] - 6, src_w, 62, ["Overhead camera", "depth"], fill=FILL_SHELF)
     svg.box(src_x, rows["gt"] - 6, src_w, 62, ["Gazebo", "ground_truth_adapter"], fill=FILL_TRAY)
-    svg.box(prod_x, rows["over"], prod_w, h, ["Tray overview duty", "tray_overview_perception"], fill=FILL_PRODUCT)
-    svg.box(prod_x, rows["conf"], prod_w, h, ["Tray confirm duty", "tray_confirm_perception"], fill=FILL_PRODUCT)
+    svg.box(
+        prod_x,
+        rows["over"],
+        prod_w,
+        h,
+        ["Tray overview duty", "tray_overview_perception"],
+        fill=FILL_PRODUCT,
+    )
+    svg.box(
+        prod_x,
+        rows["conf"],
+        prod_w,
+        h,
+        ["Tray confirm duty", "tray_confirm_perception"],
+        fill=FILL_PRODUCT,
+    )
     svg.box(prod_x, rows["lane"], prod_w, h, ["Lane survey", "lane_survey"], fill=FILL_PRODUCT)
-    svg.box(prod_x, rows["stock"], prod_w, h, ["Lane stock estimator", "lane_stock_node"], fill=FILL_ARM, dash="5 4")
-    svg.box(prod_x, rows["obs"], prod_w, h, ["Depth obstacles", "depth_obstacle_node"], fill=FILL_PRODUCT)
-    svg.box(prod_x, rows["gt"], prod_w, h, ["Error evaluators", "read ground truth only"], fill=FILL_TRAY)
-    svg.box(topic_x, rows["over"], topic_w, h, ["/perception/tray_candidates", "hypotheses, never ingested"], fill="#ffffff")
-    svg.box(topic_x, rows["conf"], topic_w, h, ["/perception/object_observations", "admitted evidence"], fill="#ffffff")
-    svg.box(topic_x, rows["lane"], topic_w, h, ["/perception/lane_observations", "free depth, coverage"], fill="#ffffff")
-    svg.box(topic_x, rows["stock"], topic_w, h, ["/perception/lane_stock", "count, composition"], fill="#ffffff", dash="5 4")
-    svg.box(topic_x, rows["obs"], topic_w, h, ["/perception/obstacle_observations", "boxes"], fill="#ffffff")
-    svg.box(topic_x, rows["gt"], topic_w, h, ["/perception/ground_truth/*", "evaluation only"], fill="#ffffff")
-    svg.box(cons_x, rows["conf"] - 10, cons_w, 130, ["World state", "validates observations,", "owns SKU and lane contents"], fill=TEAL_SOFT, stroke=TEAL)
-    svg.box(cons_x, rows["inv"] - 6, cons_w, 62, ["Inventory", "inventory_node"], fill=FILL_ARM, dash="5 4")
-    svg.box(topic_x, rows["inv"], topic_w, h, ["/perception/inventory", "/query_inventory service"], fill="#ffffff", dash="5 4")
-    svg.box(cons_x, rows["obs"], cons_w, h, ["Planning scene", "projector"], fill=TEAL_SOFT, stroke=TEAL)
-    svg.box(cons_x, rows["over"], cons_w, 42, ["Tray survey", "survey_tray (tray_survey)"], fill=FILL_ARM, dash="5 4")
+    svg.box(
+        prod_x,
+        rows["stock"],
+        prod_w,
+        h,
+        ["Lane stock estimator", "lane_stock_node"],
+        fill=FILL_ARM,
+        dash="5 4",
+    )
+    svg.box(
+        prod_x,
+        rows["obs"],
+        prod_w,
+        h,
+        ["Depth obstacles", "depth_obstacle_node"],
+        fill=FILL_PRODUCT,
+    )
+    svg.box(
+        prod_x,
+        rows["gt"],
+        prod_w,
+        h,
+        ["Error evaluators", "read ground truth only"],
+        fill=FILL_TRAY,
+    )
+    svg.box(
+        topic_x,
+        rows["over"],
+        topic_w,
+        h,
+        ["/perception/tray_candidates", "hypotheses, never ingested"],
+        fill="#ffffff",
+    )
+    svg.box(
+        topic_x,
+        rows["conf"],
+        topic_w,
+        h,
+        ["/perception/object_observations", "admitted evidence"],
+        fill="#ffffff",
+    )
+    svg.box(
+        topic_x,
+        rows["lane"],
+        topic_w,
+        h,
+        ["/perception/lane_observations", "free depth, coverage"],
+        fill="#ffffff",
+    )
+    svg.box(
+        topic_x,
+        rows["stock"],
+        topic_w,
+        h,
+        ["/perception/lane_stock", "count, composition"],
+        fill="#ffffff",
+        dash="5 4",
+    )
+    svg.box(
+        topic_x,
+        rows["obs"],
+        topic_w,
+        h,
+        ["/perception/obstacle_observations", "boxes"],
+        fill="#ffffff",
+    )
+    svg.box(
+        topic_x,
+        rows["gt"],
+        topic_w,
+        h,
+        ["/perception/ground_truth/*", "evaluation only"],
+        fill="#ffffff",
+    )
+    svg.box(
+        cons_x,
+        rows["conf"] - 10,
+        cons_w,
+        130,
+        ["World state", "validates observations,", "owns SKU and lane contents"],
+        fill=TEAL_SOFT,
+        stroke=TEAL,
+    )
+    svg.box(
+        cons_x,
+        rows["inv"] - 6,
+        cons_w,
+        62,
+        ["Inventory", "inventory_node"],
+        fill=FILL_ARM,
+        dash="5 4",
+    )
+    svg.box(
+        topic_x,
+        rows["inv"],
+        topic_w,
+        h,
+        ["/perception/inventory", "/query_inventory service"],
+        fill="#ffffff",
+        dash="5 4",
+    )
+    svg.box(
+        cons_x,
+        rows["obs"],
+        cons_w,
+        h,
+        ["Planning scene", "projector"],
+        fill=TEAL_SOFT,
+        stroke=TEAL,
+    )
+    svg.box(
+        cons_x,
+        rows["over"],
+        cons_w,
+        42,
+        ["Tray survey", "survey_tray (tray_survey)"],
+        fill=FILL_ARM,
+        dash="5 4",
+    )
     svg.arrow(topic_x + topic_w, rows["over"] + 25, cons_x, rows["over"] + 25, dash="5 4")
     svg.arrow(src_x + src_w, 120, prod_x, rows["over"] + 25)
     svg.arrow(src_x + src_w, 127, prod_x, rows["conf"] + 25)
@@ -960,7 +1179,9 @@ def perception_data_flow(out: Path) -> None:
         svg.arrow(prod_x + prod_w, rows[key] + 25, topic_x, rows[key] + 25)
     svg.arrow(prod_x + prod_w, rows["gt"] + 25, topic_x, rows["gt"] + 25, dash="2 3")
     svg.arrow(prod_x + prod_w, rows["stock"] + 25, topic_x, rows["stock"] + 25, dash="5 4")
-    svg.arrow(prod_x + prod_w / 2, rows["lane"] + h, prod_x + prod_w / 2, rows["stock"], dash="5 4")
+    svg.arrow(
+        prod_x + prod_w / 2, rows["lane"] + h, prod_x + prod_w / 2, rows["stock"], dash="5 4"
+    )
     svg.arrow(topic_x + topic_w, rows["conf"] + 25, cons_x, rows["conf"] + 25)
     svg.arrow(topic_x + topic_w, rows["lane"] + 25, cons_x, rows["lane"] + 25)
     svg.arrow(topic_x + topic_w, rows["obs"] + 25, cons_x, rows["obs"] + 25)
@@ -982,28 +1203,60 @@ def perception_data_flow(out: Path) -> None:
         24,
         604,
     )
+    svg.note(
+        "The inspection station (on by default) is a second consumer: it reads the confirm duty's "
+        "observations and asks /identify_object.",
+        24,
+        620,
+    )
     write_svg(out / "perception-data-flow.svg", svg)
 
 
 def identity_ladder(out: Path) -> None:
     """The identity escalation ladder of /identify_object."""
-    svg = Svg(1000, 548, "Identity ladder schematic")
+    svg = Svg(1000, 562, "Identity ladder schematic")
     svg.caption("Identity ladder: cheapest evidence first, never a guess")
     svg.note("Per object: the first look plus up to max_relooks more (default 3).", 24, 42)
     svg.rect(14, 62, 226, 290, fill="none", stroke=MUTED, sw=1, rx=8, dash="4 3")
     svg.note("evidence from the looks so far", 24, 80)
-    svg.box(24, 92, 206, 70, ["Barcode close-ups", "decoded to a GTIN", "check digit verified"], fill=FILL_ARM)
-    svg.box(24, 172, 206, 70, ["Label text", "read from the object's", "own columns"], fill=FILL_ARM)
-    svg.box(24, 252, 206, 70, ["Embedding", "ranks registered products,", "a shortlist only"], fill=FILL_ARM)
+    svg.box(
+        24,
+        92,
+        206,
+        70,
+        ["Barcode close-ups", "decoded to a GTIN", "check digit verified"],
+        fill=FILL_ARM,
+    )
+    svg.box(
+        24, 172, 206, 70, ["Label text", "read from the object's", "own columns"], fill=FILL_ARM
+    )
+    svg.box(
+        24,
+        252,
+        206,
+        70,
+        ["Embedding", "ranks registered products,", "a shortlist only"],
+        fill=FILL_ARM,
+    )
     rx, rw = 330, 270
     ys = [92, 182, 272, 362]
     rungs = [
         ("1  Barcode", "a registered GTIN: exact match", TEAL_SOFT, TEAL),
-        ("2  Label text, second reader if open", "one product, clear margin over", TEAL_SOFT, TEAL),
+        (
+            "2  Label text, second reader if open",
+            "one product, clear margin over",
+            TEAL_SOFT,
+            TEAL,
+        ),
         ("3  Not yet", "facing estimate, suggested turn", FILL_PRODUCT, TEAL),
         ("4  Needs human", "the look budget is spent", FILL_TRAY, LINE),
     ]
-    second = ["", "the runner-up; in the embedding's top 3", "or a new view; look again", "nothing is named"]
+    second = [
+        "",
+        "the runner-up; in the embedding's top 3",
+        "or a new view; look again",
+        "nothing is named",
+    ]
     for index, (title, line, fill, stroke) in enumerate(rungs):
         lines = [title, line] + ([second[index]] if second[index] else [])
         svg.box(rx, ys[index], rw, 70, lines, fill=fill, stroke=stroke)
@@ -1016,26 +1269,197 @@ def identity_ladder(out: Path) -> None:
     svg.arrow(230, 207, rx, 217)
     svg.arrow(230, 287, rx, 237, dash="5 4")
     ox, ow = 700, 270
-    svg.box(ox, 92, ow, 70, ["IDENTIFIED", "SKU and GTIN", "rung: barcode or text"], fill=TEAL_SOFT, stroke=TEAL)
-    svg.box(ox, 272, ow, 70, ["NOT_YET", "guidance: suggested_turn_deg or a new view;", "the survey looks again, or turns (optional)"], fill=FILL_PRODUCT, stroke=TEAL)
-    svg.box(ox, 362, ow, 70, ["NEEDS_HUMAN", "unregistered look-alikes end here;", "the product is never picked"], fill=FILL_TRAY)
+    svg.box(
+        ox,
+        92,
+        ow,
+        70,
+        ["IDENTIFIED", "SKU and GTIN", "rung: barcode or text"],
+        fill=TEAL_SOFT,
+        stroke=TEAL,
+    )
+    svg.box(
+        ox,
+        272,
+        ow,
+        70,
+        [
+            "NOT_YET",
+            "guidance: suggested_turn_deg or a new view;",
+            "the survey looks again, or turns (optional)",
+        ],
+        fill=FILL_PRODUCT,
+        stroke=TEAL,
+    )
+    svg.box(
+        ox,
+        362,
+        ow,
+        70,
+        ["NEEDS_HUMAN", "unregistered look-alikes end here;", "the tray candidate is not picked"],
+        fill=FILL_TRAY,
+    )
     svg.arrow(rx + rw, 127, ox, 127)
     svg.arrow(rx + rw, 217, ox, 150)
     svg.arrow(rx + rw, 307, ox, 307)
     svg.arrow(rx + rw, 397, ox, 397)
-    svg.box(ox, 452, ow, 56, ["UNKNOWN", "valid GTIN nobody registered, or no sidecar"], fill=FILL_TRAY, dash="5 4")
+    svg.box(
+        ox,
+        452,
+        ow,
+        56,
+        ["UNKNOWN", "valid GTIN nobody registered, or no sidecar"],
+        fill=FILL_TRAY,
+        dash="5 4",
+    )
     svg.note(
         "After NOT_YET the tray survey looks again from another azimuth and calls again with the same object_key.",
         24,
         504,
     )
     svg.note(
-        "Optional, off by default: it turns the product (at most 45 degrees; 60 when staged at a free tray spot) first. "
-        "Benchmarks use a rotation oracle.",
+        "The tray survey's own turn is off by default (survey_turn_replace); the inspection station "
+        "starts the same action server.",
         24,
         522,
     )
+    svg.note(
+        "On the station (the default path), a front the tray survey cannot name is turned 45 degrees "
+        "at a time and looked at until named or a full turn is covered.",
+        24,
+        540,
+    )
     write_svg(out / "identity-ladder.svg", svg)
+
+
+def inspection_station_cycle(out: Path) -> None:
+    """The CMB-126 station divert: place, look, turn, route or discard."""
+    svg = Svg(1000, 560, "Inspection station cycle schematic")
+    svg.caption("Inspection station: a named product is routed, an unnameable one is discarded")
+    svg.note(
+        "Default composition (inspect_station:=true). The campaign diverts only an "
+        "IDENTITY_UNRESOLVED tray refutation whose class has an anchor lane.",
+        24,
+        42,
+    )
+
+    w, h = 210.0, 74.0
+    y1 = 88.0
+    svg.box(24, y1, w, h, ["Tray front refuted", "IDENTITY_UNRESOLVED", "the tray cannot name it"])
+    svg.box(
+        270,
+        y1,
+        w,
+        h,
+        [
+            "Place on the station",
+            "fixed pad, world (-1.10, -0.80) m",
+            "always empty, never storage",
+        ],
+    )
+    svg.box(
+        516,
+        y1,
+        w,
+        h,
+        ["Look from the 36° stance", "0.30 m (0.38 m for tall products)", "one face per look"],
+    )
+    svg.box(
+        762,
+        y1,
+        w,
+        h,
+        ["Named on this face?", "the ladder read the flavour word", "no contradicting word"],
+    )
+    for x in (234, 480, 726):
+        svg.arrow(x, y1 + h / 2, x + 36, y1 + h / 2)
+
+    # Match: refresh, then pin the named lane.
+    svg.arrow(867, y1 + h, 867, 214)
+    svg.text(875, 196, "yes", size=11, fill=TEAL, weight="700")
+    svg.box(
+        762,
+        218,
+        210,
+        78,
+        ["MATCH: route it", "wait for a fresh station verdict", "then pin the named lane"],
+        fill=TEAL_SOFT,
+        stroke=TEAL,
+    )
+
+    # No name: one 45-degree step, then look again.
+    svg.line(762, y1 + 24, 716, y1 + 24)
+    svg.arrow(716, y1 + 24, 716, 214)
+    svg.text(724, 196, "no", size=11, fill=MUTED, weight="700")
+    svg.box(
+        450,
+        218,
+        250,
+        86,
+        ["Turn one step", "set down, release, retreat, look again", "8 × 45° = 360° capability"],
+        fill=FILL_PRODUCT,
+        stroke=TEAL,
+    )
+    svg.arrow(470, 218, 570, y1 + h)
+    svg.text(474, 202, "look again", size=11, fill=MUTED, weight="500")
+
+    # Exhausted: discard, never a lane.
+    svg.arrow(575, 304, 575, 348)
+    svg.box(
+        450,
+        352,
+        250,
+        82,
+        [
+            "Exhausted: discard",
+            "release into the box at (-1.48, -0.80) m",
+            "scrapped, leaves stock, never a lane",
+        ],
+        fill=FILL_TRAY,
+        stroke=LINE,
+    )
+
+    svg.box(
+        24,
+        218,
+        380,
+        86,
+        [
+            "Reserved and safe",
+            "one product on the pad at a time; never storage",
+            "an unmatched product is never placed in a lane",
+        ],
+    )
+    svg.box(
+        24,
+        322,
+        380,
+        86,
+        [
+            "Cleanup and budget",
+            "a product left on the pad is a fault to clear",
+            "at most two station inspections per run",
+        ],
+    )
+
+    svg.note(
+        "inspect_station:=false restores the previous behaviour: an unresolved front is left for a "
+        "human and the station stays passive.",
+        24,
+        466,
+    )
+    svg.note(
+        "The station starts the turn-and-replace and viewpoint servers it composes; the tray "
+        "survey's own turn stays optional.",
+        24,
+        484,
+    )
+    svg.note(
+        "The box is not a lane: world state removes a discarded product and records it scrapped.",
+        24,
+        502,
+    )
+    write_svg(out / "inspection-station.svg", svg)
 
 
 def main() -> int:
@@ -1075,6 +1499,7 @@ def main() -> int:
     lane_cross_section(workcell, catalog, out)
     perception_data_flow(out)
     identity_ladder(out)
+    inspection_station_cycle(out)
     return 0
 
 

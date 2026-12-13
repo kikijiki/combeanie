@@ -196,9 +196,10 @@ sale the world state missed, a product moved by a person); the node against the 
   `lane_stock:=true inventory:=true`.
 - **The tray.** Inventory totals use a world-sourced tray; tray perception with identity state is
   covered by unit and node tests only.
-- **Manipulation of what perception sees.** The turn-and-replace action is not part of any
-  measurement here: the ladder's re-looks use the rotation oracle. No box is grasped, placed or
-  inserted into a lane.
+- **Manipulation of what perception sees.** The turn-and-replace action and the inspection
+  station are not part of any measurement here: the ladder's re-looks use the rotation oracle. No
+  box is grasped, placed or inserted into a lane. The CMB-126 station pilot is a campaign
+  acceptance, not a perception benchmark.
 - **Quarter-turned boxes and columns.** A box turned in its lane is not detected.
 - **Foreign shapes.** Bags and other non-catalogue shapes, and unregistered pairs of look-alikes, are
   not in any scene.

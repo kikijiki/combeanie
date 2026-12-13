@@ -80,7 +80,7 @@ product_registry verify --registry R --splits .../perception_splits.json
 `/identify_object` names one object across several looks. The ladder spends cheap evidence first,
 asks for another look when that is not enough, and never guesses.
 
-![Identity ladder: barcode, label text, not yet with guidance, needs human](/img/schematics/identity-ladder.svg)
+![Identity ladder: barcode, label text, not yet with guidance, needs human, with the station's flavour-word gate](/img/schematics/identity-ladder.svg)
 
 1. **Barcode.** A barcode that decodes to a valid GTIN of a registered product names it exactly.
    The reader tries the unrolled barrel and the raw crop, and accepts a decode only with a valid
@@ -107,8 +107,11 @@ asks for another look when that is not enough, and never guesses.
 3. **Not yet.** The reply carries guidance: the facing the camera saw, the side to show next, and a
    suggested turn. The tray survey can act on the turn with the optional turn-and-replace action
    (see [Task execution](/docs/architecture/task-execution#turn-and-replace)); otherwise it looks
-   again from another azimuth.
-4. **Needs human.** After `max_relooks` further looks (default 3) the object is left to a human.
+   again from another azimuth. On the default path, a front that stays unresolved is diverted to
+   the inspection station, which takes fresh single-face looks and turns it 45° at a time.
+4. **Needs human.** For the pooled tray call, after `max_relooks` further looks (default 3) the
+   object is left to a human. The station does not pool faces; its own eight-step/360° bound ends
+   the sweep, and a name still has to read the flavour word.
 
 The **embedding is a shortlist only**. It cannot tell a product from an unregistered look-alike,
 so it never names a product by itself. Two look-alikes that share brand and kind score the same on
@@ -126,6 +129,21 @@ showed; the suggested turn is the difference, counter-clockwise seen from above.
 faces: its facing is the best of the views at 0, 90, 180 and 270 degrees (`front`, `left`,
 `back`, `right`) and its turn is a multiple of 90. Only differences are used, so the estimate needs
 no agreement between the registry's azimuth convention and the world's.
+
+### Station looks
+
+The inspection station is the only caller that sends its own non-negative `max_relooks` budget
+(the tray path sends `-1`). That is how the ladder recognises a **station request** and applies the
+flavour-word gate: a text name is accepted only when the look read the named product's flavour
+word, the second word of its `brand, flavour, kind` catalogue text. The gate exists because a
+GEN-008 bottle was named as its registered look-alike GEN-007 from the shared brand and kind words
+alone; the flavour that separates them was unread and contradicted nothing. See the
+[inspection station](/docs/architecture/inspection-station#the-identity-gate).
+
+The station sends each face as its own request (`reset=True`), so one face's contradicting token
+cannot suppress later faces, and it publishes the whole sweep's budget on every step. A verdict is
+marked `station_look` only when it came from a fresh identify call; the pad-pose announcement is an
+identity-free `station_placed_hint` and never answers a look.
 
 ### Services
 
@@ -180,11 +198,14 @@ The acceptance bounds are written to a file and committed before any held-out da
 - **Barcodes are read only at close range.** The generated code spans about 137 degrees of a
   cylinder's circumference. A small carton's barcode is narrow, and a decode succeeded only at the
   closest range, for one box.
-- **Turning is optional, bounded and needs room.** The turn-and-replace action is off by default
-  (`survey_turn_replace`, `survey_staging`). It turns a product by at most 45 degrees on the free tray ahead of
-  its column's front, or by at most 60 degrees at a free spot of the tray when staging is on, and
-  refuses a product it cannot reach without touching a neighbour. The benchmark does not run it: the
-  recorder re-records the scene with the product turned in place (a rotation oracle).
+- **Turning is bounded and needs room.** The tray survey's own turn is off by default
+  (`survey_turn_replace`, `survey_staging`): it turns a product by at most 45 degrees on the free
+  tray ahead of its column's front, or by at most 60 degrees at a free spot of the tray when
+  staging is on, and refuses a product it cannot reach without touching a neighbour. The inspection
+  station (on by default) starts the same action server and turns fixed 45-degree steps on its own
+  pad, where there is no neighbour or tray edge; it covers at most 360 degrees and a station name
+  still needs the flavour word. The benchmark does not run any turn: the recorder re-records the
+  scene with the product turned in place (a rotation oracle).
 - **Barcode-off drops the aimed views.** The headline arm of the benchmark turns the decode off
   and also leaves out the aimed barcode close-ups, which a product without a barcode never gets.
   A second off arm that keeps them, and a barcode-on arm, are reported next to it.

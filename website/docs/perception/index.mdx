@@ -19,6 +19,10 @@ describes what the perception code does, how it is measured, and where it stops.
 | [Benchmarks](/docs/perception/benchmarks) | Seeded scenes, split chain, pre-declared bounds |
 | [Results](/docs/perception/results) | Each measurement, its bounds and its outcome, and what is not measured |
 
+A front the tray survey cannot name is not automatically a failure: the default campaign diverts
+it to the [inspection station](/docs/architecture/inspection-station), where the ladder reads one
+fresh face at a time and a text name must read the flavour word.
+
 ## Data flow
 
 ![Perception data flow: cameras, producers, topics and consumers](/img/schematics/perception-data-flow.svg)
@@ -71,23 +75,26 @@ boxes are on [Perception and models](/docs/architecture/perception-and-models).
   never writes `ShelfLane.contents`. The lane stock runs without an identity channel on the lane
   faces, the configuration it was measured in as its abstain arm, so it cannot flag a wrong-SKU
   product by name. Nothing else consumes `/perception/inventory` or `/query_inventory`.
-- **Turning a product is optional and off by default.** The ladder's "not yet" reply carries a
-  suggested turn. With `survey_turn_replace:=true` the tray survey calls the turn-and-replace action
-  (`/turn_replace_product`): the arm picks the product, lifts it, sets it down turned by the suggested
-  turn clamped to 45 degrees, and the survey looks again at the new pose. With `survey_staging:=true`
-  as well, a product that needs a larger turn, or whose spot is refused, is carried to a free spot of
-  the tray, turned up to 60 degrees there and set down; a staged product that is still not named is
-  put back into the slot it stood in. Without these switches the survey only looks again from another
-  azimuth, so a product whose readable side faces away stays unnamed and is left to a human.
-- **A turn needs room.** A product with another ahead of it in its feed column is not picked, a
-  request whose closed hand would touch a neighbour is refused, and a front the ladder cannot name
-  keeps the products behind it from being reached (feed-order blocking). Those stay unnamed and are
-  left to a human. The offline measurements turned products with a rotation oracle, so the coverage
-  they report is not what the robot achieves.
-- Products the ladder cannot name, and boxes, are never picked. Unnamed boxes and unmodelled
-  shapes are left out of the world state (the planning scene needs a geometry for every object it
-  holds) and are reported by the overhead depth obstacle node only. Contour bottles cannot be loaded
-  into the executor's world at all.
+- **Turning on the tray is optional; the station is the default.** The ladder's "not yet" reply
+  carries a suggested turn. With `survey_turn_replace:=true` the tray survey calls the
+  turn-and-replace action (`/turn_replace_product`) and looks again at the new pose; with
+  `survey_staging:=true` as well it may carry a product to a free tray spot and turn it up to 60
+  degrees there. Both are off by default. The default campaign instead diverts a front that stays
+  unresolved to the inspection station, which uses the same action server on a fixed pad where there
+  is no neighbour or tray edge: one 45-degree step per look, at most eight steps, then a fresh
+  36-degree look. A text name there must read the flavour word.
+- **A tray turn needs room; the station does not.** A product with another ahead of it in its feed
+  column is not turned on the tray, a request whose closed hand would touch a neighbour is refused,
+  and without the station a front the ladder cannot name keeps the products behind it from being
+  reached (feed-order blocking). The station removes that blocker: a named product is routed and an
+  exhausted one is discarded. The offline measurements turned products with a rotation oracle, so
+  the coverage they report is not what the robot achieves.
+- A product the ladder cannot name is never placed in a lane, and boxes are never grasped. The
+  station may pick a known-class unnamed product to inspect and discard it, but an unknown-class
+  product is not diverted and stays for a human. Unnamed boxes and unmodelled shapes are left out of
+  the world state (the planning scene needs a geometry for every object it holds) and are reported
+  by the overhead depth obstacle node only. Contour bottles cannot be loaded into the executor's
+  world at all.
 - The proposer is also a node now: `learned_tray_perception` publishes the tray duties' topics
   from depth proposals when `identity_source` is not `class`.
 - Every measurement is on Gazebo renders with ideal depth, fictional labels and synthetic noise.

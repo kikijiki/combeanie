@@ -56,13 +56,23 @@ const ENTRIES: Entry[] = [
   },
   {
     term: 'Identity ladder',
-    def: 'Escalation of /identify_object: barcode, then label text matched against registered text with a margin, then guidance for a re-look or turn (the survey can act on a turn with turn-and-replace, off by default), then needs-human. The embedding is a shortlist only and nothing is guessed.',
+    def: 'Escalation of /identify_object: barcode, then label text matched against registered text with a margin, then guidance for a re-look or turn, then needs-human. The embedding is a shortlist only and nothing is guessed. A station look must read the named product’s flavour word.',
     see: '/docs/perception/registry-and-identity',
   },
   {
+    term: 'Inspection station',
+    def: 'Fixed, always-empty pad where the campaign takes a tray front it could not name, reads one fresh face at a time, turns it 45 degrees per step, and routes or discards it. On by default (inspect_station:=true); the station is never storage and an unmatched product never goes to a lane.',
+    see: '/docs/architecture/inspection-station',
+  },
+  {
+    term: 'Discard box',
+    def: 'Fixed open-top box beside the inspection station. A product that covers a full turn without a name is released into it as a clean DISCARD, marked scrapped and removed from stock.',
+    see: '/docs/architecture/inspection-station',
+  },
+  {
     term: 'Turn and replace',
-    def: 'Optional executor action (/turn_replace_product, off by default): pick one tray product, set it down turned by at most 45 degrees (60 when staged) and release it, so a label facing away can be shown to the identity ladder. Nothing is placed in a lane.',
-    see: '/docs/architecture/task-execution',
+    def: 'Executor action (/turn_replace_product): pick one tray product, set it down turned by at most 45 degrees (60 when staged) and release it, so a label facing away can be shown to the identity ladder. The inspection station starts it by default; nothing is placed in a lane.',
+    see: '/docs/architecture/task-execution#turn-and-replace',
   },
   {
     term: 'Closed-hand veto',

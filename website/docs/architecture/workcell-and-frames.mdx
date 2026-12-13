@@ -26,6 +26,21 @@ Lane frames are axis-aligned to `shelf`. Roller-bed inclination is evaluated as 
 a rotated frame. Grasp planning targets `grasp_center`; MoveIt solves to `tool0`. Viewpoints are
 poses of `wrist_camera_optical_frame`, converted to `tool0` via the mount transform from TF.
 
+## Inspection station and discard box
+
+Two fixed surfaces outside the stock tray serve an unnameable front:
+
+| Surface | Frame | Shelf-frame pose | Size |
+| --- | --- | --- | --- |
+| Inspection pad | `inspection_station` | top centre `(-1.10, -1.35, 0.00)` | 0.30 m disc, 0.04 m thick, on a 0.16 m pedestal |
+| Discard box | `discard_box` | rim centre `(-1.48, -1.35, -0.57)` | 0.36 × 0.36 × 0.18 m outer; 0.32 × 0.32 × 0.16 m inner |
+
+The shelf frame is mounted at the baseline workcell pose, so their world poses are
+`(-1.10, -0.80, 0.75)` and `(-1.48, -0.80, 0.18)`. Both are outside the stock tray's usable volume
+and the depth volume of interest, and each carries a named collision in the workcell URDF, so
+Gazebo, MoveIt and the planning-scene projector see the same geometry. The station is a surface,
+never a lane and never storage; see the [inspection station](/docs/architecture/inspection-station).
+
 ## Rules that keep the tree consistent
 
 - Units: metres / radians (REP-103 / REP-105 vocabulary).

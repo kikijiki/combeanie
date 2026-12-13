@@ -19,7 +19,7 @@ they measure the same public surface an operator drives.
 | `restocker_moveit_config` | SRDF, OMPL, kinematics, `move_group` | World-state authority |
 | `restocker_world_state` | Persistent semantic truth and snapshots | Learned inference |
 | `restocker_perception` | Observations, backend adapters, product registry and identity, lane stock and inventory | Motion commands, authoritative state |
-| `restocker_task_executor` | Task machine, candidates, coordinator, ports, projector, tray and lane surveys, turn-and-replace | Joint-level control |
+| `restocker_task_executor` | Task machine, candidates, coordinator, ports, projector, tray and lane surveys, turn-and-replace, inspection station | Joint-level control |
 | `restocker_reasoner` | Optional constrained recovery recommendations | Safety authority |
 | `restocker_recovery` | Bounded deterministic recovery primitives | Arbitrary model actions |
 | `restocker_bringup` | Launch composition (`baseline`, `simulation`) | Reusable runtime logic |

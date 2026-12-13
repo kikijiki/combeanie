@@ -30,10 +30,10 @@
 #
 # The verdict comes back as the ordinary ObjectObservation on the confirm topic:
 # IDENTITY_IDENTIFIED is a match, IDENTITY_NOT_ASSESSED means not yet (turn and look again),
-# IDENTITY_UNKNOWN_PRODUCT means no match (identity_reason says why). The suggested product turn is
-# the negated ``identity_evidence_scores`` entry whose kind is
-# ``relook_azimuth_delta_deg``: the tray path reads that number as a camera offset, so the station
-# turns the product by minus the score.
+# IDENTITY_UNKNOWN_PRODUCT means no match (identity_reason says why). The suggested turn (the
+# ``relook_azimuth_delta_deg`` score) only picks the sweep's direction: the station then takes
+# fixed 45-degree steps in that direction until it has covered 360 degrees, rather than turning by
+# the suggested angle.
 #
 # TWO THINGS ON ONE TOPIC. The station target also makes the duty announce the pad pose, because
 # the station node's world-state gate waits on the product being there. That announcement is a
@@ -46,11 +46,12 @@
 # WRONG NAME (CMB-126, 2026-12-12). The station named GEN-007 (registered) on a GEN-008 bottle
 # (unregistered, the registered look-alike twin): the reader read the brand and the kind band but
 # not the flavour that tells them apart, and "coconut" is no registered product's word, so nothing
-# contradicted GEN-007. A station name therefore has to rest on the *whole* label — every word of
-# the named product read in one look (``text_best_score`` 1.0) — which is the only way a partial
-# read cannot stand in for the flavour. A name that fails this is demoted to "not yet" (no SKU) so
-# the cycle turns to another face, and an unregistered product stays unresolved.
-# See evidence/cmb-126-station/WRONG-NAME.md.
+# contradicted GEN-007. A station text name now has to read the named product's **flavour word**
+# (the catalogue text's second word: brand, flavour, kind). The ladder enforces it under
+# ``require_flavour=True``; a name that fails is demoted to "not yet" (no SKU) so the cycle turns
+# to another face, and an unregistered product stays unresolved. The whole-label rule this
+# replaced also refused correct names whose kind word is only on another panel (B14).
+# See evidence/cmb-126-station/WRONG-NAME.md and B14-LOOKS.md.
 
 from __future__ import annotations
 
@@ -68,10 +69,10 @@ MAX_LOOK_BUDGET = 128
 # again until the arm has actually moved somewhere else.
 SAME_VIEW_TRANSLATION_M = 0.005
 SAME_VIEW_ROTATION_DEG = 2.0
-# A station name must read every word of the named product's label. The registered look-alike
-# twins in this catalogue differ only in their flavour word, so a name carried by the shared
-# brand/kind words alone cannot show that the flavour was read (CMB-126 wrong name: GEN-007 named
-# on a GEN-008 bottle on "daltara"+"tea", score 0.529).
+# Threshold for the audit note only. The discrimination rule is the ladder's flavour-word gate;
+# this constant just names a partial label read in the log and the dump (the old whole-label rule
+# would have demoted it). CMB-126 wrong name: GEN-007 named on a GEN-008 bottle on
+# "daltara"+"tea", score 0.529.
 STATION_MIN_TEXT_SCORE = 1.0
 # The statuses of IdentifyObject.srv.
 STATUS_IDENTIFIED = 0

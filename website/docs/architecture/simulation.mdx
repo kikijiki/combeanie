@@ -27,7 +27,9 @@ controller_manager  →  gz_ros2_control  →  Gazebo joints
 duties own the world state's object ingest topic and the wrist lane survey its lane topic, with
 simulator ground truth published on `/perception/ground_truth/*` for the evaluators. The overhead
 camera is on and is used for **obstacle detection only** (`depth_obstacle_node`, obstacle
-boxes on); the overhead *object* pipeline and the reasoner are off by default.
+boxes on); the overhead *object* pipeline and the reasoner are off by default. The inspection
+station is on by default as well: `/inspect_on_station` starts with the campaign composition, and
+with it the turn-and-replace and viewpoint servers it composes.
 
 <CompositionDiagram />
 

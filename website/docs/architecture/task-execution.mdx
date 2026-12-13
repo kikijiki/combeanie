@@ -69,14 +69,25 @@ task selection is not blocked. An internal rejection (lineage, configuration) st
 (`RELEASE_WITHOUT_MEMBERSHIP`), may end `Succeeded`; `Canceled` is refused once a product has been
 attached.
 
+## Inspection station
+
+The inspection station is part of the default campaign. When a tray survey refutes a front as
+`IDENTITY_UNRESOLVED`, the campaign diverts it to `/inspect_on_station` before adding the run-long
+human mark. The station places the product on a fixed pad, takes fresh 36° confirm looks, turns it
+45° at a time (at most eight steps, 360°), and either names it for a pinned transfer or drops it in
+the discard box. An unmatched product is never placed in a lane. The station is on by default
+(`inspect_station:=true`); the full contract, identity gate and safety rules are on the
+[inspection station](/docs/architecture/inspection-station) page.
+
 ## Turn and replace
 
 The `/turn_replace_product` action (`TurnReplaceProduct`) is a separate executor from the restock
-task machine. It is optional and off by default (`turn_replace:=true` runs it alone;
-`survey_turn_replace:=true` runs it beside the coordinator for the tray survey) and shares the
-motion backend with the coordinator, so the two never run at once. One goal is: reserve the product
-against an anchor lane (nothing is placed there), grasp, lift 3 cm, carry toward the robot, turn by
-at most 45 degrees (60 when `staged`), set down, release, retreat.
+task machine. The inspection station starts it by default (the station is a client); it can also be
+run alone (`inspect_station:=false turn_replace:=true task_coordinator:=false`) or beside the
+coordinator for the tray survey (`survey_turn_replace:=true`, off by default). It shares the motion
+backend with the coordinator, so the two never run at once. One goal is: reserve the product against an anchor lane (nothing is
+placed there), grasp, lift 3 cm, carry toward the robot, turn by at most 45 degrees (60 when
+`staged`), set down, release, retreat.
 
 A request is refused before any motion for a product that selection refuses (boxes and
 non-manipulable products among them), a turn above the limit, or a target spot that is not free of

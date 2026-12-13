@@ -61,8 +61,10 @@ is capped at two. To also serialize separate Nix derivations, use
 
 The turn-and-replace machine, its geometry and the staging search have their own gtests in
 `restocker_task_executor` (`test_turn_replace_machine`, `test_turn_replace_geometry`,
-`test_staging_geometry`), and `test_tray_survey_logic` covers the survey's turn ledger. None needs a
-simulator.
+`test_staging_geometry`), and `test_tray_survey_logic` covers the survey's turn ledger. The CMB-126
+station adds `test_inspect_station_ledger` (the pure cycle/pose/gate rules) and
+`test_inspect_station_wiring` (the launch/default, campaign divert and node ordering); the latter
+is a static contract, so a live campaign is still the end-to-end check. None needs a simulator.
 
 Launch tests, the gtests and pytests of every package with ROS tests, and `just benchmark` /
 `just demo` lease `ROS_DOMAIN_ID` + `GZ_PARTITION`.
